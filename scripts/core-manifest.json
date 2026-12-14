@@ -1,0 +1,26 @@
+{
+  "core_tag": "core-v0.1.0",
+  "base_url": "https://github.com/opraying/mbt-xtool/releases/download/core-v0.1.0",
+  "targets": {
+    "macos-arm64": {
+      "file": "libxtool_core-macos-arm64.a",
+      "sha256": ""
+    },
+    "macos-x86_64": {
+      "file": "libxtool_core-macos-x86_64.a",
+      "sha256": ""
+    },
+    "linux-x86_64": {
+      "file": "libxtool_core-linux-x86_64.a",
+      "sha256": ""
+    },
+    "linux-arm64": {
+      "file": "libxtool_core-linux-arm64.a",
+      "sha256": ""
+    },
+    "windows-x86_64": {
+      "file": "xtool_core-windows-x86_64.lib",
+      "sha256": ""
+    }
+  }
+}

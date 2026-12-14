@@ -1,9 +1,9 @@
 import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
-  "opraying/mbt-xtool/CoreFfi",
-  "opraying/mbt-xtool/Pack",
-  "opraying/mbt-xtool/Sign",
+  "opraying/xtool/CoreFfi",
+  "opraying/xtool/Pack",
+  "opraying/xtool/Sign",
 }
 
 supported_targets = "native"

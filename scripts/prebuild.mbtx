@@ -1,0 +1,565 @@
+----
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/path",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+}
+----
+
+///|
+/// Pure-MoonBit prebuild hook for `opraying/xtool` (`moon.mod: "--moonbit-unstable-prebuild"`).
+///
+/// Resolves `xtool_core` static archive for `CoreFfi` in 4 tiers:
+///   1. `MBT_XTOOL_CORE_LIB` env var override
+///   2. Local Rust build under `rust/xtool_core/target/.../release/`
+///   3. Cached prebuilt archive in `~/.cache/mbt-xtool/core/<core_tag>/<triple>/`
+///   4. Auto-download from `scripts/core-manifest.json` (`base_url`) + SHA-256 verification
+
+///|
+priv struct Host {
+  platform : String
+  arch : String
+  home : String
+  cwd : String
+  env : Map[String, String]
+}
+
+///|
+fn Host::getenv(self : Host, name : String) -> String {
+  self.env.get(name).unwrap_or("")
+}
+
+///|
+fn trim(s : String) -> String {
+  s.trim().to_owned()
+}
+
+///|
+async fn run_capture(cmd : String, args : Array[String]) -> (Int, String) {
+  let res = @process.run(
+    cmd,
+    args,
+    stdin=@process.Empty,
+    stdout=@process.Collect,
+    stderr=@process.Discard,
+  ) catch {
+    _ => return (-1, "")
+  }
+  let out = res.stdout_text() catch { _ => "" }
+  (res.exit_code, out)
+}
+
+///|
+async fn Host::detect() -> Host {
+  let env = @env.get_env_vars()
+  let get = (name : String) => env.get(name).unwrap_or("")
+  let is_windows = @path.sep == '\\'
+  let platform = match get("MOON_HOST_OS").to_lower() {
+    "macos" | "darwin" => "darwin"
+    "linux" => "linux"
+    "windows" | "win32" => "win32"
+    "" =>
+      if is_windows {
+        "win32"
+      } else {
+        let (_, uname_s) = run_capture("uname", ["-s"])
+        match trim(uname_s) {
+          "Darwin" => "darwin"
+          "Linux" => "linux"
+          "" => "linux"
+          other => other.to_lower()
+        }
+      }
+    other => other
+  }
+  let raw_arch = match get("MOON_HOST_ARCH") {
+    "" =>
+      if platform == "win32" {
+        get("PROCESSOR_ARCHITECTURE")
+      } else {
+        let (_, uname_m) = run_capture("uname", ["-m"])
+        trim(uname_m)
+      }
+    a => a
+  }
+  let arch = match raw_arch.to_lower() {
+    "arm64" | "aarch64" => "arm64"
+    _ => "x86_64"
+  }
+  let home = if platform == "win32" {
+    match get("USERPROFILE") {
+      "" => get("HOME")
+      h => h
+    }
+  } else {
+    match get("HOME") {
+      "" => get("USERPROFILE")
+      h => h
+    }
+  }
+  let cwd = @env.current_dir().unwrap_or(".")
+  { platform, arch, home, cwd, env }
+}
+
+///|
+fn join(parts : Array[String]) -> String {
+  let mut p : @path.Path = parts[0]
+  for part in parts[1:] {
+    p = p.join(part)
+  }
+  p.to_string()
+}
+
+///|
+fn resolve(p : String) -> String {
+  let path : @path.Path = p
+  path.resolve().to_string() catch {
+    _ => path.normalize().to_string()
+  }
+}
+
+///|
+fn dirname(p : String) -> String {
+  (p : @path.Path).dirname().to_string()
+}
+
+///|
+async fn realpath_or(p : String) -> String {
+  @fs.realpath(p) catch {
+    _ => p
+  }
+}
+
+///|
+async fn exists(p : String) -> Bool {
+  @fs.exists(p) catch {
+    _ => false
+  }
+}
+
+///|
+async fn read_text(p : String) -> String? {
+  Some(@fs.read_text(p)) catch {
+    _ => None
+  }
+}
+
+///|
+fn expand_home(host : Host, p : String) -> String {
+  if (p.has_prefix("~/") || p.has_prefix("~\\")) && host.home != "" {
+    join([host.home, p[2:].to_owned()])
+  } else {
+    p
+  }
+}
+
+///|
+fn quote_if_needed(p : String, is_windows_target : Bool) -> String {
+  let norm = if is_windows_target { p.replace_all(old="\\", new="/") } else { p }
+  if norm.contains(" ") {
+    "\"\{norm}\""
+  } else {
+    norm
+  }
+}
+
+///|
+async fn read_module_name(mod_path : String) -> String {
+  guard read_text(mod_path) is Some(txt) else { return "opraying/xtool" }
+  for line in txt.split("\n") {
+    let trimmed = line.trim_start(chars=" \t\r")
+    guard trimmed.strip_prefix("name") is Some(rest) else { continue }
+    guard rest.trim_start(chars=" \t").strip_prefix("=") is Some(rest) else {
+      continue
+    }
+    guard rest.trim_start(chars=" \t").strip_prefix("\"") is Some(rest) else {
+      continue
+    }
+    guard rest.find("\"") is Some(end) && end > 0 else { continue }
+    return rest[:end].to_owned()
+  }
+  "opraying/xtool"
+}
+
+///|
+fn normalize_host_triple(raw : String, host : Host) -> String? {
+  match trim(raw).to_lower() {
+    "macos" | "darwin" | "macosx" => Some("macos-\{host.arch}")
+    "macos-arm64" | "macos-aarch64" | "darwin-arm64" | "aarch64-apple-darwin" =>
+      Some("macos-arm64")
+    "macos-x86_64" | "macos-x64" | "darwin-x86_64" | "x86_64-apple-darwin" =>
+      Some("macos-x86_64")
+    "linux" => Some("linux-\{host.arch}")
+    "linux-arm64" | "linux-aarch64" | "aarch64-unknown-linux-gnu" =>
+      Some("linux-arm64")
+    "linux-x86_64" | "linux-x64" | "x86_64-unknown-linux-gnu" =>
+      Some("linux-x86_64")
+    "windows" | "win32" | "windows-x86_64" | "windows-x64" | "x86_64-pc-windows-msvc" =>
+      Some("windows-x86_64")
+    _ => None
+  }
+}
+
+///|
+fn host_triple(host : Host) -> String {
+  match host.platform {
+    "darwin" => "macos-\{host.arch}"
+    "win32" => "windows-x86_64"
+    _ => "linux-\{host.arch}"
+  }
+}
+
+///|
+fn detect_target(host : Host) -> String {
+  for key in ["MBT_XTOOL_TARGET", "MBT_TARGET"] {
+    let v = trim(host.getenv(key))
+    if v != "" {
+      if normalize_host_triple(v, host) is Some(t) {
+        return t
+      }
+    }
+  }
+  let moon_cc = trim(host.getenv("MOON_CC")).to_lower()
+  if moon_cc != "" {
+    if moon_cc.contains("linux") {
+      if moon_cc.contains("aarch64") || moon_cc.contains("arm64") {
+        return "linux-arm64"
+      }
+      if moon_cc.contains("x86_64") || moon_cc.contains("amd64") {
+        return "linux-x86_64"
+      }
+    }
+    if moon_cc.contains("apple") || moon_cc.contains("darwin") || moon_cc.contains("macos") {
+      if moon_cc.contains("x86_64") {
+        return "macos-x86_64"
+      }
+      if moon_cc.contains("arm64") || moon_cc.contains("aarch64") {
+        return "macos-arm64"
+      }
+    }
+    if moon_cc.contains("msvc") || moon_cc.has_suffix("cl") || moon_cc.has_suffix("cl.exe") {
+      return "windows-x86_64"
+    }
+  }
+  host_triple(host)
+}
+
+///|
+fn rust_target_for_triple(triple : String) -> String {
+  match triple {
+    "macos-arm64" => "aarch64-apple-darwin"
+    "macos-x86_64" => "x86_64-apple-darwin"
+    "linux-x86_64" => "x86_64-unknown-linux-gnu"
+    "linux-arm64" => "aarch64-unknown-linux-gnu"
+    "windows-x86_64" => "x86_64-pc-windows-msvc"
+    _ => ""
+  }
+}
+
+///|
+fn is_hex_64(s : String) -> Bool {
+  if s.length() != 64 {
+    return false
+  }
+  for c in s {
+    let ok = (c >= '0' && c <= '9') ||
+      (c >= 'a' && c <= 'f') ||
+      (c >= 'A' && c <= 'F')
+    if !ok {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn first_space_token(out : String) -> String {
+  for tok in out.split(" ") {
+    let s = tok.trim().to_owned()
+    if s != "" {
+      return s.to_lower()
+    }
+  }
+  ""
+}
+
+///|
+async fn compute_sha256(platform : String, file_path : String) -> String? {
+  if platform == "win32" {
+    let (code, out) = run_capture("certutil", ["-hashfile", file_path, "SHA256"])
+    if code == 0 {
+      for raw in out.split("\n") {
+        let cleaned = raw
+          .replace_all(old="\r", new="")
+          .replace_all(old=" ", new="")
+          .trim()
+          .to_owned()
+        if is_hex_64(cleaned) {
+          return Some(cleaned.to_lower())
+        }
+      }
+    }
+  }
+  if platform == "darwin" {
+    let (code, out) = run_capture("shasum", ["-a", "256", file_path])
+    if code == 0 {
+      let tok = first_space_token(out)
+      if is_hex_64(tok) {
+        return Some(tok)
+      }
+    }
+  }
+  let (code, out) = run_capture("sha256sum", [file_path])
+  if code == 0 {
+    let tok = first_space_token(out)
+    if is_hex_64(tok) {
+      return Some(tok)
+    }
+  }
+  let (code2, out2) = run_capture("shasum", ["-a", "256", file_path])
+  if code2 == 0 {
+    let tok = first_space_token(out2)
+    if is_hex_64(tok) {
+      return Some(tok)
+    }
+  }
+  None
+}
+
+///|
+async fn verify_sha256(
+  platform : String,
+  file_path : String,
+  expected : String,
+) -> Bool {
+  let want = trim(expected).to_lower()
+  if want == "" {
+    return true
+  }
+  match compute_sha256(platform, file_path) {
+    Some(got) => got == want
+    None => {
+      eprintln("[opraying/xtool] warning: unable to verify sha256 for \{file_path}")
+      false
+    }
+  }
+}
+
+///|
+fn json_str(obj : Map[String, Json], key : String) -> String {
+  match obj.get(key) {
+    Some(String(s)) => s
+    _ => ""
+  }
+}
+
+///|
+async fn find_local_rust_lib(
+  host : Host,
+  repo_root : String,
+  target : String,
+) -> String? {
+  let moon_cc = host.getenv("MOON_CC").to_lower()
+  let prefer_gnu = moon_cc.contains("clang") ||
+    moon_cc.contains("gcc") ||
+    moon_cc.contains("mingw")
+  let is_win = target.has_prefix("windows-")
+  let rust_triple = rust_target_for_triple(target)
+  let dirs : Array[String] = []
+  if rust_triple != "" {
+    dirs.push(
+      join([repo_root, "rust", "xtool_core", "target", rust_triple, "release"]),
+    )
+  }
+  if target == host_triple(host) {
+    dirs.push(join([repo_root, "rust", "xtool_core", "target", "release"]))
+  }
+  for dir in dirs {
+    let msvc = join([dir, "xtool_core.lib"])
+    let gnu = join([dir, "libxtool_core.a"])
+    if is_win {
+      if prefer_gnu && exists(gnu) {
+        return Some(gnu)
+      }
+      if exists(msvc) {
+        return Some(msvc)
+      }
+      if exists(gnu) {
+        return Some(gnu)
+      }
+    } else if exists(gnu) {
+      return Some(gnu)
+    }
+  }
+  None
+}
+
+///|
+async fn resolve_prebuilt_from_manifest(
+  host : Host,
+  repo_root : String,
+  target : String,
+) -> String? {
+  let manifest_path = join([repo_root, "scripts", "core-manifest.json"])
+  guard read_text(manifest_path) is Some(raw) else { return None }
+  let parsed = @json.parse(raw) catch { _ => return None }
+  guard parsed is Object(root) else { return None }
+  let core_tag = match json_str(root, "core_tag") {
+    "" => "core-v0.1.0"
+    t => t
+  }
+  let mut base_url = trim(host.getenv("MBT_XTOOL_CORE_BASE_URL"))
+  if base_url == "" {
+    base_url = json_str(root, "base_url")
+  }
+  while base_url.has_suffix("/") {
+    base_url = base_url[:base_url.length() - 1].to_owned()
+  }
+  guard root.get("targets") is Some(Object(targets)) else { return None }
+  guard targets.get(target) is Some(Object(entry)) else { return None }
+  let file_name = json_str(entry, "file")
+  if file_name == "" {
+    return None
+  }
+  let expected_sha = json_str(entry, "sha256")
+  let cache_base = match trim(host.getenv("MBT_XTOOL_CACHE_DIR")) {
+    "" =>
+      if host.home != "" {
+        join([host.home, ".cache", "mbt-xtool", "core"])
+      } else {
+        join([repo_root, "_build", "xtool-core-cache"])
+      }
+    d => expand_home(host, d)
+  }
+  let cache_dir = join([cache_base, core_tag, target])
+  let cache_path = join([cache_dir, file_name])
+  if exists(cache_path) {
+    if verify_sha256(host.platform, cache_path, expected_sha) {
+      return Some(cache_path)
+    }
+    eprintln(
+      "[opraying/xtool] cached \{file_name} failed sha256 check; re-downloading",
+    )
+    @fs.remove(cache_path, allow_missing=true) catch {
+      _ => ()
+    }
+  }
+  if host.getenv("MBT_XTOOL_PREBUILD_OFFLINE") == "1" || base_url == "" {
+    return None
+  }
+  @fs.mkdir(cache_dir, recursive=true, allow_existing=true) catch {
+    _ => return None
+  }
+  let url = "\{base_url}/\{file_name}"
+  let tmp_path = cache_path + ".tmp"
+  @fs.remove(tmp_path, allow_missing=true) catch {
+    _ => ()
+  }
+  let curl_args : Array[String] = ["-fsSL", "--retry", "2"]
+  let token = match trim(host.getenv("MBT_XTOOL_CORE_AUTH_TOKEN")) {
+    "" => trim(host.getenv("GH_TOKEN"))
+    t => t
+  }
+  if token != "" {
+    curl_args.push("-H")
+    curl_args.push("Authorization: Bearer \{token}")
+  }
+  curl_args.push("-o")
+  curl_args.push(tmp_path)
+  curl_args.push(url)
+  let (code, _) = run_capture("curl", curl_args)
+  if code != 0 || !exists(tmp_path) {
+    @fs.remove(tmp_path, allow_missing=true) catch {
+      _ => ()
+    }
+    return None
+  }
+  if !verify_sha256(host.platform, tmp_path, expected_sha) {
+    eprintln(
+      "[opraying/xtool] downloaded \{url} failed sha256 check (expected \{expected_sha})",
+    )
+    @fs.remove(tmp_path, allow_missing=true) catch {
+      _ => ()
+    }
+    return None
+  }
+  @fs.rename(tmp_path, cache_path, replace=true) catch {
+    _ => return None
+  }
+  Some(cache_path)
+}
+
+///|
+fn build_link_flags(lib_path : String, target : String) -> String {
+  let is_win = target.has_prefix("windows-")
+  let qlib = quote_if_needed(lib_path, is_win)
+  if target.has_prefix("macos-") {
+    "\{qlib} -framework Security -framework CoreFoundation -liconv"
+  } else if is_win {
+    if lib_path.to_lower().has_suffix(".a") {
+      "\{qlib} -lws2_32 -lbcrypt -lcrypt32 -lncrypt -lole32 -lshell32 -luserenv -lntdll -ladvapi32 -lsecur32"
+    } else {
+      "\{qlib} ws2_32.lib bcrypt.lib crypt32.lib ncrypt.lib ole32.lib shell32.lib userenv.lib ntdll.lib advapi32.lib secur32.lib"
+    }
+  } else {
+    "\{qlib} -lpthread -ldl -lm"
+  }
+}
+
+///|
+fn emit(link_configs : Array[(String, String)]) -> Unit {
+  let configs = link_configs.map(c => {
+    let obj : Map[String, Json] = {
+      "package": Json::string(c.0),
+      "link_flags": Json::string(c.1),
+    }
+    Json::object(obj)
+  })
+  let out : Map[String, Json] = {
+    "vars": Json::object(Map([])),
+    "link_configs": Json::array(configs),
+  }
+  println(Json::object(out).stringify())
+}
+
+///|
+async fn main {
+  let host = Host::detect()
+  let backend = match trim(host.getenv("MOON_BACKEND")) {
+    "" => "native"
+    b => b.to_lower()
+  }
+  if backend != "native" && backend != "llvm" {
+    emit([])
+    return
+  }
+  let repo_root = match trim(host.getenv("MOON_MOD")) {
+    "" => realpath_or(resolve(host.cwd))
+    mod_path => realpath_or(dirname(resolve(mod_path)))
+  }
+  let mod_name = read_module_name(join([repo_root, "moon.mod"]))
+  let target = detect_target(host)
+
+  let mut resolved_lib : String? = None
+  let override_lib = trim(host.getenv("MBT_XTOOL_CORE_LIB"))
+  if override_lib != "" {
+    resolved_lib = Some(expand_home(host, override_lib))
+  } else {
+    resolved_lib = find_local_rust_lib(host, repo_root, target)
+    if resolved_lib is None {
+      resolved_lib = resolve_prebuilt_from_manifest(host, repo_root, target)
+    }
+  }
+
+  guard resolved_lib is Some(lib_path) else {
+    eprintln(
+      "[opraying/xtool] note: xtool_core archive not found for target '\{target}' (set MBT_XTOOL_CORE_LIB or run ./scripts/build-core.sh); skipping CoreFfi link_configs.",
+    )
+    emit([])
+    return
+  }
+
+  emit([("\{mod_name}/CoreFfi", build_link_flags(lib_path, target))])
+}

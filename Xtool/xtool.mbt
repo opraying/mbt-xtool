@@ -2,6 +2,12 @@
 /// Programmatic MoonBit library facade over `mbt-xtool` manifest, build, pack, sign, doctor, device, and SDK pipelines.
 
 ///|
+/// Current module version (kept in sync with `moon.mod` and `CHANGELOG.md`).
+pub fn version() -> String {
+  "0.1.0"
+}
+
+///|
 /// Errors raised by `XtoolContext` high-level operations.
 #derive(Debug)
 pub(all) suberror XtoolError {
@@ -203,7 +209,10 @@ async fn resolve_default_xtool_exe() -> String noraise {
   if argv.length() > 0 && !argv[0].is_empty() {
     let norm = argv[0].replace_all(old="\\", new="/")
     let base = basename_str(norm).to_lower()
-    if base == "mbt-xtool" || base == "mbt-xtool.exe" {
+    if base == "mbt-xtool" ||
+      base == "mbt-xtool.exe" ||
+      base == "xtool" ||
+      base == "xtool.exe" {
       if norm.contains("/") {
         return @fs.realpath(argv[0]) catch { _ => argv[0] }
       }

@@ -1,6 +1,6 @@
 # `mbt-xtool` 跨宿主 × 跨目标构建与打包支持矩阵及举证表
 
-> 本文档严格依据 [`opraying/mbt-xtool`](../moon.mod) 当前源码实现与多平台真实环境实测结果编写，明确区分**已实测通过（Verified）**、**代码已就绪待目标环境扩展实测（Code-Ready）**、**部分可用（Partial）**与**操作系统硬限制/尚未实现（Unsupported）**。
+> 本文档严格依据 [`opraying/xtool`](../moon.mod) 当前源码实现与多平台真实环境实测结果编写，明确区分**已实测通过（Verified）**、**代码已就绪待目标环境扩展实测（Code-Ready）**、**部分可用（Partial）**与**操作系统硬限制/尚未实现（Unsupported）**。
 
 ---
 
@@ -9,7 +9,7 @@
 | 状态标识 | 含义 | 判定标准 |
 | :--- | :--- | :--- |
 | **✅ Verified** | **已实测举证** | 在对应宿主机或目标运行环境通过单元测试、编译打包、签名校验及真实执行验证，台账见 [第 5 节](#5-实测举证台账evidence-ledger)。 |
-| **🟡 Code-Ready** | **代码已就绪（待扩展实测）** | 路径分隔符、`prebuild.mjs`、纯 Rust 打包/签名或跨宿主 SDK 探测已就位；同管线部分架构或外置 sysroot 组合待补充实测。 |
+| **🟡 Code-Ready** | **代码已就绪（待扩展实测）** | 路径分隔符、`prebuild.mbtx`、纯 Rust 打包/签名或跨宿主 SDK 探测已就位；同管线部分架构或外置 sysroot 组合待补充实测。 |
 | **⚠️ Partial** | **部分可用 / 有前置条件** | 核心流程已通，但部分格式（如 `.dmg`/`.pkg`、`.aab`）、签名模式（Keychain / Authenticode）或运行时组件（如 AppImage ELF runtime）需手动提供或尚未闭合。 |
 | **❌ Not Impl / OS-Only** | **未实现或受宿主 OS 限制** | 如 `xcrun simctl` 仅 macOS 存在；Apple `.dmg`/`.pkg`、Windows Authenticode 签名、Android `.aab`、iOS 真机直接安装启动等尚未实现。 |
 
@@ -17,9 +17,9 @@
 
 ## 2. 宿主机自举矩阵（构建与测试 `mbt-xtool` 自身）
 
-[`scripts/prebuild.mjs`](../scripts/prebuild.mjs) 会根据 `process.platform` 与 `MBT_XTOOL_CORE_LIB` / `MOON_CC` 自动向 `opraying/mbt-xtool/CoreFfi` 注入对应操作系统的 Rust 静态库路径与系统链接参数：
+[`scripts/prebuild.mbtx`](../scripts/prebuild.mbtx) 会根据 `process.platform` 与 `MBT_XTOOL_CORE_LIB` / `MOON_CC` 自动向 `opraying/xtool/CoreFfi` 注入对应操作系统的 Rust 静态库路径与系统链接参数：
 
-| 宿主机 | Rust Core 构建载体 | 系统链接参数（`scripts/prebuild.mjs`） | 状态 | 实测结论与注意事项 |
+| 宿主机 | Rust Core 构建载体 | 系统链接参数（`scripts/prebuild.mbtx`） | 状态 | 实测结论与注意事项 |
 | :--- | :--- | :--- | :--- | :--- |
 | **macOS** (`arm64` / `x86_64`) | `./scripts/build-core.sh` → `libxtool_core.a` | `-framework Security -framework CoreFoundation -liconv` | **✅ Verified** | 主开发机实测：`cargo test` **20/20**、`moon check --deny-warn` 0 警告、`moon test --target native` **82/82**、release 构建与全 CLI E2E 通过。 |
 | **Linux** (`aarch64` / `x86_64`) | `./scripts/build-core.sh`（或 `zig cc` 交叉生成 `libxtool_core.a`） | `-lpthread -ldl -lm` | **✅ Verified** | `mbt-linux-ci:latest`（`linux/aarch64` Docker）实测：`moon check --deny-warn` 0 警告、`moon test --target native` **82/82**、`moon build --release`、CLI E2E 与产物运行通过。 |

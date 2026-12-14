@@ -1,6 +1,6 @@
 # mbt-xtool (`mx`)
 
-Cross-platform native build, packaging, signing, and deployment CLI (`opraying/mbt-xtool`) for MoonBit (`ui-native`, `verx`) and Holt applications.
+Cross-platform native build, packaging, signing, and deployment CLI (`opraying/xtool`) for MoonBit (`ui-native`, `verx`) and Holt applications.
 
 ## Layout
 

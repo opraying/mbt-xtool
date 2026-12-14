@@ -1,1 +1,42 @@
-# opraying/TODO
+# opraying/xtool — Consumer Guide
+
+## Overview
+
+`opraying/xtool` (`mbt-xtool` / `mx`) is a cross-platform native build, packaging, signing, and device deployment toolchain for MoonBit (`opraying/ui-native`, `opraying/verx`) and Holt applications. It can be consumed both as a CLI (`moon install opraying/xtool` or standalone release binary) and as a native MoonBit library (`opraying/xtool/Xtool`).
+
+## Packages
+
+- `opraying/xtool` (`native`): CLI entrypoint (`mbt-xtool` / `mx`) and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatch.
+- `opraying/xtool/Xtool` (`native`): Programmatic MoonBit facade (`version()`, `XtoolContext::load`, `build`, `pack`, `sign_apple`, `inject_holt`, `doctor`, `devices`, `sdks`, `symbolize`, `generate_cap_scope`).
+- `opraying/xtool/Manifest` (`native`): Strict `mbt-app.toml` parser, capability scope mapping, and `cap-gen`.
+- `opraying/xtool/Build` & `opraying/xtool/Shim` (`native`): `MOON_WORK` integration, per-triple `_build/xtool/<triple>` isolation, unified `MOON_CC`/`ar` shim, and inner `ccache`.
+- `opraying/xtool/Pack` (`native`): Zero-Docker packagers for `.app`/`.ipa`, 16 KiB-aligned `.apk`, `.deb`/`.rpm`/`.AppImage`/`.tar.gz`, `.zip`/Deflate `.msix` (including WinUI 3 `self-contained`, `framework`, and `framework-bootstrap` layouts), `web`, and app icon generation.
+- `opraying/xtool/Sign` (`native`): Cross-platform Apple Mach-O/`.app` signing (`apple-codesign`) and Android `apksigner`.
+- `opraying/xtool/Holt` (`native`): `HOLTHBC1` 16 KiB trailer codec and prebuilt shell injector.
+- `opraying/xtool/Sdk`, `opraying/xtool/Devices`, `opraying/xtool/Doctor`, `opraying/xtool/Dev`, `opraying/xtool/Symbolize` (`native`): SDK acquisition (`winappsdk`, `xwin`, `Xcode.xip`, Linux stubs), device discovery, host diagnostics, watch loop, and symbolization.
+- `opraying/xtool/CoreFfi` (`native`): Safe C11 FFI bindings over the `xtool_core` static archive.
+
+## Prebuilt Native Core (`scripts/prebuild.mbtx`)
+
+Consumers do **not** need a Rust toolchain. `scripts/prebuild.mbtx` is pure MoonBit and resolves `xtool_core` for `opraying/xtool/CoreFfi` automatically:
+
+1. `MBT_XTOOL_CORE_LIB`: Explicit path to a local `libxtool_core.a` or `xtool_core.lib`.
+2. Source checkout fast-path: `rust/xtool_core/target/.../release/` when developing inside the git repository.
+3. Cache & release download: Reads `scripts/core-manifest.json`, caches verified archives under `~/.cache/mbt-xtool/core/<core_tag>/<target>/`, and downloads with SHA-256 verification via `curl` when missing.
+   - Override download mirror with `MBT_XTOOL_CORE_BASE_URL`.
+   - Disable network downloads with `MBT_XTOOL_PREBUILD_OFFLINE=1` (e.g., offline `moon check`).
+
+## Usage Example
+
+```moonbit
+let ctx = @Xtool.XtoolContext::load(".")
+let built = ctx.build(target="macos-arm64", release=true)
+let packed = ctx.pack(target="macos-arm64", format="app", release=true, binary_path=built.binary_path)
+println(packed.artifact_path)
+```
+
+## Consumer Invariants
+
+- **Native-only module**: Set `preferred_target = "native"` or isolate native build scripts from JS/Wasm targets.
+- **Windows MSVC**: MoonBit's native Windows runtime requires MSVC (`cl.exe` + Windows SDK) and `+crt-static` `xtool_core.lib`.
+- **Per-target isolation**: Outputs are isolated under `dist/<target>/` and `_build/xtool/<target>/` so multi-target builds never overwrite each other.

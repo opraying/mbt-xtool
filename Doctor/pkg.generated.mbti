@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "opraying/mbt-xtool/Doctor"
+package "opraying/xtool/Doctor"
 
 import {
   "moonbitlang/core/debug",

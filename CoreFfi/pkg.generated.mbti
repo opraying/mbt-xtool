@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "opraying/mbt-xtool/CoreFfi"
+package "opraying/xtool/CoreFfi"
 
 import {
   "moonbitlang/core/debug",

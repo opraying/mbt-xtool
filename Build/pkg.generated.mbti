@@ -1,9 +1,9 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "opraying/mbt-xtool/Build"
+package "opraying/xtool/Build"
 
 import {
   "moonbitlang/core/debug",
-  "opraying/mbt-xtool/Shim",
+  "opraying/xtool/Shim",
 }
 
 // Values

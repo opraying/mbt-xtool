@@ -1,0 +1,136 @@
+name: core-release
+
+on:
+  push:
+    tags:
+      - 'core-v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Core release tag (e.g. core-v0.1.0)
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - triple: macos-arm64
+            os: macos-15
+            rust_target: aarch64-apple-darwin
+            asset: libxtool_core-macos-arm64.a
+            method: cargo
+          - triple: macos-x86_64
+            os: macos-15
+            rust_target: x86_64-apple-darwin
+            asset: libxtool_core-macos-x86_64.a
+            method: cargo
+          - triple: linux-x86_64
+            os: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu.2.28
+            asset: libxtool_core-linux-x86_64.a
+            method: zigbuild
+          - triple: linux-arm64
+            os: ubuntu-24.04
+            rust_target: aarch64-unknown-linux-gnu.2.28
+            asset: libxtool_core-linux-arm64.a
+            method: zigbuild
+          - triple: windows-x86_64
+            os: windows-2022
+            rust_target: x86_64-pc-windows-msvc
+            asset: xtool_core-windows-x86_64.lib
+            method: msvc
+    runs-on: ${{ matrix.os }}
+    name: xtool_core (${{ matrix.triple }})
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target == 'x86_64-unknown-linux-gnu.2.28' && 'x86_64-unknown-linux-gnu' || (matrix.rust_target == 'aarch64-unknown-linux-gnu.2.28' && 'aarch64-unknown-linux-gnu' || matrix.rust_target) }}
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/xtool_core
+
+      - name: Install zig and cargo-zigbuild
+        if: matrix.method == 'zigbuild'
+        shell: bash
+        run: |
+          python3 -m venv .zig-venv
+          .zig-venv/bin/pip install --quiet ziglang
+          echo "$GITHUB_WORKSPACE/.zig-venv/bin" >> "$GITHUB_PATH"
+          cargo install --locked cargo-zigbuild
+
+      - name: Build xtool_core (macOS)
+        if: matrix.method == 'cargo'
+        shell: bash
+        working-directory: rust/xtool_core
+        run: |
+          cargo build --release --target "${{ matrix.rust_target }}"
+          mkdir -p "$GITHUB_WORKSPACE/dist-core"
+          cp "target/${{ matrix.rust_target }}/release/libxtool_core.a" "$GITHUB_WORKSPACE/dist-core/${{ matrix.asset }}"
+
+      - name: Build xtool_core (Linux glibc 2.28 via zigbuild)
+        if: matrix.method == 'zigbuild'
+        shell: bash
+        working-directory: rust/xtool_core
+        run: |
+          base_target="${{ matrix.rust_target }}"
+          base_target="${base_target%%.*}"
+          cargo zigbuild --release --target "${{ matrix.rust_target }}"
+          mkdir -p "$GITHUB_WORKSPACE/dist-core"
+          cp "target/$base_target/release/libxtool_core.a" "$GITHUB_WORKSPACE/dist-core/${{ matrix.asset }}"
+
+      - name: Build xtool_core (Windows MSVC +crt-static)
+        if: matrix.method == 'msvc'
+        shell: pwsh
+        working-directory: rust/xtool_core
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: |
+          cargo build --release --target ${{ matrix.rust_target }}
+          New-Item -ItemType Directory -Force "$env:GITHUB_WORKSPACE/dist-core" | Out-Null
+          Copy-Item "target/${{ matrix.rust_target }}/release/xtool_core.lib" "$env:GITHUB_WORKSPACE/dist-core/${{ matrix.asset }}"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: core-${{ matrix.triple }}
+          path: dist-core/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: core-*
+          path: dist-all
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS and upload GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          cd dist-all
+          sha256sum libxtool_core-*.a xtool_core-*.lib > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" libxtool_core-*.a xtool_core-*.lib SHA256SUMS.txt \
+              --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$TAG" libxtool_core-*.a xtool_core-*.lib SHA256SUMS.txt \
+              --repo "${{ github.repository }}" \
+              --title "xtool_core $TAG" \
+              --notes "Prebuilt xtool_core static archives for $TAG."
+          fi

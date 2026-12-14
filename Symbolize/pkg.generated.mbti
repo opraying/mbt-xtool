@@ -1,5 +1,5 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "opraying/mbt-xtool/Symbolize"
+package "opraying/xtool/Symbolize"
 
 import {
   "moonbitlang/core/debug",

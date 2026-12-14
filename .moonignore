@@ -1,6 +1,44 @@
+# Filter for `moon package` / `moon publish`.
+# In this directory `.moonignore` replaces `.gitignore` (they are not merged).
+
 /_build/
+/_cache/
+/_release/
+/.git/
+/.github/
+/.direnv/
+/.envrc
 /.mooncakes/
 /scratchpad/
 /dist/
-/rust/xtool_core/target/
+/rust/
+/docs/
+**/pkg.generated.mbti
+!**/*.generated.mbt
+.DS_Store
+**/.DS_Store
+
+# Release packaging policy (checked by `mbt-workspace ci package-audit` in the
+# release gate): the archive root holds only moon.mod, README / CHANGELOG /
+# AGENTS / LICENSE / NOTICE, packages, and prebuild assets.
 /AGENTS.public.md
+/flake.nix
+/flake.lock
+/moon.work*
+**/translation-config.toml
+**/*-target.toml
+**/Cargo*.toml
+**/Dockerfile
+*.sh
+*.ps1
+*.py
+*.mjs
+*.cjs
+*.ts
+*.patch
+*.yml
+*.yaml
+*.supp
+/scripts/*
+!/scripts/prebuild.mbtx
+!/scripts/core-manifest.json

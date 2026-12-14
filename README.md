@@ -34,9 +34,9 @@ mbt-xtool cap-gen [--manifest <mbt-app.toml>] [--out <caps_gen.mbt>]
 
 For full per-host × per-target build, pack, sign, and deploy support details and verification evidence, see [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md).
 
-## Library Usage (`opraying/mbt-xtool/Xtool`)
+## Library Usage (`opraying/xtool/Xtool`)
 
-Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/mbt-xtool/Xtool` directly and call `XtoolContext::load`, `ctx.build(...)`, `ctx.pack(...)`, `ctx.generate_cap_scope()`, `XtoolContext::doctor()`, `XtoolContext::devices()`, `XtoolContext::sdks()`, `XtoolContext::sign_apple(...)`, and `XtoolContext::symbolize(...)`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mbt-xtool` via its `--json` CLI flags.
+Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly and call `XtoolContext::load`, `ctx.build(...)`, `ctx.pack(...)`, `ctx.generate_cap_scope()`, `XtoolContext::doctor()`, `XtoolContext::devices()`, `XtoolContext::sdks()`, `XtoolContext::sign_apple(...)`, and `XtoolContext::symbolize(...)`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mbt-xtool` via its `--json` CLI flags.
 
 ## Development
 

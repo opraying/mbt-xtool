@@ -1,7 +1,7 @@
 import {
   "moonbitlang/core/env",
   "moonbitlang/core/json",
-  "opraying/mbt-xtool/CoreFfi",
+  "opraying/xtool/CoreFfi",
 }
 
 import {

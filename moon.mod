@@ -1,6 +1,6 @@
 // Cross-platform native build, packaging, signing, and delivery CLI for MoonBit & Holt apps.
 
-name = "opraying/mbt-xtool"
+name = "opraying/xtool"
 
 version = "0.1.0"
 
@@ -25,7 +25,7 @@ preferred_target = "native"
 supported_targets = "native"
 
 options(
-  "--moonbit-unstable-prebuild": "scripts/prebuild.mjs",
+  "--moonbit-unstable-prebuild": "scripts/prebuild.mbtx",
 )
 
 description = "Cross-platform MoonBit native app builder, unified MOON_CC/ar shim, zero-Docker cross-packager, and device runner."

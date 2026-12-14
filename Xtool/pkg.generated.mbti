@@ -1,16 +1,16 @@
 // Generated using `moon info`, DON'T EDIT IT
-package "opraying/mbt-xtool/Xtool"
+package "opraying/xtool/Xtool"
 
 import {
   "moonbitlang/core/debug",
-  "opraying/mbt-xtool/Build",
-  "opraying/mbt-xtool/Devices",
-  "opraying/mbt-xtool/Doctor",
-  "opraying/mbt-xtool/Manifest",
-  "opraying/mbt-xtool/Sdk",
-  "opraying/mbt-xtool/Shim",
-  "opraying/mbt-xtool/Sign",
-  "opraying/mbt-xtool/Symbolize",
+  "opraying/xtool/Build",
+  "opraying/xtool/Devices",
+  "opraying/xtool/Doctor",
+  "opraying/xtool/Manifest",
+  "opraying/xtool/Sdk",
+  "opraying/xtool/Shim",
+  "opraying/xtool/Sign",
+  "opraying/xtool/Symbolize",
 }
 
 // Values
@@ -19,6 +19,8 @@ pub fn format_build_results_json(Array[@Build.BuildResult]) -> String
 pub fn format_pack_summaries_json(Array[PackSummary]) -> String
 
 pub fn render_entitlements_plist(Map[String, Bool], Map[String, @Manifest.TomlValue]) -> String?
+
+pub fn version() -> String
 
 // Errors
 #derive(@debug.Debug)
