@@ -729,6 +729,37 @@ async fn probe_linux_and_windows_sdks(home : String) -> Array[SdkEntry] {
     install_hint: "Install Zig >= 0.14 or set ZIG=/path/to/zig",
   })
 
+  // Windows App SDK runtime cache
+  let wasdk_path = match discover_winappsdk_dir() {
+    Some(p) => p
+    None => resolve_out_dir_with_default(None, "winappsdk/1.8/x64")
+  }
+  let wasdk_ok = (@CoreFfi.fs_is_file(
+      join_path(wasdk_path, "Microsoft.WindowsAppRuntime.dll"),
+    ) catch {
+      _ => false
+    }) ||
+    (@CoreFfi.fs_is_file(join_path(wasdk_path, "AppxManifest.xml")) catch {
+      _ => false
+    })
+  entries.push({
+    id: "windows-winappsdk",
+    target: "windows-x86_64,windows-arm64",
+    installed: wasdk_ok,
+    path: wasdk_path,
+    version: if wasdk_ok {
+      "1.8"
+    } else {
+      ""
+    },
+    detail: if wasdk_ok {
+      "Windows App SDK runtime ready (self-contained & framework MSIX)"
+    } else {
+      "optional Windows App SDK runtime cache not populated (required for ui_backend = \"winui3\")"
+    },
+    install_hint: "Run `mbt-xtool sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license`",
+  })
+
   entries
 }
 
@@ -1022,6 +1053,108 @@ pub fn extract_xcode_xip(
   }
   let obj = parse_sdk_json_object(raw, "xip_extract")
   match obj.get("out_dir") {
+    Some(String(s)) => s
+    _ => target_dir
+  }
+}
+
+///|
+fn normalize_winappsdk_arch(arch : String) -> String {
+  match arch.trim().to_lower() {
+    "arm64" | "aarch64" => "arm64"
+    _ => "x64"
+  }
+}
+
+///|
+/// Discovers a populated Windows App SDK runtime directory from `WINAPPSDK_DIR`,
+/// `MBT_WINAPPSDK_DIR`, or `~/.cache/mbt/sdk/winappsdk/<version>/<arch>`.
+pub fn discover_winappsdk_dir(
+  version~ : String = "1.8",
+  arch~ : String = "x64",
+) -> String? {
+  let ver = if version.trim().is_empty() {
+    "1.8"
+  } else {
+    version.trim().to_owned()
+  }
+  let norm_arch = normalize_winappsdk_arch(arch)
+  let candidates : Array[String] = []
+  if non_empty_env("WINAPPSDK_DIR") is Some(p) {
+    candidates.push(p)
+  }
+  if non_empty_env("MBT_WINAPPSDK_DIR") is Some(p) {
+    candidates.push(p)
+  }
+  let home = match non_empty_env("HOME") {
+    Some(h) => h
+    None => non_empty_env("USERPROFILE").unwrap_or("")
+  }
+  if home.length() > 0 {
+    candidates.push(
+      join_path(home, ".cache/mbt/sdk/winappsdk/\{ver}/\{norm_arch}"),
+    )
+  }
+  for cand in candidates {
+    let dir_ok = @CoreFfi.fs_is_dir(cand) catch { _ => false }
+    if dir_ok {
+      let has_dll = @CoreFfi.fs_is_file(
+        join_path(cand, "Microsoft.WindowsAppRuntime.dll"),
+      ) catch {
+        _ => false
+      }
+      let has_manifest = @CoreFfi.fs_is_file(
+        join_path(cand, "AppxManifest.xml"),
+      ) catch {
+        _ => false
+      }
+      if has_dll || has_manifest {
+        return Some(cand)
+      }
+    }
+  }
+  None
+}
+
+///|
+/// Downloads/unpacks Windows App SDK Runtime into `out_dir` (default `~/.cache/mbt/sdk/winappsdk/<version>/<arch>`).
+pub fn install_windows_winappsdk(
+  version~ : String = "1.8",
+  arch~ : String = "x64",
+  out_dir~ : String? = None,
+  accept_license~ : Bool,
+  source_path~ : String? = None,
+) -> String raise SdkError {
+  if !accept_license {
+    raise SdkError(
+      "Microsoft Windows App SDK license not accepted: accept_license must be true (--accept-ms-license)",
+    )
+  }
+  let ver = if version.trim().is_empty() {
+    "1.8"
+  } else {
+    version.trim().to_owned()
+  }
+  let norm_arch = normalize_winappsdk_arch(arch)
+  let target_dir = resolve_out_dir_with_default(
+    out_dir,
+    "winappsdk/\{ver}/\{norm_arch}",
+  )
+  let obj : Map[String, Json] = {
+    "out_dir": Json::string(target_dir),
+    "version": Json::string(ver),
+    "arch": Json::string(norm_arch),
+    "accept_license": Json::boolean(true),
+    "mode": Json::string("install"),
+  }
+  if source_path is Some(sp) && !sp.trim().is_empty() {
+    obj["source_path"] = Json::string(sp.trim().to_owned())
+  }
+  let raw = @CoreFfi.winappsdk_install(Json::object(obj).stringify()) catch {
+    err => raise SdkError("winappsdk_install failed: \{err}")
+  }
+  let resp = parse_sdk_json_object(raw, "winappsdk_install")
+  match resp.get("out_dir") {
     Some(String(s)) => s
     _ => target_dir
   }

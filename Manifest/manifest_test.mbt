@@ -126,6 +126,9 @@ test "parse full native mbt-app.toml and resolve entry packages" {
     #|dpi_awareness = "per-monitor-v2"
     #|utf8_codepage = true
     #|formats = ["msix", "zip"]
+    #|winappsdk = "1.8"
+    #|winappsdk_mode = "framework"
+    #|winappsdk_profile = "full"
     #|
     #|[web]
     #|formats = ["dir", "zip"]
@@ -153,7 +156,34 @@ test "parse full native mbt-app.toml and resolve entry packages" {
   assert_eq(m.android.jni_stubs, ["stubs/studio.stub"])
   assert_eq(m.linux.startup_wm_class, "design-studio")
   assert_eq(m.windows.ui_backend, "winui3")
+  assert_eq(m.windows.winappsdk, "1.8")
+  assert_eq(m.windows.winappsdk_mode, "framework")
+  assert_eq(m.windows.winappsdk_profile, "full")
   assert_eq(m.web.coop_coep, true)
+
+  let bad_mode = try {
+    ignore(
+      @Manifest.parse_manifest(
+        "schema_version = 1\n[app]\nname=\"A\"\nid=\"a.b.c\"\n[windows]\nwinappsdk_mode=\"bogus\"\n",
+      ),
+    )
+    false
+  } catch {
+    @Manifest.ManifestError(msg) => msg.contains("winappsdk_mode")
+  }
+  assert_true(bad_mode)
+
+  let bad_profile = try {
+    ignore(
+      @Manifest.parse_manifest(
+        "schema_version = 1\n[app]\nname=\"A\"\nid=\"a.b.c\"\n[windows]\nwinappsdk_profile=\"bogus\"\n",
+      ),
+    )
+    false
+  } catch {
+    @Manifest.ManifestError(msg) => msg.contains("winappsdk_profile")
+  }
+  assert_true(bad_profile)
 }
 
 ///|

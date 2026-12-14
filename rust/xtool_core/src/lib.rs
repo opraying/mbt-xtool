@@ -18,11 +18,15 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
 mod apple_sign;
 mod ios_devices;
+mod pe_manifest;
+mod winappsdk;
 mod xip_extract;
 mod xwin_install;
 
 pub use apple_sign::{xtool_apple_sign, xtool_apple_verify_info};
 pub use ios_devices::xtool_ios_devices;
+pub use pe_manifest::xtool_pe_embed_manifest;
+pub use winappsdk::xtool_winappsdk_install;
 pub use xip_extract::xtool_xip_extract;
 pub use xwin_install::xtool_xwin_install;
 
@@ -1489,6 +1493,14 @@ struct MsixEntrySpec {
     content_b64: Option<String>,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+struct MsixPackageDep {
+    name: String,
+    min_version: String,
+    #[serde(default)]
+    publisher: String,
+}
+
 #[derive(Deserialize)]
 struct MsixPackSpec {
     out_path: String,
@@ -1505,6 +1517,12 @@ struct MsixPackSpec {
     executable: String,
     #[serde(default)]
     capabilities: Vec<String>,
+    #[serde(default)]
+    min_os: String,
+    #[serde(default)]
+    max_version_tested: String,
+    #[serde(default)]
+    package_dependencies: Vec<MsixPackageDep>,
     #[serde(default)]
     entries: Vec<MsixEntrySpec>,
 }
@@ -1634,6 +1652,40 @@ fn build_appx_manifest(
         format!("  <Capabilities>\n{caps_xml}  </Capabilities>\n")
     };
 
+    let min_os_4part = if spec.min_os.trim().is_empty() {
+        "10.0.17763.0".to_string()
+    } else {
+        normalize_msix_version(&spec.min_os).unwrap_or_else(|_| "10.0.17763.0".to_string())
+    };
+    let max_ver_4part = if spec.max_version_tested.trim().is_empty() {
+        "10.0.26100.0".to_string()
+    } else {
+        normalize_msix_version(&spec.max_version_tested)
+            .unwrap_or_else(|_| "10.0.26100.0".to_string())
+    };
+    let mut pkg_deps_xml = String::new();
+    for dep in &spec.package_dependencies {
+        if dep.name.trim().is_empty() || dep.min_version.trim().is_empty() {
+            continue;
+        }
+        let dep_ver = normalize_msix_version(&dep.min_version)
+            .unwrap_or_else(|_| dep.min_version.trim().to_string());
+        if dep.publisher.trim().is_empty() {
+            pkg_deps_xml.push_str(&format!(
+                "\n    <PackageDependency Name=\"{}\" MinVersion=\"{}\" />",
+                xml_escape(dep.name.trim()),
+                xml_escape(&dep_ver),
+            ));
+        } else {
+            pkg_deps_xml.push_str(&format!(
+                "\n    <PackageDependency Name=\"{}\" MinVersion=\"{}\" Publisher=\"{}\" />",
+                xml_escape(dep.name.trim()),
+                xml_escape(&dep_ver),
+                xml_escape(dep.publisher.trim()),
+            ));
+        }
+    }
+
     format!(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
 <Package\n\
@@ -1652,7 +1704,7 @@ fn build_appx_manifest(
     <Logo>Assets\\StoreLogo.png</Logo>\n\
   </Properties>\n\
   <Dependencies>\n\
-    <TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.22621.0\" />\n\
+    <TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"{min_os_4part}\" MaxVersionTested=\"{max_ver_4part}\" />{pkg_deps_xml}\n\
   </Dependencies>\n\
   <Resources>\n\
     <Resource Language=\"en-us\" />\n\
@@ -1674,6 +1726,9 @@ fn build_appx_manifest(
         arch = xml_escape(arch),
         display_name = xml_escape(display_name),
         pub_display = xml_escape(pub_display),
+        min_os_4part = xml_escape(&min_os_4part),
+        max_ver_4part = xml_escape(&max_ver_4part),
+        pkg_deps_xml = pkg_deps_xml,
         exe = xml_escape(&exe),
         description = xml_escape(description),
         capabilities_block = capabilities_block,
@@ -2293,6 +2348,13 @@ mod tests {
             description: "Demo MSIX".to_string(),
             executable: "bin/demo.exe".to_string(),
             capabilities: vec!["runFullTrust".to_string(), "internetClient".to_string()],
+            min_os: "10.0.19041".to_string(),
+            max_version_tested: String::new(),
+            package_dependencies: vec![MsixPackageDep {
+                name: "Microsoft.WindowsAppRuntime.1.8".to_string(),
+                min_version: "8000.994.2142.0".to_string(),
+                publisher: "CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US".to_string(),
+            }],
             entries: vec![MsixEntrySpec {
                 msix_path: "bin/demo.exe".to_string(),
                 src_path: None,
@@ -2324,6 +2386,8 @@ mod tests {
         assert!(manifest.contains("Executable=\"bin\\demo.exe\""));
         assert!(manifest.contains("<rescap:Capability Name=\"runFullTrust\" />"));
         assert!(manifest.contains("<Capability Name=\"internetClient\" />"));
+        assert!(manifest.contains("<TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.19041.0\" MaxVersionTested=\"10.0.26100.0\" />"));
+        assert!(manifest.contains("<PackageDependency Name=\"Microsoft.WindowsAppRuntime.1.8\" MinVersion=\"8000.994.2142.0\" Publisher=\"CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US\" />"));
 
         let mut blockmap = String::new();
         archive

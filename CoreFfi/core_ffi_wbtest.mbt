@@ -14,5 +14,7 @@ test "c ffi stubs reject out-of-bounds slices without crashing" {
   assert_eq(c_xtool_apple_verify_info(buf, 2, 5).length(), 0)
   assert_eq(c_xtool_xip_extract(buf, 0, -1).length(), 0)
   assert_eq(c_xtool_xwin_install(buf, 4, 0).length(), 0)
+  assert_eq(c_xtool_winappsdk_install(buf, -1, 1).length(), 0)
+  assert_eq(c_xtool_pe_embed_manifest(buf, 2, 5).length(), 0)
   assert_eq(c_xtool_ios_devices(buf, 2, 5).length(), 0)
 }

@@ -68,8 +68,12 @@ pub(all) struct ShellInjectSpec {
   icon_png : String?
   format : String
   skip_codesign : Bool
+  winappsdk_root : String?
+  winappsdk_mode : String
+  winappsdk_profile : String
+  windows_min_os : String
 }
-pub fn ShellInjectSpec::new(shell_binary~ : String, target~ : String, app_name~ : String, bundle_id~ : String, boot_json~ : String, out_dir~ : String, slug? : String, version? : String, jsbundle_path? : String?, hbc_map_path? : String?, embed_trailer? : Bool, addon_files? : Array[(String, String)], icon_png? : String?, format? : String, skip_codesign? : Bool) -> Self
+pub fn ShellInjectSpec::new(shell_binary~ : String, target~ : String, app_name~ : String, bundle_id~ : String, boot_json~ : String, out_dir~ : String, slug? : String, version? : String, jsbundle_path? : String?, hbc_map_path? : String?, embed_trailer? : Bool, addon_files? : Array[(String, String)], icon_png? : String?, format? : String, skip_codesign? : Bool, winappsdk_root? : String?, winappsdk_mode? : String, winappsdk_profile? : String, windows_min_os? : String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct TrailerFooter {

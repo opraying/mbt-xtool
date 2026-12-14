@@ -48,6 +48,8 @@ pub fn render_macos_info_plist(MacosPackSpec) -> String
 
 pub fn render_windows_manifest(WindowsPackSpec) -> String
 
+pub fn render_windows_manifest_with_servers(WindowsPackSpec, Array[(String, Array[(String, String)])]) -> String
+
 pub fn render_windows_rc(WindowsPackSpec, String?, String) -> String
 
 pub fn route_symbol_to_soname(String, String) -> String
@@ -228,8 +230,12 @@ pub(all) struct WindowsPackSpec {
   icon_png : String?
   assets : Array[(String, String)]
   llvm_rc_path : String?
+  min_os : String
+  winappsdk_root : String?
+  winappsdk_mode : String
+  winappsdk_profile : String
 }
-pub fn WindowsPackSpec::new(app_name~ : String, binary_path~ : String, out_dir~ : String, slug? : String, identity_name? : String, publisher? : String, publisher_display_name? : String, version? : String, arch? : String, description? : String, capabilities? : Array[String], dpi_awareness? : String, utf8_codepage? : Bool, icon_png? : String?, assets? : Array[(String, String)], llvm_rc_path? : String?) -> Self
+pub fn WindowsPackSpec::new(app_name~ : String, binary_path~ : String, out_dir~ : String, slug? : String, identity_name? : String, publisher? : String, publisher_display_name? : String, version? : String, arch? : String, description? : String, capabilities? : Array[String], dpi_awareness? : String, utf8_codepage? : Bool, icon_png? : String?, assets? : Array[(String, String)], llvm_rc_path? : String?, min_os? : String, winappsdk_root? : String?, winappsdk_mode? : String, winappsdk_profile? : String) -> Self
 
 // Type aliases
 

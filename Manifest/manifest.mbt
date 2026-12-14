@@ -98,6 +98,9 @@ pub(all) struct WindowsSection {
   dpi_awareness : String
   utf8_codepage : Bool
   formats : Array[String]
+  winappsdk : String
+  winappsdk_mode : String
+  winappsdk_profile : String
 }
 
 ///|
@@ -583,7 +586,26 @@ fn parse_windows_section(
 ) -> WindowsSection raise ManifestError {
   check_allowed_keys("windows", tbl, [
     "ui_backend", "arch", "min_os", "dpi_awareness", "utf8_codepage", "formats",
+    "winappsdk", "winappsdk_mode", "winappsdk_profile",
   ])
+  let winappsdk_mode = get_opt_str(
+    "windows", tbl, "winappsdk_mode", "self-contained",
+  )
+  match winappsdk_mode {
+    "self-contained" | "framework" | "framework-unpackaged" => ()
+    other =>
+      raise ManifestError(
+        "windows.winappsdk_mode must be 'self-contained', 'framework', or 'framework-unpackaged', got '\{other}'",
+      )
+  }
+  let winappsdk_profile = get_opt_str("windows", tbl, "winappsdk_profile", "ui")
+  match winappsdk_profile {
+    "ui" | "full" => ()
+    other =>
+      raise ManifestError(
+        "windows.winappsdk_profile must be 'ui' or 'full', got '\{other}'",
+      )
+  }
   {
     ui_backend: get_opt_str("windows", tbl, "ui_backend", "win32"),
     arch: get_opt_str("windows", tbl, "arch", "x86_64"),
@@ -593,6 +615,9 @@ fn parse_windows_section(
     ),
     utf8_codepage: get_opt_bool("windows", tbl, "utf8_codepage", true),
     formats: get_opt_str_array("windows", tbl, "formats", ["exe", "zip"]),
+    winappsdk: get_opt_str("windows", tbl, "winappsdk", ""),
+    winappsdk_mode,
+    winappsdk_profile,
   }
 }
 

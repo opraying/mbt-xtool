@@ -489,4 +489,34 @@ test "xwin_install rejects unaccepted license and ios_devices returns valid JSON
   guard parsed is Object(obj) else { fail("expected JSON object") }
   assert_eq(obj.get("ok"), Some(Json::boolean(true)))
   assert_true(obj.get("devices") is Some(Array(_)))
+
+  let wasdk_rej = try {
+    ignore(
+      @CoreFfi.winappsdk_install(
+        Json::object({
+          "out_dir": Json::string("scratchpad/core_ffi_wasdk_unused"),
+          "accept_license": Json::boolean(false),
+        }).stringify(),
+      ),
+    )
+    false
+  } catch {
+    @CoreFfi.CoreError(msg) => msg.contains("accept_license")
+  }
+  assert_true(wasdk_rej)
+
+  let pe_missing = try {
+    ignore(
+      @CoreFfi.pe_embed_manifest(
+        Json::object({
+          "exe_path": Json::string("scratchpad/does_not_exist.exe"),
+          "manifest_xml": Json::string("<assembly/>"),
+        }).stringify(),
+      ),
+    )
+    false
+  } catch {
+    @CoreFfi.CoreError(_) => true
+  }
+  assert_true(pe_missing)
 }

@@ -53,7 +53,8 @@ fn print_usage() -> Unit {
     #|  doctor [--target <t>] [--json]        Inspect host toolchains, MOON_WORK & SDK readiness
     #|  devices [--json]                      List connected/ready targets (host, Android, iOS, Web)
     #|  sdk list [--json]                     Inspect installed & cached cross-platform SDKs/sysroots
-    #|  sdk install <linux-stubs|windows> ... Install Linux ELF micro-stubs or Windows MSVC SDK (xwin)
+    #|  sdk install <linux-stubs|windows|winappsdk> ...
+    #|                                        Install Linux ELF stubs, MSVC SDK (xwin), or Windows App SDK runtime
     #|  sdk extract-xcode <Xcode.xip>         Extract Darwin .tbd sysroot locally from Xcode.xip
     #|  new <dir> [--name N] [--id ID]        Scaffold a MoonBit app with mbt-app.toml
     #|  build [-t <t1,t2>] [--release] [--json]
@@ -674,6 +675,9 @@ fn cmd_inject(args : Array[String]) -> Unit {
   let mut icon_png : String? = None
   let mut format = ""
   let mut skip_codesign = false
+  let mut winappsdk_root : String? = None
+  let mut winappsdk_mode = "self-contained"
+  let mut winappsdk_profile = "ui"
   let mut json_mode = args.contains("--json")
   let mut i = 0
   while i < args.length() {
@@ -777,6 +781,27 @@ fn cmd_inject(args : Array[String]) -> Unit {
         skip_codesign = true
         i += 1
       }
+      "--winappsdk-dir" => {
+        if i + 1 >= args.length() {
+          die_json("Missing value for --winappsdk-dir", json_mode, code=2)
+        }
+        winappsdk_root = Some(args[i + 1])
+        i += 2
+      }
+      "--winappsdk-mode" => {
+        if i + 1 >= args.length() {
+          die_json("Missing value for --winappsdk-mode", json_mode, code=2)
+        }
+        winappsdk_mode = args[i + 1]
+        i += 2
+      }
+      "--winappsdk-profile" => {
+        if i + 1 >= args.length() {
+          die_json("Missing value for --winappsdk-profile", json_mode, code=2)
+        }
+        winappsdk_profile = args[i + 1]
+        i += 2
+      }
       "--json" => {
         json_mode = true
         i += 1
@@ -817,6 +842,9 @@ fn cmd_inject(args : Array[String]) -> Unit {
     icon_png~,
     format~,
     skip_codesign~,
+    winappsdk_root~,
+    winappsdk_mode~,
+    winappsdk_profile~,
   )
   let res = @Holt.inject_shell(spec) catch {
     err => die_json("inject failed: \{err}", json_mode)
@@ -1401,9 +1429,65 @@ async fn cmd_sdk(args : Array[String]) -> Unit {
           }
           println(out)
         }
+        "winappsdk" => {
+          let mut version = "1.8"
+          let mut arch = "x64"
+          let mut out_dir : String? = None
+          let mut source_path : String? = None
+          let mut accept_license = false
+          let mut i = 2
+          while i < args.length() {
+            match args[i] {
+              "--version" => {
+                if i + 1 >= args.length() {
+                  die("Missing value for --version", code=2)
+                }
+                version = args[i + 1]
+                i += 2
+              }
+              "--arch" => {
+                if i + 1 >= args.length() {
+                  die("Missing value for --arch", code=2)
+                }
+                arch = args[i + 1]
+                i += 2
+              }
+              "--out" | "-o" => {
+                if i + 1 >= args.length() {
+                  die("Missing value for --out", code=2)
+                }
+                out_dir = Some(args[i + 1])
+                i += 2
+              }
+              "--source" => {
+                if i + 1 >= args.length() {
+                  die("Missing value for --source", code=2)
+                }
+                source_path = Some(args[i + 1])
+                i += 2
+              }
+              "--accept-ms-license" => {
+                accept_license = true
+                i += 1
+              }
+              other =>
+                die("Unknown sdk install winappsdk option '\{other}'", code=2)
+            }
+          }
+          let out = @Sdk.install_windows_winappsdk(
+            version~,
+            arch~,
+            out_dir~,
+            accept_license~,
+            source_path~,
+          ) catch {
+            err => die("sdk install winappsdk failed: \{err}", code=2)
+          }
+          println(out)
+        }
         other =>
           die(
-            "Unknown sdk install target '\{other}' (supported: linux-stubs, windows)",
+            "Unknown sdk install target '\{other}' (supported: linux-stubs, windows, winappsdk)",
             code=2,
           )
       }

@@ -44,7 +44,7 @@
 | **`android-x86_64`** | **🟡 Code-Ready** (NDK `x86_64-linux-android{api}-clang`) | **🟡 Code-Ready** (`.apk`) | **🟡 Code-Ready** (`apksigner`) | **🟡 Code-Ready** (`adb install -r` + `monkey`) | Android NDK + Build-Tools | 与 `android-arm64` 共用流水线与 `cmd_run` 启动逻辑，待 x86_64 AVD 补充实测。 |
 | **`linux-x86_64`** | **✅ Verified** (`zig cc -target x86_64-linux-gnu.{min_glibc}` + `zig ar`) | **✅ Verified** (`.deb`, `.tar.gz`, `.rpm`, `.AppImage`*) | **❌ Not Impl** (无 GPG/RPM 签名) | **❌ OS-Restricted** (跨宿主仅输出路径) | `zig`（纯 Rust `.deb`/`.tar.gz`/`.rpm`/SquashFS 零 Docker）；GTK4 链接可选 `llvm-ifs` micro-stubs | *`.AppImage` 不传 `runtime_path` 时仅产出 SquashFS 镜像；`--stub-lib` 可搭配 `sdk install linux-stubs`。 |
 | **`linux-arm64`** | **✅ Verified** (`zig cc -target aarch64-linux-gnu.{min_glibc}`) | **✅ Verified** (`.deb`, `.tar.gz`, `.rpm`, `.AppImage`*) | **❌ Not Impl** | **✅ Verified** (交叉产物在 Linux `aarch64` 容器通过 `dpkg -i` 与二进制直接运行) | `zig`（GTK4 可选 `llvm-ifs`） | 已在 Linux `aarch64` 容器中实测 `.deb` 安装与 `.tar.gz` 二进制执行成功。 |
-| **`windows-x86_64`** | **✅ Verified** (`zig cc x86_64-windows-gnu` 已实测；`XWIN`+`clang`+`lld-link` 可用；`sdk install windows` 受检委托 `xwin` CLI) | **✅ Verified** (`.zip`, `.msix` Stored 压缩 + 合规 `AppxBlockMap` + `50/44/150px` Logo) | **❌ Not Impl** (无 Authenticode / `signtool`) | **✅ Verified** (交叉产物已在 Windows 11 x64 真机解压运行 `.exe` 并校验 `.msix`) | `zig` 或 via `xwin` CLI（`sdk install windows`）获取之 `XWIN` sysroot | `mbt-xtool sdk install windows --accept-ms-license` 已验证通过 `xwin` 还原 `crt/` 与 `sdk/` 目录布局。 |
+| **`windows-x86_64`** | **✅ Verified** (`zig cc x86_64-windows-gnu` 已实测；`XWIN`+`clang`+`lld-link` 可用；`sdk install windows` 受检委托 `xwin` CLI) | **✅ Verified** (`.zip`, `.msix` Stored + `PackageDependency` + `min_os`；`winui3` 支持 `sdk install winappsdk` NuGet HTTP Range 单架构提取、纯 Rust `.rsrc` `RT_MANIFEST #1` 嵌入与 `ui-only` 裁剪) | **❌ Not Impl** (无 Authenticode / `signtool`) | **✅ Verified** (自包含 `ui` 裁剪产物已在 Windows 11 真机经 `mt.exe -inputresource` 校验 910 类清单并直接运行 `.exe`；`framework` `.msix` 已校验 `AppxManifest`) | `zig` / `xwin` sysroot；`ui_backend="winui3"` 另需 `mbt-xtool sdk install winappsdk --accept-ms-license` | `sdk install winappsdk` 跨宿主仅 Range 下载目标架构 MSIX（自带 `resources.pri`）；`ui` profile 自动剔除 ML/AI/Widgets（`zip` ~21MB / 209 文件）。 |
 | **`windows-arm64`** | **🟡 Code-Ready** (`zig` `aarch64-windows-gnu` 或 `XWIN` + `clang`) | **✅ Verified** (`.zip`, `.msix`) | **❌ Not Impl** | **🟡 Code-Ready** | `zig` 或 `xwin` + `llvm` | 打包架构正确映射为 `arm64`。 |
 | **`web`** | **✅ Verified** (`moon build --target js`) | **✅ Verified** (`index.html`, `manifest.webmanifest`, hashed `.js`/`.wasm`, icons) | N/A | **⚠️ Partial** (输出 `index.html` 路径) | `moon` | 多项目实测与 CLI 回归通过。 |
 
@@ -83,6 +83,7 @@
 | Apple Mach-O / `.app` 代码签名与 `LC_BUILD_VERSION` 校验 | **纯 Rust (`apple-codesign`)** | 仅 Keychain 证书签名可选 macOS `/usr/bin/codesign` | MPL-2.0 (`apple-codesign`) / Apache-2.0 |
 | `Xcode.xip` (`XAR -> PBZX -> CPIO`) 流式精简提取 | **纯 Rust (`xtool_core`)** | 需用户自备苹果 `Xcode.xip`（不分发专有 SDK） | Apache-2.0 |
 | Windows MSVC/WinSDK 拉取 (`sdk install windows`) | **委托 `xwin` CLI** (`XWIN_BIN` 或 `PATH`) | 需安装 `xwin`（`cargo install --locked xwin`）并明确传 `--accept-ms-license` | MIT / Apache-2.0 |
+| Windows App SDK 运行时拉取与 PE `RT_MANIFEST` 嵌入 | **纯 Rust (`xtool_core`)** | 需网络访问 NuGet（或传 `--source` 本地 MSIX/Nupkg）并明确传 `--accept-ms-license` | Microsoft Windows App SDK License |
 | Linux ELF 极简桩库生成 (`sdk install linux-stubs`) | `llvm-ifs` | 是（LLVM `llvm-ifs`） | Apache-2.0 with LLVM-exception |
 | Android 资源编译与 APK 签名 | `aapt2`, (`d8`), `apksigner`, `android.jar`, `keytool` | 是（Android SDK + JDK） | Apache-2.0 |
 | Windows/Linux/Android/Apple 原生 C 编译与链接 | `zig` / `llvm` / MSVC (`cl.exe`) / Android NDK / Xcode CLT | 是（宿主需装相应编译器及用户自备 sysroot） | — |
@@ -94,15 +95,16 @@
 以下均对应本仓库当前代码实际运行观测到的结果：
 
 1. **macOS (`arm64`) 宿主机与跨平台验证**：
-   - Rust `xtool_core` 单测：**12/12** 通过（含新增 `xwin` 受检 fail-closed 单测）。
-   - MoonBit 套件：`MOON_WORK=off moon check --deny-warn --target native`（0 警告）、`moon test --target native`（**75/75** 通过）及 `release` 构建通过。
+   - Rust `xtool_core` 单测：**16/16** 通过（含 `xwin` fail-closed、`winappsdk` NuGet/离线 MSIX 解析与 `pe_embed_manifest` `.rsrc` 嵌入单测）。
+   - MoonBit 套件：`MOON_WORK=off moon check --deny-warn --target native`（0 警告）、`moon test --target native`（**77/77** 通过）及 `release` 构建通过。
+   - **WinUI 3 自包含与 Framework MSIX 实测**：通过 `mbt-xtool sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license` 从 NuGet 真实 Range 拉取 `Microsoft.WindowsAppSDK.Runtime` `1.8.260921001`（`8000.994.2142.0`、`24` 个服务器 DLL / `946` 个类）；交叉打包 `winui3` + `self-contained` (`ui`) `.zip`（209 文件 / `~21MB`，与 `ui-only-files.txt + resources.pri` 完全对齐）及 `framework` `.msix`，在 Windows 11 实测经 Windows SDK `mt.exe -inputresource:<exe>;#1` 提取出 910 个 `<activatableClass>` 且无 AI/ML 引用，运行 `winuiselfdemo.exe` 退出码 `0`。
    - **iOS Simulator & Android 15 Emulator 端到端实跑**：
      - iOS Simulator（`ios-sim-arm64`）安装冷启动运行通过。
      - Android 15（`android-35`, `arm64-v8a`）模拟器：`mbt-xtool devices --json` 识别 `emulator-5554`；`mbt-xtool pack -t android-arm64 --release` 产出 `dist/android-arm64/androiddemo.apk`（`llvm-nm -D` 验证导出 `ANativeActivity_onCreate`，`llvm-readelf -lW` 与 `zipalign -c -P 16 4` 通过 16KB 对齐检查，`apksigner verify --verbose` 验证 v2+v3 签名）；`mbt-xtool run -t android-arm64 --release` 成功安装并拉起 `dev.opraying.androiddemo`，`adb logcat -d -s MbtXtoolDemo` 捕获 `MBT_XTOOL_ANDROID_DEMO_STARTED`。
    - **Windows Sysroot 实测**：通过 `mbt-xtool sdk install windows --accept-ms-license --arch x86_64` 成功 splat 出完整 `crt/include`、`crt/lib/x86_64`、`sdk/include/{ucrt,um,shared}`、`sdk/lib/{ucrt,um}/x86_64` 并用于交叉编译 `x86_64-pc-windows-msvc` `xtool_core.lib`（`+crt-static`）。
 2. **Linux (`aarch64` Docker: `mbt-linux-ci:latest`) 宿主机与目标实测**：
    - 目标产物实跑：macOS `zig cc` 交叉打包产出的 `linux-arm64` `.deb` 与 `.tar.gz` 在容器内通过 `dpkg -i` 安装并运行输出 `"Hello from mbt-xtool cross-platform app!"`。
-   - 宿主机自举与测试：以 `aarch64-unknown-linux-gnu` `libxtool_core.a` 自举，容器内 `moon check --deny-warn --target native`（0 警告）、`moon test --target native`（**75/75** 通过；无 Android SDK/`llvm-ifs`/`llvm-symbolizer` 的用例按环境探测安全跳过）、`moon build --release` 通过。
+   - 宿主机自举与测试：以 `aarch64-unknown-linux-gnu` `libxtool_core.a` 自举，容器内 `moon check --deny-warn --target native`（0 警告）、`moon test --target native`（**77/77** 通过；无 Android SDK/`llvm-ifs`/`llvm-symbolizer` 的用例按环境探测安全跳过）、`moon build --release` 通过。
    - Linux 宿主机 CLI E2E：`version`、`doctor --json`、`devices --json`、`sdk list --json`、`new`、`build -t linux-arm64 --release`（系统 `gcc` 回退）、`pack -t linux-arm64 -f deb|rpm|targz`、`pack -t web`、`dpkg -i` 安装运行、`inject --target linux --embed-trailer --format deb`（`trailer_embedded: true`），以及 `inject --target macos`（Linux 生成纯 Rust 签名 `LinuxSignedMac.app`，拷回 macOS 经 `/usr/bin/codesign --verify --strict --verbose=2` 校验 `valid on disk`、`satisfies its Designated Requirement`）全部通过。
 3. **Windows 11 (`x86_64`) 宿主机与目标实测**：
    - 目标产物实跑：macOS 交叉打包产出的 `winverify-0.1.0-x64.zip` 解压后执行 `winverify.exe` 输出 `"Hello from mbt-xtool cross-platform app!"`（退出码 `0`）；`winverify-0.1.0-x64.msix` 通过 ZIP 清单检查完整包含 `AppxBlockMap.xml`、`AppxManifest.xml`、`Assets/*.png`、`[Content_Types].xml`。

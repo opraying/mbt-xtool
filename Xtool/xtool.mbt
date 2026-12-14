@@ -519,6 +519,39 @@ pub async fn XtoolContext::pack(
         "CN=\{self.manifest.app.publisher}"
       }
       let llvm_rc_path = @Build.discover_llvm_bin("llvm-rc") catch { _ => None }
+      let win_backend = self.manifest.windows.ui_backend.trim().to_lower()
+      let winappsdk_mode = if self.manifest.windows.winappsdk_mode
+        .trim()
+        .is_empty() {
+        "self-contained"
+      } else {
+        self.manifest.windows.winappsdk_mode.trim().to_owned()
+      }
+      let winappsdk_profile = if self.manifest.windows.winappsdk_profile
+        .trim()
+        .is_empty() {
+        "ui"
+      } else {
+        self.manifest.windows.winappsdk_profile.trim().to_owned()
+      }
+      let winappsdk_ver = if self.manifest.windows.winappsdk.trim().is_empty() {
+        "1.8"
+      } else {
+        self.manifest.windows.winappsdk.trim().to_owned()
+      }
+      let winappsdk_root : String? = if win_backend == "winui3" &&
+        winappsdk_mode != "framework-unpackaged" {
+        match
+          @Sdk.discover_winappsdk_dir(version=winappsdk_ver, arch=win_arch) {
+          Some(dir) => Some(dir)
+          None =>
+            raise XtoolError(
+              "Windows App SDK \{winappsdk_ver} (\{win_arch}) runtime not found for ui_backend='winui3' (mode='\{winappsdk_mode}'). Install it via `mbt-xtool sdk install winappsdk --version \{winappsdk_ver} --arch \{win_arch} --accept-ms-license` or set WINAPPSDK_DIR.",
+            )
+        }
+      } else {
+        None
+      }
       let spec = @Pack.WindowsPackSpec::new(
         app_name=self.manifest.app.name,
         slug=self.manifest.app.slug,
@@ -534,6 +567,10 @@ pub async fn XtoolContext::pack(
         utf8_codepage=self.manifest.windows.utf8_codepage,
         icon_png~,
         llvm_rc_path~,
+        min_os=self.manifest.windows.min_os,
+        winappsdk_root~,
+        winappsdk_mode~,
+        winappsdk_profile~,
       )
       let fmt = if fmt_override.is_empty() {
         if self.manifest.windows.formats.length() > 0 &&

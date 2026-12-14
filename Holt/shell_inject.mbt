@@ -31,6 +31,10 @@ pub(all) struct ShellInjectSpec {
   icon_png : String?
   format : String
   skip_codesign : Bool
+  winappsdk_root : String?
+  winappsdk_mode : String
+  winappsdk_profile : String
+  windows_min_os : String
 }
 
 ///|
@@ -50,6 +54,10 @@ pub fn ShellInjectSpec::new(
   icon_png~ : String? = None,
   format~ : String = "",
   skip_codesign~ : Bool = false,
+  winappsdk_root~ : String? = None,
+  winappsdk_mode~ : String = "self-contained",
+  winappsdk_profile~ : String = "ui",
+  windows_min_os~ : String = "10.0.19041",
 ) -> ShellInjectSpec {
   let resolved_slug = if slug.trim().is_empty() {
     sanitize_slug(app_name)
@@ -72,6 +80,10 @@ pub fn ShellInjectSpec::new(
     icon_png,
     format,
     skip_codesign,
+    winappsdk_root,
+    winappsdk_mode,
+    winappsdk_profile,
+    windows_min_os,
   }
 }
 
@@ -581,6 +593,10 @@ fn inject_shell_inner(
         out_dir=spec.out_dir,
         icon_png=icon_opt,
         assets=pack_assets,
+        min_os=spec.windows_min_os,
+        winappsdk_root=spec.winappsdk_root,
+        winappsdk_mode=spec.winappsdk_mode,
+        winappsdk_profile=spec.winappsdk_profile,
       )
       let pack_out = match fmt {
         "" | "zip" | "windows-zip" =>

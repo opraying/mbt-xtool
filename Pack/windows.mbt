@@ -17,6 +17,10 @@ pub(all) struct WindowsPackSpec {
   icon_png : String?
   assets : Array[(String, String)]
   llvm_rc_path : String?
+  min_os : String
+  winappsdk_root : String?
+  winappsdk_mode : String
+  winappsdk_profile : String
 }
 
 ///|
@@ -37,6 +41,10 @@ pub fn WindowsPackSpec::new(
   icon_png~ : String? = None,
   assets~ : Array[(String, String)] = [],
   llvm_rc_path~ : String? = None,
+  min_os~ : String = "10.0.19041",
+  winappsdk_root~ : String? = None,
+  winappsdk_mode~ : String = "self-contained",
+  winappsdk_profile~ : String = "ui",
 ) -> WindowsPackSpec {
   let resolved_slug = if slug.is_empty() {
     sanitize_slug(app_name)
@@ -75,6 +83,10 @@ pub fn WindowsPackSpec::new(
     icon_png,
     assets,
     llvm_rc_path,
+    min_os,
+    winappsdk_root,
+    winappsdk_mode,
+    winappsdk_profile,
   }
 }
 
@@ -169,7 +181,206 @@ fn rc_escape(s : String) -> String {
 }
 
 ///|
-pub fn render_windows_manifest(spec : WindowsPackSpec) -> String {
+priv struct WinAppSdkMetadata {
+  package_name : String
+  package_version : String
+  publisher : String
+  in_process_servers : Array[(String, Array[(String, String)])]
+}
+
+///|
+fn should_drop_winappsdk_root_entry(name : String, profile : String) -> Bool {
+  let low = name.trim().to_lower()
+  if low == "appxmanifest.xml" ||
+    low == "appxsignature.p7x" ||
+    low == "appxblockmap.xml" ||
+    low == "[content_types].xml" ||
+    low == "appxmetadata" ||
+    low == "winappsdk-meta.json" {
+    return true
+  }
+  if profile.trim().to_lower() != "full" {
+    if low == "msix" ||
+      low == "npudetect" ||
+      low == "directml.dll" ||
+      low == "eventlog-instrumentation.man" ||
+      low == "sessionhandleipcproxystub.dll" ||
+      low == "windowsappruntime.png" ||
+      low == "microsoft.windowsappruntime.insights.resource.dll" ||
+      low.has_prefix("onnxruntime") ||
+      low.has_prefix("workloads.") ||
+      low.has_prefix("microsoft.windows.workloads.") ||
+      low.has_prefix("microsoft.windows.ai.") ||
+      low.has_prefix("microsoft.windows.vision") ||
+      low.has_prefix("microsoft.windows.internal.vision") ||
+      low.has_prefix("microsoft.graphics.imaging") ||
+      low.has_prefix("microsoft.graphics.internal.imaging") ||
+      low.has_prefix("microsoft.windows.widgets.") ||
+      low.has_prefix("microsoft.windowsappruntime.release") ||
+      low.has_prefix("windowsappsdk.appxdeploymentextensions.") ||
+      low.has_prefix("windowsappruntime.deploymentextensions.") ||
+      low.has_suffix(".winmd") {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn winappsdk_top_segment(rel_path : String) -> String {
+  let normalized = rel_path.replace(old="\\", new="/")
+  match normalized.find("/") {
+    Some(idx) => normalized[:idx].to_owned()
+    None => normalized
+  }
+}
+
+///|
+fn parse_winappsdk_meta_json(raw : String) -> WinAppSdkMetadata raise PackError {
+  let json = @json.parse(raw) catch {
+    err => raise PackError("parse winappsdk metadata JSON: \{err}")
+  }
+  guard json is Object(obj) else {
+    raise PackError("winappsdk metadata must be a JSON object")
+  }
+  let package_name = match obj.get("package_name") {
+    Some(String(s)) => s
+    _ => ""
+  }
+  let package_version = match obj.get("package_version") {
+    Some(String(s)) => s
+    _ => ""
+  }
+  let publisher = match obj.get("publisher") {
+    Some(String(s)) => s
+    _ => ""
+  }
+  let servers : Array[(String, Array[(String, String)])] = []
+  if obj.get("in_process_servers") is Some(Array(arr)) {
+    for item in arr {
+      guard item is Object(sobj) else { continue }
+      let path = match sobj.get("path") {
+        Some(String(p)) => p
+        _ => ""
+      }
+      if path.is_empty() {
+        continue
+      }
+      let classes : Array[(String, String)] = []
+      if sobj.get("classes") is Some(Array(carr)) {
+        for citem in carr {
+          guard citem is Object(cobj) else { continue }
+          let cid = match cobj.get("id") {
+            Some(String(s)) => s
+            _ => ""
+          }
+          let tm = match cobj.get("threading_model") {
+            Some(String(s)) if !s.is_empty() => s
+            _ => "both"
+          }
+          if !cid.is_empty() {
+            classes.push((cid, tm))
+          }
+        }
+      }
+      if !classes.is_empty() {
+        servers.push((path, classes))
+      }
+    }
+  }
+  { package_name, package_version, publisher, in_process_servers: servers, }
+}
+
+///|
+fn load_winappsdk_meta(rt_dir : String) -> WinAppSdkMetadata raise PackError {
+  let meta_file = join_path(rt_dir, "winappsdk-meta.json")
+  let has_meta = @CoreFfi.fs_is_file(meta_file) catch { _ => false }
+  let raw = if has_meta {
+    @CoreFfi.fs_read_text(meta_file) catch {
+      err => raise PackError("read '\{meta_file}': \{err}")
+    }
+  } else {
+    let inspect_req = Json::object({
+      "mode": Json::string("inspect"),
+      "out_dir": Json::string(rt_dir),
+    })
+    @CoreFfi.winappsdk_install(inspect_req.stringify()) catch {
+      err => raise PackError("inspect winappsdk '\{rt_dir}': \{err}")
+    }
+  }
+  parse_winappsdk_meta_json(raw)
+}
+
+///|
+fn filter_winappsdk_servers(
+  rt_dir : String,
+  profile : String,
+  servers : Array[(String, Array[(String, String)])],
+) -> Array[(String, Array[(String, String)])] {
+  let kept : Array[(String, Array[(String, String)])] = []
+  for entry in servers {
+    let (dll_path, classes) = entry
+    let top = winappsdk_top_segment(dll_path)
+    if should_drop_winappsdk_root_entry(top, profile) {
+      continue
+    }
+    let disk_path = join_path(rt_dir, dll_path.replace(old="\\", new="/"))
+    let exists = @CoreFfi.fs_is_file(disk_path) catch { _ => false }
+    if exists {
+      kept.push((dll_path, classes))
+    }
+  }
+  kept
+}
+
+///|
+fn collect_winappsdk_runtime_files_rec(
+  src_dir : String,
+  rel_prefix : String,
+  profile : String,
+  is_root : Bool,
+  out : Array[(String, String)],
+) -> Unit raise PackError {
+  let names = @CoreFfi.fs_list_dir(src_dir) catch {
+    err => raise PackError("list winappsdk dir '\{src_dir}': \{err}")
+  }
+  for name in names {
+    if is_root && should_drop_winappsdk_root_entry(name, profile) {
+      continue
+    }
+    let src_p = join_path(src_dir, name)
+    let rel_p = if rel_prefix.is_empty() {
+      name
+    } else {
+      "\{rel_prefix}/\{name}"
+    }
+    let is_dir = @CoreFfi.fs_is_dir(src_p) catch { _ => false }
+    if is_dir {
+      collect_winappsdk_runtime_files_rec(src_p, rel_p, profile, false, out)
+    } else {
+      let is_file = @CoreFfi.fs_is_file(src_p) catch { _ => false }
+      if is_file {
+        out.push((src_p, rel_p))
+      }
+    }
+  }
+}
+
+///|
+fn collect_winappsdk_runtime_files(
+  rt_dir : String,
+  profile : String,
+) -> Array[(String, String)] raise PackError {
+  let out : Array[(String, String)] = []
+  collect_winappsdk_runtime_files_rec(rt_dir, "", profile, true, out)
+  out
+}
+
+///|
+pub fn render_windows_manifest_with_servers(
+  spec : WindowsPackSpec,
+  in_proc_servers : Array[(String, Array[(String, String)])],
+) -> String {
   let (v0, v1, v2, v3) = parse_windows_version_parts(spec.version)
   let win_arch = win32_manifest_arch(spec.arch)
   let id_name = if spec.identity_name.is_empty() {
@@ -193,6 +404,17 @@ pub fn render_windows_manifest(spec : WindowsPackSpec) -> String {
     "  <assemblyIdentity version=\"\{v0}.\{v1}.\{v2}.\{v3}\" processorArchitecture=\"\{xml_escape(win_arch)}\" name=\"\{xml_escape(id_name)}\" type=\"win32\" />\n",
   )
   buf.write_string("  <description>\{xml_escape(desc)}</description>\n")
+  for srv in in_proc_servers {
+    let (dll_name, classes) = srv
+    buf.write_string("  <file name=\"\{xml_escape(dll_name)}\">\n")
+    for cls in classes {
+      let (cid, tm) = cls
+      buf.write_string(
+        "    <activatableClass name=\"\{xml_escape(cid)}\" threadingModel=\"\{xml_escape(tm)}\" xmlns=\"urn:schemas-microsoft-com:winrt.v1\" />\n",
+      )
+    }
+    buf.write_string("  </file>\n")
+  }
   buf.write_string("  <dependency>\n")
   buf.write_string("    <dependentAssembly>\n")
   buf.write_string(
@@ -207,6 +429,7 @@ pub fn render_windows_manifest(spec : WindowsPackSpec) -> String {
   buf.write_string(
     "      <supportedOS Id=\"{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}\" />\n",
   )
+  buf.write_string("      <maxversiontested Id=\"10.0.26100.0\" />\n")
   buf.write_string("    </application>\n")
   buf.write_string("  </compatibility>\n")
   buf.write_string("  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n")
@@ -239,6 +462,57 @@ pub fn render_windows_manifest(spec : WindowsPackSpec) -> String {
   buf.write_string("  </application>\n")
   buf.write_string("</assembly>\n")
   buf.to_string()
+}
+
+///|
+pub fn render_windows_manifest(spec : WindowsPackSpec) -> String {
+  render_windows_manifest_with_servers(spec, [])
+}
+
+///|
+fn embed_manifest_into_exe(
+  exe_path : String,
+  manifest_xml : String,
+  stage_dir : String,
+) -> Unit raise PackError {
+  let req = Json::object({
+    "exe_path": Json::string(exe_path),
+    "manifest_xml": Json::string(manifest_xml),
+  })
+  try {
+    ignore(@CoreFfi.pe_embed_manifest(req.stringify()))
+    return
+  } catch {
+    err => {
+      let msg = "\{err}"
+      if msg.contains(".rsrc") &&
+        (@CoreFfi.fs_is_file("C:/Windows/System32/cmd.exe") catch {
+          _ => false
+        }) {
+        let manifest_file = join_path(stage_dir, "embed.manifest")
+        @CoreFfi.fs_write_text(manifest_file, manifest_xml) catch {
+          werr => raise PackError("write '\{manifest_file}': \{werr}")
+        }
+        let mt_bin = find_in_path("mt").unwrap_or("mt.exe")
+        let res = @CoreFfi.exec(mt_bin, [
+          "-nologo",
+          "-manifest",
+          manifest_file,
+          "-outputresource:\{exe_path};#1",
+        ]) catch {
+          merr =>
+            raise PackError("mt.exe embed manifest failed (\{msg}): \{merr}")
+        }
+        if res.exit_code != 0 {
+          raise PackError(
+            "mt.exe embed manifest failed (exit \{res.exit_code}): \{res.stderr}",
+          )
+        }
+        return
+      }
+      raise PackError("pe_embed_manifest: \{msg}")
+    }
+  }
 }
 
 ///|
@@ -386,41 +660,102 @@ pub fn pack_windows_zip(spec : WindowsPackSpec) -> PackOutput raise PackError {
     err => raise PackError("mkdir '\{stage_dir}': \{err}")
   }
 
-  let entries : Array[Json] = [
-    Json::object({
-      "archive_path": Json::string("\{slug}.exe"),
-      "src_path": Json::string(spec.binary_path),
-      "mode": Json::number(493.0),
-    }),
-    Json::object({
-      "archive_path": Json::string("\{slug}.exe.manifest"),
-      "content_utf8": Json::string(render_windows_manifest(spec)),
-      "mode": Json::number(420.0),
-    }),
-  ]
+  let entries : Array[Json] = []
+  let seen_archive : Map[String, Bool] = Map([])
+  let exe_archive_name = "\{slug}.exe"
+  seen_archive[exe_archive_name.to_lower()] = true
+
+  let mode_norm = spec.winappsdk_mode.trim().to_lower()
+  if spec.winappsdk_root is Some(rt_dir) &&
+    !rt_dir.trim().is_empty() &&
+    (mode_norm.is_empty() || mode_norm == "self-contained") {
+    let meta = load_winappsdk_meta(rt_dir)
+    let servers = filter_winappsdk_servers(
+      rt_dir,
+      spec.winappsdk_profile,
+      meta.in_process_servers,
+    )
+    let manifest_xml = render_windows_manifest_with_servers(spec, servers)
+    let staged_exe = join_path(stage_dir, exe_archive_name)
+    @CoreFfi.fs_copy_file(spec.binary_path, staged_exe, mode=493) catch {
+      err => raise PackError("stage '\{staged_exe}': \{err}")
+    }
+    embed_manifest_into_exe(staged_exe, manifest_xml, stage_dir)
+    entries.push(
+      Json::object({
+        "archive_path": Json::string(exe_archive_name),
+        "src_path": Json::string(staged_exe),
+        "mode": Json::number(493.0),
+      }),
+    )
+    for
+      rt_pair in collect_winappsdk_runtime_files(rt_dir, spec.winappsdk_profile) {
+      let (src, rel) = rt_pair
+      let key = rel.to_lower()
+      if seen_archive.get(key) is None {
+        seen_archive[key] = true
+        entries.push(
+          Json::object({
+            "archive_path": Json::string(rel),
+            "src_path": Json::string(src),
+            "mode": Json::number(
+              if key.has_suffix(".dll") {
+                493.0
+              } else {
+                420.0
+              },
+            ),
+          }),
+        )
+      }
+    }
+  } else {
+    entries.push(
+      Json::object({
+        "archive_path": Json::string(exe_archive_name),
+        "src_path": Json::string(spec.binary_path),
+        "mode": Json::number(493.0),
+      }),
+    )
+    entries.push(
+      Json::object({
+        "archive_path": Json::string("\{slug}.exe.manifest"),
+        "content_utf8": Json::string(render_windows_manifest(spec)),
+        "mode": Json::number(420.0),
+      }),
+    )
+    seen_archive["\{slug}.exe.manifest".to_lower()] = true
+  }
 
   if spec.icon_png is Some(png) && !png.is_empty() {
     let ico_path = join_path(stage_dir, "\{slug}.ico")
     generate_icons(IconGenerateSpec::new(src_png=png, ico_path=Some(ico_path)))
     |> ignore
-    entries.push(
-      Json::object({
-        "archive_path": Json::string("\{slug}.ico"),
-        "src_path": Json::string(ico_path),
-        "mode": Json::number(420.0),
-      }),
-    )
+    if seen_archive.get("\{slug}.ico".to_lower()) is None {
+      seen_archive["\{slug}.ico".to_lower()] = true
+      entries.push(
+        Json::object({
+          "archive_path": Json::string("\{slug}.ico"),
+          "src_path": Json::string(ico_path),
+          "mode": Json::number(420.0),
+        }),
+      )
+    }
   }
 
   for asset_pair in expand_asset_files(spec.assets, "") {
     let (src, rel) = asset_pair
-    entries.push(
-      Json::object({
-        "archive_path": Json::string(rel),
-        "src_path": Json::string(src),
-        "mode": Json::number(420.0),
-      }),
-    )
+    let key = rel.to_lower()
+    if seen_archive.get(key) is None {
+      seen_archive[key] = true
+      entries.push(
+        Json::object({
+          "archive_path": Json::string(rel),
+          "src_path": Json::string(src),
+          "mode": Json::number(420.0),
+        }),
+      )
+    }
   }
 
   let zip_path = join_path(spec.out_dir, "\{slug}-\{spec.version}-\{arch}.zip")
@@ -474,27 +809,116 @@ pub fn pack_windows_msix(spec : WindowsPackSpec) -> PackOutput raise PackError {
     err => raise PackError("mkdir '\{stage_dir}': \{err}")
   }
 
-  let entries : Array[Json] = [
-    Json::object({
-      "msix_path": Json::string("\{slug}.exe"),
-      "src_path": Json::string(spec.binary_path),
-    }),
-    Json::object({
-      "msix_path": Json::string("\{slug}.exe.manifest"),
-      "content_utf8": Json::string(render_windows_manifest(spec)),
-    }),
-  ]
-
+  let entries : Array[Json] = []
   let seen_paths : Map[String, Bool] = Map([])
-  for asset_pair in expand_asset_files(spec.assets, "") {
-    let (src, rel) = asset_pair
-    seen_paths[rel] = true
+  let exe_archive_name = "\{slug}.exe"
+  seen_paths[exe_archive_name.to_lower()] = true
+
+  let pkg_deps : Array[Json] = []
+  let mode_norm = spec.winappsdk_mode.trim().to_lower()
+  if spec.winappsdk_root is Some(rt_dir) && !rt_dir.trim().is_empty() {
+    let meta = load_winappsdk_meta(rt_dir)
+    if mode_norm == "framework" {
+      if !meta.package_name.is_empty() && !meta.package_version.is_empty() {
+        pkg_deps.push(
+          Json::object({
+            "name": Json::string(meta.package_name),
+            "min_version": Json::string(meta.package_version),
+            "publisher": Json::string(meta.publisher),
+          }),
+        )
+      }
+      entries.push(
+        Json::object({
+          "msix_path": Json::string(exe_archive_name),
+          "src_path": Json::string(spec.binary_path),
+        }),
+      )
+      entries.push(
+        Json::object({
+          "msix_path": Json::string("\{slug}.exe.manifest"),
+          "content_utf8": Json::string(render_windows_manifest(spec)),
+        }),
+      )
+      seen_paths["\{slug}.exe.manifest".to_lower()] = true
+    } else if mode_norm == "self-contained" || mode_norm.is_empty() {
+      let servers = filter_winappsdk_servers(
+        rt_dir,
+        spec.winappsdk_profile,
+        meta.in_process_servers,
+      )
+      let manifest_xml = render_windows_manifest_with_servers(spec, servers)
+      let staged_exe = join_path(stage_dir, exe_archive_name)
+      @CoreFfi.fs_copy_file(spec.binary_path, staged_exe, mode=493) catch {
+        err => raise PackError("stage '\{staged_exe}': \{err}")
+      }
+      embed_manifest_into_exe(staged_exe, manifest_xml, stage_dir)
+      entries.push(
+        Json::object({
+          "msix_path": Json::string(exe_archive_name),
+          "src_path": Json::string(staged_exe),
+        }),
+      )
+      for
+        rt_pair in collect_winappsdk_runtime_files(
+          rt_dir,
+          spec.winappsdk_profile,
+        ) {
+        let (src, rel) = rt_pair
+        let key = rel.to_lower()
+        if seen_paths.get(key) is None {
+          seen_paths[key] = true
+          entries.push(
+            Json::object({
+              "msix_path": Json::string(rel),
+              "src_path": Json::string(src),
+            }),
+          )
+        }
+      }
+    } else {
+      entries.push(
+        Json::object({
+          "msix_path": Json::string(exe_archive_name),
+          "src_path": Json::string(spec.binary_path),
+        }),
+      )
+      entries.push(
+        Json::object({
+          "msix_path": Json::string("\{slug}.exe.manifest"),
+          "content_utf8": Json::string(render_windows_manifest(spec)),
+        }),
+      )
+      seen_paths["\{slug}.exe.manifest".to_lower()] = true
+    }
+  } else {
     entries.push(
       Json::object({
-        "msix_path": Json::string(rel),
-        "src_path": Json::string(src),
+        "msix_path": Json::string(exe_archive_name),
+        "src_path": Json::string(spec.binary_path),
       }),
     )
+    entries.push(
+      Json::object({
+        "msix_path": Json::string("\{slug}.exe.manifest"),
+        "content_utf8": Json::string(render_windows_manifest(spec)),
+      }),
+    )
+    seen_paths["\{slug}.exe.manifest".to_lower()] = true
+  }
+
+  for asset_pair in expand_asset_files(spec.assets, "") {
+    let (src, rel) = asset_pair
+    let key = rel.to_lower()
+    if seen_paths.get(key) is None {
+      seen_paths[key] = true
+      entries.push(
+        Json::object({
+          "msix_path": Json::string(rel),
+          "src_path": Json::string(src),
+        }),
+      )
+    }
   }
 
   if spec.icon_png is Some(png) && !png.is_empty() {
@@ -519,8 +943,8 @@ pub fn pack_windows_msix(spec : WindowsPackSpec) -> PackOutput raise PackError {
     ]
     for mapping in icon_mappings {
       let (msix_rel, src_file) = mapping
-      if seen_paths.get(msix_rel) is None {
-        seen_paths[msix_rel] = true
+      if seen_paths.get(msix_rel.to_lower()) is None {
+        seen_paths[msix_rel.to_lower()] = true
         entries.push(
           Json::object({
             "msix_path": Json::string(msix_rel),
@@ -551,6 +975,8 @@ pub fn pack_windows_msix(spec : WindowsPackSpec) -> PackOutput raise PackError {
     "description": Json::string(spec.description),
     "executable": Json::string("\{slug}.exe"),
     "capabilities": Json::array(caps),
+    "min_os": Json::string(spec.min_os),
+    "package_dependencies": Json::array(pkg_deps),
     "entries": Json::array(entries),
   })
   let out_path = @CoreFfi.msix_pack(msix_spec.stringify()) catch {

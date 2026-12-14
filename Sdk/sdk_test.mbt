@@ -63,7 +63,7 @@ async test "list_sdks probes expected categories and emits valid JSON" {
     expected_id in [
       "apple-macos-sdk", "apple-darwin-sysroot", "android-ndk", "android-build-tools",
       "android-platform", "linux-zig", "linux-stubs", "windows-xwin", "windows-zig-mingw",
-      "llvm-clang", "llvm-ifs", "llvm-rc", "llvm-symbolizer",
+      "windows-winappsdk", "llvm-clang", "llvm-ifs", "llvm-rc", "llvm-symbolizer",
     ] {
     assert_true(ids.contains(expected_id))
   }
@@ -323,5 +323,64 @@ test "install_linux_stubs validates inputs and delegates to Pack.generate_linux_
   let ifs_text = @CoreFfi.fs_read_text("\{stubs_out}/libdemo.so.1.ifs")
   assert_true(ifs_text.contains("aarch64-linux-gnu"))
   assert_true(ifs_text.contains("demo_init"))
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "install_windows_winappsdk rejects unaccepted license and installs offline msix" {
+  let rej = try {
+    ignore(
+      @Sdk.install_windows_winappsdk(
+        out_dir=Some("scratchpad/sdk_winappsdk_unused"),
+        accept_license=false,
+      ),
+    )
+    false
+  } catch {
+    @Sdk.SdkError(msg) => msg.contains("accept_license")
+  }
+  assert_true(rej)
+
+  let base = "scratchpad/sdk_winappsdk_msix_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let msix_path = "\{base}/runtime.msix"
+  let appx = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"><Identity Name=\"Microsoft.WindowsAppRuntime.1.8\" Publisher=\"CN=Microsoft\" Version=\"8000.994.2142.0\" ProcessorArchitecture=\"x64\" /><Extensions><Extension Category=\"windows.activatableClass.inProcessServer\"><InProcessServer><Path>Microsoft.ui.xaml.dll</Path><ActivatableClass ActivatableClassId=\"Microsoft.UI.Xaml.Application\" ThreadingModel=\"Both\" /></InProcessServer></Extension></Extensions></Package>"
+  let zip_spec = Json::object({
+    "out_path": Json::string(msix_path),
+    "entries": Json::array([
+      Json::object({
+        "archive_path": Json::string("AppxManifest.xml"),
+        "content_utf8": Json::string(appx),
+        "mode": Json::number(420.0),
+      }),
+      Json::object({
+        "archive_path": Json::string("Microsoft.WindowsAppRuntime.dll"),
+        "content_utf8": Json::string("MZ_RT"),
+        "mode": Json::number(493.0),
+      }),
+      Json::object({
+        "archive_path": Json::string("Microsoft.ui.xaml.dll"),
+        "content_utf8": Json::string("MZ_XAML"),
+        "mode": Json::number(493.0),
+      }),
+    ]),
+  })
+  ignore(@CoreFfi.zip_pack(zip_spec.stringify()))
+
+  let rt_out = "\{base}/rt"
+  let installed = @Sdk.install_windows_winappsdk(
+    version="1.8",
+    arch="x64",
+    out_dir=Some(rt_out),
+    accept_license=true,
+    source_path=Some(msix_path),
+  )
+  assert_eq(installed, rt_out)
+  assert_true(@CoreFfi.fs_is_file("\{rt_out}/Microsoft.WindowsAppRuntime.dll"))
+  assert_true(@CoreFfi.fs_is_file("\{rt_out}/winappsdk-meta.json"))
+  let meta = @CoreFfi.fs_read_text("\{rt_out}/winappsdk-meta.json")
+  assert_true(meta.contains("8000.994.2142.0"))
+  assert_true(meta.contains("Microsoft.UI.Xaml.Application"))
   @CoreFfi.fs_remove_all(base)
 }

@@ -130,6 +130,22 @@ extern "C" fn c_xtool_xwin_install(
 
 ///|
 #borrow(buf)
+extern "C" fn c_xtool_winappsdk_install(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_winappsdk_install"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_pe_embed_manifest(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_pe_embed_manifest"
+
+///|
+#borrow(buf)
 extern "C" fn c_xtool_ios_devices(
   buf : Bytes,
   off : Int32,
@@ -296,6 +312,16 @@ pub fn xip_extract(spec_json : String) -> String raise CoreError {
 ///|
 pub fn xwin_install(spec_json : String) -> String raise CoreError {
   call_json_raw_ffi(c_xtool_xwin_install, spec_json)
+}
+
+///|
+pub fn winappsdk_install(spec_json : String) -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_winappsdk_install, spec_json)
+}
+
+///|
+pub fn pe_embed_manifest(spec_json : String) -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_pe_embed_manifest, spec_json)
 }
 
 ///|

@@ -845,3 +845,193 @@ test "icon_png integration across macOS, Android, and Web packagers" {
 
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+fn write_u16_le_buf(buf : FixedArray[Byte], off : Int32, v : Int32) -> Unit {
+  buf[off] = (v & 0xFF).to_byte()
+  buf[off + 1] = ((v >> 8) & 0xFF).to_byte()
+}
+
+///|
+fn build_minimal_pe64_stub() -> Bytes {
+  let buf : FixedArray[Byte] = FixedArray::make(0x400, b'\x00')
+  buf[0] = b'M'
+  buf[1] = b'Z'
+  write_u32_le_buf(buf, 60, 0x80U) // e_lfanew
+  buf[0x80] = b'P'
+  buf[0x81] = b'E'
+  let coff = 0x84
+  write_u16_le_buf(buf, coff, 0x8664)
+  write_u16_le_buf(buf, coff + 2, 1) // NumberOfSections
+  write_u16_le_buf(buf, coff + 16, 0xF0) // SizeOfOptionalHeader
+  write_u16_le_buf(buf, coff + 18, 0x0022)
+  let opt = coff + 20
+  write_u16_le_buf(buf, opt, 0x020b) // PE32+
+  write_u32_le_buf(buf, opt + 16, 0x1000U)
+  write_u32_le_buf(buf, opt + 32, 0x1000U) // SectionAlignment
+  write_u32_le_buf(buf, opt + 36, 0x200U) // FileAlignment
+  write_u32_le_buf(buf, opt + 56, 0x2000U) // SizeOfImage
+  write_u32_le_buf(buf, opt + 60, 0x200U) // SizeOfHeaders
+  write_u16_le_buf(buf, opt + 68, 3)
+  write_u32_le_buf(buf, opt + 108, 16U)
+  let sec0 = opt + 0xF0
+  write_ascii_buf(buf, sec0, ".text")
+  write_u32_le_buf(buf, sec0 + 8, 0x200U)
+  write_u32_le_buf(buf, sec0 + 12, 0x1000U)
+  write_u32_le_buf(buf, sec0 + 16, 0x200U)
+  write_u32_le_buf(buf, sec0 + 20, 0x200U)
+  write_u32_le_buf(buf, sec0 + 36, 0x60000020U)
+  buf[0x200] = b'\xc3'
+  Bytes::from_array(buf)
+}
+
+///|
+fn bytes_contains_ascii(haystack : Bytes, needle : String) -> Bool {
+  let nlen = needle.length()
+  if nlen == 0 || haystack.length() < nlen {
+    return false
+  }
+  for i = 0; i <= haystack.length() - nlen; i = i + 1 {
+    let mut matched = true
+    for j = 0; j < nlen; j = j + 1 {
+      if haystack[i + j].to_int() != needle[j].to_int() {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "pack_windows_zip self-contained winappsdk trims AI DLLs and embeds RT_MANIFEST #1" {
+  let base = "scratchpad/pack_winappsdk_self_test"
+  @CoreFfi.fs_remove_all(base)
+  let rt = "\{base}/rt"
+  @CoreFfi.fs_mkdir_all("\{rt}/Microsoft.UI.Xaml/Themes")
+  let appx = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"><Identity Name=\"Microsoft.WindowsAppRuntime.1.8\" Publisher=\"CN=Microsoft Corporation\" Version=\"8000.994.2142.0\" ProcessorArchitecture=\"x64\" /><Extensions><Extension Category=\"windows.activatableClass.inProcessServer\"><InProcessServer><Path>Microsoft.ui.xaml.dll</Path><ActivatableClass ActivatableClassId=\"Microsoft.UI.Xaml.Application\" ThreadingModel=\"Both\" /></InProcessServer></Extension><Extension Category=\"windows.activatableClass.inProcessServer\"><InProcessServer><Path>onnxruntime.dll</Path><ActivatableClass ActivatableClassId=\"Microsoft.Windows.AI.Ort\" ThreadingModel=\"Both\" /></InProcessServer></Extension></Extensions></Package>"
+  @CoreFfi.fs_write_text("\{rt}/AppxManifest.xml", appx)
+  @CoreFfi.fs_write_bytes("\{rt}/Microsoft.WindowsAppRuntime.dll", b"MZ_RT")
+  @CoreFfi.fs_write_bytes("\{rt}/Microsoft.ui.xaml.dll", b"MZ_XAML")
+  @CoreFfi.fs_write_bytes("\{rt}/resources.pri", b"PRI_DATA")
+  @CoreFfi.fs_write_bytes(
+    "\{rt}/Microsoft.UI.Xaml/Themes/generic.xbf",
+    b"XBF_DATA",
+  )
+  @CoreFfi.fs_write_bytes("\{rt}/onnxruntime.dll", b"MZ_ORT")
+  @CoreFfi.fs_write_bytes("\{rt}/DirectML.dll", b"MZ_DML")
+  @CoreFfi.fs_write_bytes("\{rt}/Foo.winmd", b"WINMD")
+  @CoreFfi.fs_write_bytes("\{rt}/AppxSignature.p7x", b"SIG")
+
+  let exe_bin = "\{base}/demo.exe"
+  @CoreFfi.fs_write_bytes(exe_bin, build_minimal_pe64_stub())
+  let spec = @Pack.WindowsPackSpec::new(
+    app_name="Demo WinUI",
+    slug="demo-winui",
+    identity_name="dev.opraying.demowinui",
+    version="0.1.0",
+    arch="x64",
+    binary_path=exe_bin,
+    out_dir="\{base}/dist",
+    min_os="10.0.19041",
+    winappsdk_root=Some(rt),
+    winappsdk_mode="self-contained",
+    winappsdk_profile="ui",
+  )
+  let zip_out = @Pack.pack_windows_zip(spec)
+  assert_true(@CoreFfi.fs_is_file(zip_out.artifact_path))
+
+  let entries = parse_zip_central_entries(
+    @CoreFfi.fs_read_bytes(zip_out.artifact_path),
+  )
+  assert_true(entries.get("demo-winui.exe") is Some(_))
+  assert_true(entries.get("demo-winui.exe.manifest") is None)
+  assert_true(entries.get("Microsoft.WindowsAppRuntime.dll") is Some(_))
+  assert_true(entries.get("Microsoft.ui.xaml.dll") is Some(_))
+  assert_true(entries.get("resources.pri") is Some(_))
+  assert_true(entries.get("Microsoft.UI.Xaml/Themes/generic.xbf") is Some(_))
+  assert_true(entries.get("onnxruntime.dll") is None)
+  assert_true(entries.get("DirectML.dll") is None)
+  assert_true(entries.get("Foo.winmd") is None)
+  assert_true(entries.get("AppxManifest.xml") is None)
+  assert_true(entries.get("AppxSignature.p7x") is None)
+
+  // Inspect unpacked PE to confirm embedded RT_MANIFEST #1 contains XAML class and filters dropped AI DLL
+  let unpacked = "\{base}/unpacked"
+  @CoreFfi.fs_mkdir_all(unpacked)
+  let ext_res = try {
+    let r = @CoreFfi.exec("unzip", [
+      "-o",
+      zip_out.artifact_path,
+      "demo-winui.exe",
+      "-d",
+      unpacked,
+    ])
+    r.exit_code
+  } catch {
+    _ => {
+      let ps = "Expand-Archive -Path '\{zip_out.artifact_path}' -DestinationPath '\{unpacked}' -Force"
+      @CoreFfi.exec("powershell", ["-NoProfile", "-Command", ps]).exit_code
+    }
+  }
+  assert_eq(ext_res, 0)
+  let exe_bytes = @CoreFfi.fs_read_bytes("\{unpacked}/demo-winui.exe")
+  assert_true(bytes_contains_ascii(exe_bytes, "Microsoft.UI.Xaml.Application"))
+  assert_false(bytes_contains_ascii(exe_bytes, "onnxruntime.dll"))
+
+  // Also test framework MSIX writes PackageDependency & min_os without self-contained files
+  let msix_spec = @Pack.WindowsPackSpec::new(
+    app_name="Demo WinUI",
+    slug="demo-winui",
+    identity_name="dev.opraying.demowinui",
+    publisher="CN=Opraying",
+    version="0.1.0",
+    arch="x64",
+    binary_path=exe_bin,
+    out_dir="\{base}/dist_msix",
+    min_os="10.0.19041",
+    winappsdk_root=Some(rt),
+    winappsdk_mode="framework",
+    winappsdk_profile="ui",
+  )
+  let msix_out = @Pack.pack_windows_msix(msix_spec)
+  let msix_entries = parse_zip_central_entries(
+    @CoreFfi.fs_read_bytes(msix_out.artifact_path),
+  )
+  assert_true(msix_entries.get("demo-winui.exe.manifest") is Some(_))
+  assert_true(msix_entries.get("Microsoft.WindowsAppRuntime.dll") is None)
+
+  let appx_xml = try {
+    let r = @CoreFfi.exec("unzip", [
+      "-p",
+      msix_out.artifact_path,
+      "AppxManifest.xml",
+    ])
+    assert_eq(r.exit_code, 0)
+    r.stdout
+  } catch {
+    _ => {
+      let ps =
+        $|Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $|$z=[System.IO.Compression.ZipFile]::OpenRead('\{msix_out.artifact_path}')
+        $|$r=New-Object IO.StreamReader($z.GetEntry('AppxManifest.xml').Open())
+        $|$r.ReadToEnd()
+        $|$r.Close()
+        $|$z.Dispose()
+      let r = @CoreFfi.exec("powershell", ["-NoProfile", "-Command", ps])
+      assert_eq(r.exit_code, 0)
+      r.stdout
+    }
+  }
+  assert_true(appx_xml.contains("MinVersion=\"10.0.19041.0\""))
+  assert_true(
+    appx_xml.contains(
+      "<PackageDependency Name=\"Microsoft.WindowsAppRuntime.1.8\" MinVersion=\"8000.994.2142.0\" Publisher=\"CN=Microsoft Corporation\" />",
+    ),
+  )
+
+  @CoreFfi.fs_remove_all(base)
+}

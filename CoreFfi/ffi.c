@@ -26,6 +26,8 @@ extern uint8_t *xtool_apple_sign(const uint8_t *spec_ptr, size_t spec_len, size_
 extern uint8_t *xtool_apple_verify_info(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_xip_extract(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_xwin_install(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_winappsdk_install(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_pe_embed_manifest(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_ios_devices(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 
 static int validate_slice(
@@ -220,6 +222,20 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_xwin_install(
     int32_t off,
     int32_t len) {
   return call_rust_bytes_fn(xtool_xwin_install, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_winappsdk_install(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_winappsdk_install, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_pe_embed_manifest(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_pe_embed_manifest, buf, off, len);
 }
 
 MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_ios_devices(

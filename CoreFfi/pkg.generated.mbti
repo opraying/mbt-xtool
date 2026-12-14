@@ -50,11 +50,15 @@ pub fn ios_devices() -> String raise CoreError
 
 pub fn msix_pack(String) -> String raise CoreError
 
+pub fn pe_embed_manifest(String) -> String raise CoreError
+
 pub fn rpm_pack(String) -> String raise CoreError
 
 pub fn sha256_file(String) -> String raise CoreError
 
 pub fn targz_pack(String) -> String raise CoreError
+
+pub fn winappsdk_install(String) -> String raise CoreError
 
 pub fn xip_extract(String) -> String raise CoreError
 
