@@ -1,0 +1,158 @@
+#include <moonbit.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+extern const char *xtool_core_version(void);
+extern void xtool_core_free(uint8_t *ptr, size_t len);
+extern uint8_t *xtool_sha256_file(const uint8_t *path_ptr, size_t path_len, size_t *out_len);
+extern uint8_t *xtool_zip_pack(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_deb_pack(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_targz_pack(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_fs_op(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_read_bytes(const uint8_t *path_ptr, size_t path_len, size_t *out_len);
+extern uint8_t *xtool_write_bytes(
+    const uint8_t *path_ptr,
+    size_t path_len,
+    const uint8_t *data_ptr,
+    size_t data_len,
+    size_t *out_len);
+extern uint8_t *xtool_exec(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+
+static int validate_slice(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len,
+    const uint8_t **out_ptr,
+    size_t *out_len) {
+  if (buf == NULL || off < 0 || len < 0) {
+    return 0;
+  }
+  int32_t arr_len = Moonbit_array_length(buf);
+  if ((uint64_t)off + (uint64_t)len > (uint64_t)arr_len) {
+    return 0;
+  }
+  *out_ptr = (const uint8_t *)buf + (size_t)off;
+  *out_len = (size_t)len;
+  return 1;
+}
+
+static moonbit_bytes_t copy_and_free(uint8_t *res, size_t out_len) {
+  if (res == NULL) {
+    return moonbit_make_bytes(0, 0);
+  }
+  if (out_len > (size_t)INT32_MAX) {
+    xtool_core_free(res, out_len);
+    return moonbit_make_bytes(0, 0);
+  }
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)out_len, 0);
+  if (out_len > 0) {
+    memcpy(out, res, out_len);
+  }
+  xtool_core_free(res, out_len);
+  return out;
+}
+
+typedef uint8_t *(*xtool_bytes_fn)(const uint8_t *, size_t, size_t *);
+
+static moonbit_bytes_t call_rust_bytes_fn(
+    xtool_bytes_fn fn,
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  const uint8_t *ptr = NULL;
+  size_t slice_len = 0;
+  if (!validate_slice(buf, off, len, &ptr, &slice_len)) {
+    return moonbit_make_bytes(0, 0);
+  }
+  size_t out_len = 0;
+  uint8_t *res = fn(ptr, slice_len, &out_len);
+  return copy_and_free(res, out_len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_core_version(void) {
+  const char *ver = xtool_core_version();
+  if (ver == NULL) {
+    return moonbit_make_bytes(0, 0);
+  }
+  size_t len = strlen(ver);
+  if (len > (size_t)INT32_MAX) {
+    return moonbit_make_bytes(0, 0);
+  }
+  moonbit_bytes_t out = moonbit_make_bytes((int32_t)len, 0);
+  if (len > 0) {
+    memcpy(out, ver, len);
+  }
+  return out;
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_sha256_file(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_sha256_file, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_zip_pack(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_zip_pack, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_deb_pack(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_deb_pack, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_targz_pack(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_targz_pack, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_fs_op(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_fs_op, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_read_bytes(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_read_bytes, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_write_bytes(
+    moonbit_bytes_t path_buf,
+    int32_t path_off,
+    int32_t path_len,
+    moonbit_bytes_t data_buf,
+    int32_t data_off,
+    int32_t data_len) {
+  const uint8_t *p_ptr = NULL;
+  size_t p_len = 0;
+  const uint8_t *d_ptr = NULL;
+  size_t d_len = 0;
+  if (!validate_slice(path_buf, path_off, path_len, &p_ptr, &p_len)) {
+    return moonbit_make_bytes(0, 0);
+  }
+  if (!validate_slice(data_buf, data_off, data_len, &d_ptr, &d_len)) {
+    return moonbit_make_bytes(0, 0);
+  }
+  size_t out_len = 0;
+  uint8_t *res = xtool_write_bytes(p_ptr, p_len, d_ptr, d_len, &out_len);
+  return copy_and_free(res, out_len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_exec(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_exec, buf, off, len);
+}

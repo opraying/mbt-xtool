@@ -1,0 +1,16 @@
+import {
+  "moonbitlang/core/async/fs",
+}
+
+import {
+  "moonbitlang/core/async",
+} for "test"
+
+supported_targets = "native"
+
+options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/async/fs",
+  ],
+)

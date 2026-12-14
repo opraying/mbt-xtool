@@ -1,0 +1,669 @@
+///|
+/// `mbt-app.toml` v1 schema data model, strict validator, and helpers.
+
+///|
+#derive(Debug, Eq)
+pub(all) struct AppSection {
+  name : String
+  slug : String
+  id : String
+  version : String
+  build_number : Int32
+  publisher : String
+  copyright : String
+  icon : String
+  assets : Array[String]
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct EntrySection {
+  model : String
+  default_pkg : String?
+  macos : String?
+  ios : String?
+  android : String?
+  linux : String?
+  windows : String?
+  web : String?
+  guest : String?
+  shell_prebuilt : String?
+  shell_package : String?
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct CapabilitiesSection {
+  allow : Array[String]
+  reasons : Map[String, String]
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct AppleMacosSection {
+  min_os : String
+  category : String
+  formats : Array[String]
+  hardened_runtime : Bool
+  notarize : Bool
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct AppleIosSection {
+  min_os : String
+  devices : Array[String]
+  orientations : Array[String]
+  entitlements : Map[String, TomlValue]
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct AppleSection {
+  team_id : String
+  signing : String
+  prebuilt_assets_car : String
+  macos : AppleMacosSection
+  ios : AppleIosSection
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct AndroidSection {
+  application_id : String
+  min_sdk : Int32
+  target_sdk : Int32
+  abis : Array[String]
+  page_size_16kb : Bool
+  formats : Array[String]
+  androidx_lockfile : String
+  jni_stubs : Array[String]
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct LinuxSection {
+  min_glibc : String
+  formats : Array[String]
+  categories : Array[String]
+  startup_wm_class : String
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct WindowsSection {
+  ui_backend : String
+  arch : String
+  min_os : String
+  dpi_awareness : String
+  utf8_codepage : Bool
+  formats : Array[String]
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct WebSection {
+  formats : Array[String]
+  coop_coep : Bool
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct AppManifest {
+  schema_version : Int32
+  app : AppSection
+  entry : EntrySection
+  capabilities : CapabilitiesSection
+  apple : AppleSection
+  android : AndroidSection
+  linux : LinuxSection
+  windows : WindowsSection
+  web : WebSection
+}
+
+///|
+fn check_allowed_keys(
+  section : String,
+  tbl : Map[String, TomlValue],
+  allowed : Array[String],
+) -> Unit raise ManifestError {
+  for k, _ in tbl {
+    let mut found = false
+    for a in allowed {
+      if a == k {
+        found = true
+        break
+      }
+    }
+    if !found {
+      raise unknown_key_error(section, k, allowed)
+    }
+  }
+}
+
+///|
+fn expect_table(
+  section : String,
+  val : TomlValue,
+) -> Map[String, TomlValue] raise ManifestError {
+  match val {
+    TTable(m) => m
+    _ => raise ManifestError("Expected [\{section}] to be a table")
+  }
+}
+
+///|
+fn expect_str(
+  section : String,
+  key : String,
+  val : TomlValue,
+) -> String raise ManifestError {
+  match val {
+    TStr(s) => s
+    _ => raise ManifestError("Expected '\{section}.\{key}' to be a string")
+  }
+}
+
+///|
+fn expect_int(
+  section : String,
+  key : String,
+  val : TomlValue,
+) -> Int32 raise ManifestError {
+  match val {
+    TInt(n) => n
+    _ => raise ManifestError("Expected '\{section}.\{key}' to be an integer")
+  }
+}
+
+///|
+fn expect_bool(
+  section : String,
+  key : String,
+  val : TomlValue,
+) -> Bool raise ManifestError {
+  match val {
+    TBool(b) => b
+    _ => raise ManifestError("Expected '\{section}.\{key}' to be a boolean")
+  }
+}
+
+///|
+fn expect_str_array(
+  section : String,
+  key : String,
+  val : TomlValue,
+) -> Array[String] raise ManifestError {
+  match val {
+    TArray(items) => {
+      let out : Array[String] = []
+      for i, item in items {
+        match item {
+          TStr(s) => out.push(s)
+          _ =>
+            raise ManifestError(
+              "Expected '\{section}.\{key}[\{i}]' to be a string",
+            )
+        }
+      }
+      out
+    }
+    _ =>
+      raise ManifestError(
+        "Expected '\{section}.\{key}' to be an array of strings",
+      )
+  }
+}
+
+///|
+fn get_opt_str(
+  section : String,
+  tbl : Map[String, TomlValue],
+  key : String,
+  default : String,
+) -> String raise ManifestError {
+  match tbl.get(key) {
+    Some(v) => expect_str(section, key, v)
+    None => default
+  }
+}
+
+///|
+fn get_opt_str_option(
+  section : String,
+  tbl : Map[String, TomlValue],
+  key : String,
+) -> String? raise ManifestError {
+  match tbl.get(key) {
+    Some(v) => {
+      let s = expect_str(section, key, v)
+      if s.trim().to_owned().length() == 0 {
+        None
+      } else {
+        Some(s)
+      }
+    }
+    None => None
+  }
+}
+
+///|
+fn get_opt_int(
+  section : String,
+  tbl : Map[String, TomlValue],
+  key : String,
+  default : Int32,
+) -> Int32 raise ManifestError {
+  match tbl.get(key) {
+    Some(v) => expect_int(section, key, v)
+    None => default
+  }
+}
+
+///|
+fn get_opt_bool(
+  section : String,
+  tbl : Map[String, TomlValue],
+  key : String,
+  default : Bool,
+) -> Bool raise ManifestError {
+  match tbl.get(key) {
+    Some(v) => expect_bool(section, key, v)
+    None => default
+  }
+}
+
+///|
+fn get_opt_str_array(
+  section : String,
+  tbl : Map[String, TomlValue],
+  key : String,
+  default : Array[String],
+) -> Array[String] raise ManifestError {
+  match tbl.get(key) {
+    Some(v) => expect_str_array(section, key, v)
+    None => default
+  }
+}
+
+///|
+fn get_opt_table(
+  section : String,
+  parent : Map[String, TomlValue],
+  key : String,
+) -> Map[String, TomlValue] raise ManifestError {
+  match parent.get(key) {
+    Some(v) => expect_table(section, v)
+    None => Map([])
+  }
+}
+
+///|
+fn parse_app_section(
+  tbl : Map[String, TomlValue],
+) -> AppSection raise ManifestError {
+  check_allowed_keys("app", tbl, [
+    "name", "slug", "id", "version", "build_number", "publisher", "copyright", "icon",
+    "assets",
+  ])
+  let name = match tbl.get("name") {
+    Some(v) => expect_str("app", "name", v)
+    None => raise ManifestError("Missing required key 'app.name'")
+  }
+  if name.trim().to_owned().length() == 0 {
+    raise ManifestError("'app.name' must not be empty")
+  }
+  let id = match tbl.get("id") {
+    Some(v) => expect_str("app", "id", v)
+    None => raise ManifestError("Missing required key 'app.id'")
+  }
+  if id.trim().to_owned().length() == 0 {
+    raise ManifestError("'app.id' must not be empty")
+  }
+  let slug = get_opt_str("app", tbl, "slug", "")
+  let version = get_opt_str("app", tbl, "version", "0.1.0")
+  let build_number = get_opt_int("app", tbl, "build_number", 1)
+  let publisher = get_opt_str("app", tbl, "publisher", "")
+  let copyright = get_opt_str("app", tbl, "copyright", "")
+  let icon = get_opt_str("app", tbl, "icon", "")
+  let assets = get_opt_str_array("app", tbl, "assets", [])
+  { name, slug, id, version, build_number, publisher, copyright, icon, assets, }
+}
+
+///|
+fn parse_entry_section(
+  tbl : Map[String, TomlValue],
+) -> EntrySection raise ManifestError {
+  check_allowed_keys("entry", tbl, [
+    "model", "default", "macos", "ios", "android", "linux", "windows", "web", "guest",
+    "shell_prebuilt", "shell_package",
+  ])
+  let model = get_opt_str("entry", tbl, "model", "native")
+  if model != "native" && model != "holt-guest" {
+    raise ManifestError(
+      "Invalid 'entry.model' '\{model}' (expected 'native' or 'holt-guest')",
+    )
+  }
+  {
+    model,
+    default_pkg: get_opt_str_option("entry", tbl, "default"),
+    macos: get_opt_str_option("entry", tbl, "macos"),
+    ios: get_opt_str_option("entry", tbl, "ios"),
+    android: get_opt_str_option("entry", tbl, "android"),
+    linux: get_opt_str_option("entry", tbl, "linux"),
+    windows: get_opt_str_option("entry", tbl, "windows"),
+    web: get_opt_str_option("entry", tbl, "web"),
+    guest: get_opt_str_option("entry", tbl, "guest"),
+    shell_prebuilt: get_opt_str_option("entry", tbl, "shell_prebuilt"),
+    shell_package: get_opt_str_option("entry", tbl, "shell_package"),
+  }
+}
+
+///|
+fn parse_capabilities_section(
+  tbl : Map[String, TomlValue],
+) -> CapabilitiesSection raise ManifestError {
+  check_allowed_keys("capabilities", tbl, ["allow", "reasons"])
+  let allow = get_opt_str_array("capabilities", tbl, "allow", [])
+  let reasons_tbl = get_opt_table("capabilities.reasons", tbl, "reasons")
+  let reasons : Map[String, String] = Map([])
+  for k, v in reasons_tbl {
+    reasons[k] = expect_str("capabilities.reasons", k, v)
+  }
+  let _ = map_capabilities(allow, reasons)
+  { allow, reasons, }
+}
+
+///|
+fn parse_apple_macos_section(
+  tbl : Map[String, TomlValue],
+) -> AppleMacosSection raise ManifestError {
+  check_allowed_keys("apple.macos", tbl, [
+    "min_os", "category", "formats", "hardened_runtime", "notarize",
+  ])
+  {
+    min_os: get_opt_str("apple.macos", tbl, "min_os", "14.0"),
+    category: get_opt_str("apple.macos", tbl, "category", ""),
+    formats: get_opt_str_array("apple.macos", tbl, "formats", ["app"]),
+    hardened_runtime: get_opt_bool("apple.macos", tbl, "hardened_runtime", true),
+    notarize: get_opt_bool("apple.macos", tbl, "notarize", false),
+  }
+}
+
+///|
+fn parse_apple_ios_section(
+  tbl : Map[String, TomlValue],
+) -> AppleIosSection raise ManifestError {
+  check_allowed_keys("apple.ios", tbl, [
+    "min_os", "devices", "orientations", "entitlements",
+  ])
+  let entitlements = get_opt_table(
+    "apple.ios.entitlements", tbl, "entitlements",
+  )
+  {
+    min_os: get_opt_str("apple.ios", tbl, "min_os", "17.0"),
+    devices: get_opt_str_array("apple.ios", tbl, "devices", ["iphone", "ipad"]),
+    orientations: get_opt_str_array("apple.ios", tbl, "orientations", [
+      "portrait",
+    ]),
+    entitlements,
+  }
+}
+
+///|
+fn parse_apple_section(
+  tbl : Map[String, TomlValue],
+) -> AppleSection raise ManifestError {
+  check_allowed_keys("apple", tbl, [
+    "team_id", "signing", "prebuilt_assets_car", "macos", "ios",
+  ])
+  let macos_tbl = get_opt_table("apple.macos", tbl, "macos")
+  let ios_tbl = get_opt_table("apple.ios", tbl, "ios")
+  {
+    team_id: get_opt_str("apple", tbl, "team_id", ""),
+    signing: get_opt_str("apple", tbl, "signing", "adhoc"),
+    prebuilt_assets_car: get_opt_str("apple", tbl, "prebuilt_assets_car", ""),
+    macos: parse_apple_macos_section(macos_tbl),
+    ios: parse_apple_ios_section(ios_tbl),
+  }
+}
+
+///|
+fn parse_android_section(
+  tbl : Map[String, TomlValue],
+) -> AndroidSection raise ManifestError {
+  check_allowed_keys("android", tbl, [
+    "application_id", "min_sdk", "target_sdk", "abis", "page_size_16kb", "formats",
+    "androidx_lockfile", "jni_stubs",
+  ])
+  {
+    application_id: get_opt_str("android", tbl, "application_id", ""),
+    min_sdk: get_opt_int("android", tbl, "min_sdk", 26),
+    target_sdk: get_opt_int("android", tbl, "target_sdk", 35),
+    abis: get_opt_str_array("android", tbl, "abis", ["arm64-v8a"]),
+    page_size_16kb: get_opt_bool("android", tbl, "page_size_16kb", true),
+    formats: get_opt_str_array("android", tbl, "formats", ["apk"]),
+    androidx_lockfile: get_opt_str("android", tbl, "androidx_lockfile", ""),
+    jni_stubs: get_opt_str_array("android", tbl, "jni_stubs", []),
+  }
+}
+
+///|
+fn parse_linux_section(
+  tbl : Map[String, TomlValue],
+) -> LinuxSection raise ManifestError {
+  check_allowed_keys("linux", tbl, [
+    "min_glibc", "formats", "categories", "startup_wm_class",
+  ])
+  {
+    min_glibc: get_opt_str("linux", tbl, "min_glibc", "2.28"),
+    formats: get_opt_str_array("linux", tbl, "formats", ["tar.gz", "deb"]),
+    categories: get_opt_str_array("linux", tbl, "categories", ["Utility"]),
+    startup_wm_class: get_opt_str("linux", tbl, "startup_wm_class", ""),
+  }
+}
+
+///|
+fn parse_windows_section(
+  tbl : Map[String, TomlValue],
+) -> WindowsSection raise ManifestError {
+  check_allowed_keys("windows", tbl, [
+    "ui_backend", "arch", "min_os", "dpi_awareness", "utf8_codepage", "formats",
+  ])
+  {
+    ui_backend: get_opt_str("windows", tbl, "ui_backend", "win32"),
+    arch: get_opt_str("windows", tbl, "arch", "x86_64"),
+    min_os: get_opt_str("windows", tbl, "min_os", "10.0.19041"),
+    dpi_awareness: get_opt_str(
+      "windows", tbl, "dpi_awareness", "per-monitor-v2",
+    ),
+    utf8_codepage: get_opt_bool("windows", tbl, "utf8_codepage", true),
+    formats: get_opt_str_array("windows", tbl, "formats", ["exe", "zip"]),
+  }
+}
+
+///|
+fn parse_web_section(
+  tbl : Map[String, TomlValue],
+) -> WebSection raise ManifestError {
+  check_allowed_keys("web", tbl, ["formats", "coop_coep"])
+  {
+    formats: get_opt_str_array("web", tbl, "formats", ["dir"]),
+    coop_coep: get_opt_bool("web", tbl, "coop_coep", false),
+  }
+}
+
+///|
+pub fn parse_manifest(toml_src : String) -> AppManifest raise ManifestError {
+  let root = parse_toml(toml_src)
+  check_allowed_keys("", root, [
+    "schema_version", "app", "entry", "capabilities", "apple", "android", "linux",
+    "windows", "web",
+  ])
+  let schema_version = match root.get("schema_version") {
+    Some(TInt(1)) => 1
+    Some(TInt(other)) =>
+      raise ManifestError(
+        "Unsupported schema_version \{other}; expected schema_version = 1",
+      )
+    Some(_) => raise ManifestError("Expected 'schema_version' to be an integer")
+    None =>
+      raise ManifestError("Missing required top-level key 'schema_version'")
+  }
+  let app_tbl = match root.get("app") {
+    Some(v) => expect_table("app", v)
+    None => raise ManifestError("Missing required [app] section")
+  }
+  let app = parse_app_section(app_tbl)
+  let entry_tbl = get_opt_table("entry", root, "entry")
+  let entry = parse_entry_section(entry_tbl)
+  let caps_tbl = get_opt_table("capabilities", root, "capabilities")
+  let capabilities = parse_capabilities_section(caps_tbl)
+  let apple_tbl = get_opt_table("apple", root, "apple")
+  let apple = parse_apple_section(apple_tbl)
+  let android_tbl = get_opt_table("android", root, "android")
+  let android = parse_android_section(android_tbl)
+  let linux_tbl = get_opt_table("linux", root, "linux")
+  let linux = parse_linux_section(linux_tbl)
+  let windows_tbl = get_opt_table("windows", root, "windows")
+  let windows = parse_windows_section(windows_tbl)
+  let web_tbl = get_opt_table("web", root, "web")
+  let web = parse_web_section(web_tbl)
+  {
+    schema_version,
+    app,
+    entry,
+    capabilities,
+    apple,
+    android,
+    linux,
+    windows,
+    web,
+  }
+}
+
+///|
+pub async fn load_manifest(path : String) -> AppManifest raise ManifestError {
+  let text = @fs.read_text(path) catch {
+    e => raise ManifestError("Failed to read manifest '\{path}': \{e}")
+  }
+  parse_manifest(text)
+}
+
+///|
+pub fn resolve_entry_pkg(m : AppManifest, target_family : String) -> String? {
+  let platform_pkg = match target_family {
+    "macos" => m.entry.macos
+    "ios" => m.entry.ios
+    "android" => m.entry.android
+    "linux" => m.entry.linux
+    "windows" => m.entry.windows
+    "web" => m.entry.web
+    "guest" | "holt-guest" => m.entry.guest
+    _ => None
+  }
+  match platform_pkg {
+    Some(p) if p.trim().to_owned().length() > 0 => Some(p)
+    _ =>
+      match m.entry.default_pkg {
+        Some(d) if d.trim().to_owned().length() > 0 => Some(d)
+        _ => None
+      }
+  }
+}
+
+///|
+fn escape_toml_basic(s : String) -> String {
+  let sb = StringBuilder()
+  for ch in s {
+    match ch {
+      '\\' => sb.write_string("\\\\")
+      '"' => sb.write_string("\\\"")
+      '\n' => sb.write_string("\\n")
+      '\r' => sb.write_string("\\r")
+      '\t' => sb.write_string("\\t")
+      _ => sb.write_char(ch)
+    }
+  }
+  sb.to_string()
+}
+
+///|
+pub fn default_manifest_toml(
+  name : String,
+  slug : String,
+  app_id : String,
+) -> String {
+  let esc_name = escape_toml_basic(name)
+  let esc_slug = escape_toml_basic(slug)
+  let esc_id = escape_toml_basic(app_id)
+  (
+    $|schema_version = 1
+    $|
+    $|[app]
+    $|name = "\{esc_name}"
+    $|slug = "\{esc_slug}"
+    $|id = "\{esc_id}"
+    $|version = "0.1.0"
+    $|build_number = 1
+    $|publisher = ""
+    $|copyright = ""
+    $|icon = "assets/icon.png"
+    $|assets = ["assets"]
+    $|
+    $|[entry]
+    $|model = "native"
+    $|default = "app"
+    $|
+    $|[capabilities]
+    $|allow = ["network.client"]
+    $|
+    $|[capabilities.reasons]
+    $|
+    $|[apple]
+    $|team_id = ""
+    $|signing = "adhoc"
+    $|prebuilt_assets_car = ""
+    $|
+    $|[apple.macos]
+    $|min_os = "14.0"
+    $|category = "public.app-category.utilities"
+    $|formats = ["app"]
+    $|hardened_runtime = true
+    $|notarize = false
+    $|
+    $|[apple.ios]
+    $|min_os = "17.0"
+    $|devices = ["iphone", "ipad"]
+    $|orientations = ["portrait", "landscape-left", "landscape-right"]
+    $|
+    $|[android]
+    $|application_id = "\{esc_id}"
+    $|min_sdk = 26
+    $|target_sdk = 35
+    $|abis = ["arm64-v8a"]
+    $|page_size_16kb = true
+    $|formats = ["apk"]
+    $|androidx_lockfile = ""
+    $|jni_stubs = []
+    $|
+    $|[linux]
+    $|min_glibc = "2.28"
+    $|formats = ["tar.gz", "deb"]
+    $|categories = ["Utility"]
+    $|startup_wm_class = "\{esc_slug}"
+    $|
+    $|[windows]
+    $|ui_backend = "win32"
+    $|arch = "x86_64"
+    $|min_os = "10.0.19041"
+    $|dpi_awareness = "per-monitor-v2"
+    $|utf8_codepage = true
+    $|formats = ["exe", "zip"]
+    $|
+    $|[web]
+    $|formats = ["dir"]
+    $|coop_coep = false
+    $|
+  )
+}

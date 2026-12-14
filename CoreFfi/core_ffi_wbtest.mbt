@@ -1,0 +1,9 @@
+///|
+test "c ffi stubs reject out-of-bounds slices without crashing" {
+  let buf = b"abc"
+  assert_eq(c_xtool_sha256_file(buf, -1, 1).length(), 0)
+  assert_eq(c_xtool_sha256_file(buf, 2, 5).length(), 0)
+  assert_eq(c_xtool_zip_pack(buf, 0, -1).length(), 0)
+  assert_eq(c_xtool_deb_pack(buf, 4, 0).length(), 0)
+  assert_eq(c_xtool_write_bytes(buf, 0, 3, buf, 1, 5).length(), 0)
+}

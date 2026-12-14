@@ -1,0 +1,65 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Build"
+
+import {
+  "moonbitlang/core/debug",
+  "opraying/mbt-xtool/Shim",
+}
+
+// Values
+pub fn build_shim_manifest(BuildPlan, String, String, String, String, String) -> @Shim.ShimManifest
+
+pub fn cache_root_dir() -> String
+
+pub fn compute_target_dir(String, String?, @Shim.TargetTriple) -> String
+
+pub async fn discover_android_ndk(Int32) -> (String, String, String)?
+
+pub async fn discover_android_ndk_for_arch(Int32, String) -> (String, String, String)?
+
+pub async fn discover_apple_cc() -> (String, String)?
+
+pub async fn discover_apple_sdk(String) -> (String, String)?
+
+pub async fn discover_ccache() -> String?
+
+pub async fn discover_llvm_bin(String) -> String?
+
+pub async fn discover_zig() -> String?
+
+pub async fn execute_build(BuildPlan, String) -> BuildResult
+
+pub async fn prepare_shim_dir(String, String) -> String
+
+pub async fn resolve_moon_work(String) -> String?
+
+pub fn validate_build_plan(BuildPlan) -> String?
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct BuildPlan {
+  project_dir : String
+  entry_pkg : String
+  target : @Shim.TargetTriple
+  release : Bool
+  min_os : String
+  android_min_sdk : Int32
+  stub_libs : Array[String]
+  use_ccache : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct BuildResult {
+  target : @Shim.TargetTriple
+  ok : Bool
+  exit_code : Int32
+  target_dir : String
+  artifact_path : String
+  error_msg : String
+}
+
+// Type aliases
+
+// Traits

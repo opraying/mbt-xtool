@@ -1,0 +1,361 @@
+///|
+#derive(Debug)
+pub(all) suberror CoreError {
+  CoreError(String)
+}
+
+///|
+pub impl Show for CoreError with fn output(self, logger) {
+  let CoreError(msg) = self
+  logger.write_string("CoreError(\{msg})")
+}
+
+///|
+#derive(Debug)
+pub(all) struct ExecOutput {
+  exit_code : Int32
+  stdout : String
+  stderr : String
+}
+
+///|
+extern "C" fn c_xtool_core_version() -> Bytes = "mbt_xtool_core_version"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_sha256_file(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_sha256_file"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_zip_pack(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_zip_pack"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_deb_pack(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_deb_pack"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_targz_pack(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_targz_pack"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_fs_op(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_fs_op"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_read_bytes(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_read_bytes"
+
+///|
+#borrow(path_buf, data_buf)
+extern "C" fn c_xtool_write_bytes(
+  path_buf : Bytes,
+  path_off : Int32,
+  path_len : Int32,
+  data_buf : Bytes,
+  data_off : Int32,
+  data_len : Int32,
+) -> Bytes = "mbt_xtool_write_bytes"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_exec(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_exec"
+
+///|
+fn call_json_ffi(
+  f : (Bytes, Int32, Int32) -> Bytes,
+  payload : String,
+) -> Map[String, Json] raise CoreError {
+  let encoded = @utf8.encode(payload)
+  let view = encoded[:]
+  let resp = f(view.data(), view.start_offset(), view.length())
+  if resp.length() == 0 {
+    raise CoreError("empty response from xtool_core FFI")
+  }
+  let text = @utf8.decode_lossy(resp[:])
+  let parsed = @json.parse(text) catch {
+    err => raise CoreError("invalid JSON from xtool_core: \{err}")
+  }
+  guard parsed is Object(obj) else {
+    raise CoreError("expected JSON object from xtool_core")
+  }
+  guard obj.get("ok") is Some(True) else {
+    let err_msg = match obj.get("error") {
+      Some(String(s)) => s
+      _ => "unknown xtool_core error"
+    }
+    raise CoreError(err_msg)
+  }
+  obj
+}
+
+///|
+fn get_string_field(
+  obj : Map[String, Json],
+  key : String,
+) -> String raise CoreError {
+  match obj.get(key) {
+    Some(String(s)) => s
+    _ => raise CoreError("missing string field '\{key}' in xtool_core response")
+  }
+}
+
+///|
+fn get_bool_field(
+  obj : Map[String, Json],
+  key : String,
+) -> Bool raise CoreError {
+  match obj.get(key) {
+    Some(True) => true
+    Some(False) => false
+    _ => raise CoreError("missing bool field '\{key}' in xtool_core response")
+  }
+}
+
+///|
+fn get_int_field(
+  obj : Map[String, Json],
+  key : String,
+) -> Int32 raise CoreError {
+  match obj.get(key) {
+    Some(Number(n, ..)) => n.to_int()
+    _ => raise CoreError("missing number field '\{key}' in xtool_core response")
+  }
+}
+
+///|
+pub fn core_version() -> String {
+  let bytes = c_xtool_core_version()
+  @utf8.decode_lossy(bytes[:])
+}
+
+///|
+pub fn sha256_file(path : String) -> String raise CoreError {
+  let obj = call_json_ffi(c_xtool_sha256_file, path)
+  get_string_field(obj, "sha256")
+}
+
+///|
+pub fn zip_pack(spec_json : String) -> String raise CoreError {
+  let obj = call_json_ffi(c_xtool_zip_pack, spec_json)
+  get_string_field(obj, "out_path")
+}
+
+///|
+pub fn deb_pack(spec_json : String) -> String raise CoreError {
+  let obj = call_json_ffi(c_xtool_deb_pack, spec_json)
+  get_string_field(obj, "out_path")
+}
+
+///|
+pub fn targz_pack(spec_json : String) -> String raise CoreError {
+  let obj = call_json_ffi(c_xtool_targz_pack, spec_json)
+  get_string_field(obj, "out_path")
+}
+
+///|
+pub fn fs_exists(path : String) -> Bool raise CoreError {
+  let req = Json::object({
+    "op": Json::string("exists"),
+    "path": Json::string(path),
+  })
+  let obj = call_json_ffi(c_xtool_fs_op, req.stringify())
+  get_bool_field(obj, "value")
+}
+
+///|
+pub fn fs_is_dir(path : String) -> Bool raise CoreError {
+  let req = Json::object({
+    "op": Json::string("is_dir"),
+    "path": Json::string(path),
+  })
+  let obj = call_json_ffi(c_xtool_fs_op, req.stringify())
+  get_bool_field(obj, "value")
+}
+
+///|
+pub fn fs_is_file(path : String) -> Bool raise CoreError {
+  let req = Json::object({
+    "op": Json::string("is_file"),
+    "path": Json::string(path),
+  })
+  let obj = call_json_ffi(c_xtool_fs_op, req.stringify())
+  get_bool_field(obj, "value")
+}
+
+///|
+pub fn fs_mkdir_all(path : String) -> Unit raise CoreError {
+  let req = Json::object({
+    "op": Json::string("mkdir_all"),
+    "path": Json::string(path),
+  })
+  call_json_ffi(c_xtool_fs_op, req.stringify()) |> ignore
+}
+
+///|
+pub fn fs_remove_all(path : String) -> Unit raise CoreError {
+  let req = Json::object({
+    "op": Json::string("remove_all"),
+    "path": Json::string(path),
+  })
+  call_json_ffi(c_xtool_fs_op, req.stringify()) |> ignore
+}
+
+///|
+pub fn fs_read_text(path : String) -> String raise CoreError {
+  let req = Json::object({
+    "op": Json::string("read_text"),
+    "path": Json::string(path),
+  })
+  let obj = call_json_ffi(c_xtool_fs_op, req.stringify())
+  get_string_field(obj, "text")
+}
+
+///|
+pub fn fs_read_bytes(path : String) -> Bytes raise CoreError {
+  let encoded = @utf8.encode(path)
+  let view = encoded[:]
+  let resp = c_xtool_read_bytes(view.data(), view.start_offset(), view.length())
+  if resp.length() == 0 {
+    raise CoreError("empty response from xtool_read_bytes")
+  }
+  if resp[0] == b'\x01' {
+    resp[1:].to_owned()
+  } else {
+    raise CoreError(@utf8.decode_lossy(resp[1:]))
+  }
+}
+
+///|
+pub fn fs_write_text(
+  path : String,
+  content : String,
+  mode? : Int32,
+) -> Unit raise CoreError {
+  let fields : Map[String, Json] = {
+    "op": Json::string("write_text"),
+    "path": Json::string(path),
+    "content": Json::string(content),
+  }
+  if mode is Some(m) {
+    fields["mode"] = Json::number(m.to_double())
+  }
+  call_json_ffi(c_xtool_fs_op, Json::object(fields).stringify()) |> ignore
+}
+
+///|
+pub fn fs_write_bytes(path : String, data : Bytes) -> Unit raise CoreError {
+  let path_enc = @utf8.encode(path)
+  let pv = path_enc[:]
+  let dv = data[:]
+  let resp = c_xtool_write_bytes(
+    pv.data(),
+    pv.start_offset(),
+    pv.length(),
+    dv.data(),
+    dv.start_offset(),
+    dv.length(),
+  )
+  if resp.length() == 0 {
+    raise CoreError("empty response from xtool_write_bytes")
+  }
+  let parsed = @json.parse(@utf8.decode_lossy(resp[:])) catch {
+    err => raise CoreError("invalid JSON from xtool_write_bytes: \{err}")
+  }
+  guard parsed is Object(obj) else {
+    raise CoreError("expected JSON object from xtool_write_bytes")
+  }
+  guard obj.get("ok") is Some(True) else {
+    let err_msg = match obj.get("error") {
+      Some(String(s)) => s
+      _ => "unknown write_bytes error"
+    }
+    raise CoreError(err_msg)
+  }
+}
+
+///|
+pub fn fs_copy_file(
+  src : String,
+  dst : String,
+  mode? : Int32,
+) -> Unit raise CoreError {
+  let fields : Map[String, Json] = {
+    "op": Json::string("copy_file"),
+    "src": Json::string(src),
+    "dst": Json::string(dst),
+  }
+  if mode is Some(m) {
+    fields["mode"] = Json::number(m.to_double())
+  }
+  call_json_ffi(c_xtool_fs_op, Json::object(fields).stringify()) |> ignore
+}
+
+///|
+pub fn fs_chmod(path : String, mode : Int32) -> Unit raise CoreError {
+  let req = Json::object({
+    "op": Json::string("chmod"),
+    "path": Json::string(path),
+    "mode": Json::number(mode.to_double()),
+  })
+  call_json_ffi(c_xtool_fs_op, req.stringify()) |> ignore
+}
+
+///|
+pub fn fs_list_dir(path : String) -> Array[String] raise CoreError {
+  let req = Json::object({
+    "op": Json::string("list_dir"),
+    "path": Json::string(path),
+  })
+  let obj = call_json_ffi(c_xtool_fs_op, req.stringify())
+  guard obj.get("entries") is Some(Array(items)) else {
+    raise CoreError("missing entries array in list_dir response")
+  }
+  let out : Array[String] = []
+  for item in items {
+    if item is String(s) {
+      out.push(s)
+    }
+  }
+  out
+}
+
+///|
+pub fn exec(
+  program : String,
+  args : Array[String],
+  cwd? : String,
+  env? : Map[String, String],
+) -> ExecOutput raise CoreError {
+  let fields : Map[String, Json] = {
+    "program": Json::string(program),
+    "args": Json::array(args.map(fn(s) { Json::string(s) })),
+  }
+  if cwd is Some(c) {
+    fields["cwd"] = Json::string(c)
+  }
+  if env is Some(e) {
+    let env_obj : Map[String, Json] = Map([])
+    for k, v in e {
+      env_obj[k] = Json::string(v)
+    }
+    fields["env"] = Json::object(env_obj)
+  }
+  let obj = call_json_ffi(c_xtool_exec, Json::object(fields).stringify())
+  {
+    exit_code: get_int_field(obj, "exit_code"),
+    stdout: get_string_field(obj, "stdout"),
+    stderr: get_string_field(obj, "stderr"),
+  }
+}

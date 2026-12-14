@@ -1,0 +1,140 @@
+///|
+test "compute_target_dir isolation with and without MOON_WORK" {
+  assert_eq(
+    @Build.compute_target_dir(
+      "/ws/app",
+      Some("/cache/workspaces/core/moon.work"),
+      @Shim.TargetTriple::AndroidArm64,
+    ),
+    "/cache/workspaces/core/_build/xtool/android-arm64",
+  )
+  assert_eq(
+    @Build.compute_target_dir(
+      "/ws/app",
+      Some("/cache/workspaces/core"),
+      @Shim.TargetTriple::LinuxX86_64,
+    ),
+    "/cache/workspaces/core/_build/xtool/linux-x86_64",
+  )
+  assert_eq(
+    @Build.compute_target_dir("/ws/app", None, @Shim.TargetTriple::MacosArm64),
+    "/ws/app/_build/xtool/macos-arm64",
+  )
+  assert_eq(
+    @Build.compute_target_dir("/ws/app", None, @Shim.TargetTriple::Web),
+    "/ws/app/_build/xtool/web",
+  )
+}
+
+///|
+test "BuildPlan validation" {
+  let valid : @Build.BuildPlan = {
+    project_dir: "/ws/app",
+    entry_pkg: ".",
+    target: @Shim.TargetTriple::MacosArm64,
+    release: true,
+    min_os: "14.0",
+    android_min_sdk: 26,
+    stub_libs: [],
+    use_ccache: true,
+  }
+  assert_eq(@Build.validate_build_plan(valid), None)
+
+  let empty_dir : @Build.BuildPlan = { ..valid, project_dir: "  ", }
+  assert_true(@Build.validate_build_plan(empty_dir) is Some(_))
+
+  let empty_pkg : @Build.BuildPlan = { ..valid, entry_pkg: "", }
+  assert_true(@Build.validate_build_plan(empty_pkg) is Some(_))
+
+  let bad_api : @Build.BuildPlan = {
+    ..valid,
+    target: @Shim.TargetTriple::AndroidArm64,
+    android_min_sdk: 19,
+  }
+  assert_true(@Build.validate_build_plan(bad_api) is Some(_))
+}
+
+///|
+test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
+  let mac_plan : @Build.BuildPlan = {
+    project_dir: "/ws/app",
+    entry_pkg: ".",
+    target: @Shim.TargetTriple::MacosArm64,
+    release: true,
+    min_os: "14.0",
+    android_min_sdk: 26,
+    stub_libs: [],
+    use_ccache: true,
+  }
+  let mac_m = @Build.build_shim_manifest(
+    mac_plan, "/Library/Developer/CommandLineTools/usr/bin/clang", "/usr/bin/ar",
+    "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk", "/usr/bin/ccache", "",
+  )
+  assert_eq(mac_m.target_id, "macos-arm64")
+  assert_eq(mac_m.dumpmachine, "arm64-apple-macos14.0")
+  assert_eq(mac_m.common_flags, [
+    "-target", "arm64-apple-macos14.0", "-isysroot", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+  ])
+  assert_eq(mac_m.ccache_bin, "/usr/bin/ccache")
+
+  let android_plan : @Build.BuildPlan = {
+    project_dir: "/ws/app",
+    entry_pkg: ".",
+    target: @Shim.TargetTriple::AndroidArm64,
+    release: true,
+    min_os: "",
+    android_min_sdk: 26,
+    stub_libs: [],
+    use_ccache: false,
+  }
+  let android_m = @Build.build_shim_manifest(
+    android_plan, "/opt/ndk/aarch64-linux-android26-clang", "/opt/ndk/llvm-ar", "/opt/ndk",
+    "/usr/bin/ccache", "/cache/include/android26-compat.h",
+  )
+  assert_eq(android_m.target_id, "android-arm64")
+  assert_eq(android_m.dumpmachine, "aarch64-unknown-linux-android26")
+  assert_eq(android_m.ccache_bin, "")
+  assert_true(android_m.link_flags.contains("-Wl,-z,max-page-size=16384"))
+  assert_eq(android_m.compat_env_c_flags, [
+    "-include", "/cache/include/android26-compat.h",
+  ])
+
+  let linux_plan : @Build.BuildPlan = {
+    project_dir: "/ws/app",
+    entry_pkg: ".",
+    target: @Shim.TargetTriple::LinuxX86_64,
+    release: true,
+    min_os: "",
+    android_min_sdk: 26,
+    stub_libs: ["/cache/stubs/libgtk-4.so.1"],
+    use_ccache: true,
+  }
+  let linux_m = @Build.build_shim_manifest(
+    linux_plan, "/nix/store/zig/bin/zig", "/nix/store/zig/bin/zig", "", "/usr/bin/ccache",
+    "",
+  )
+  assert_eq(linux_m.target_id, "linux-x86_64")
+  assert_eq(linux_m.dumpmachine, "x86_64-unknown-linux-gnu")
+  assert_eq(linux_m.cc_prefix_args, ["cc", "-target", "x86_64-linux-gnu.2.28"])
+  assert_true(linux_m.strip_flags.contains("-rdynamic"))
+  assert_eq(linux_m.stub_libs, ["/cache/stubs/libgtk-4.so.1"])
+}
+
+///|
+async test "toolchain discovery smoke checks" {
+  // On macOS host we expect CommandLineTools/Xcode clang + SDK to be discoverable.
+  let apple = @Build.discover_apple_cc()
+  assert_true(apple is Some(_))
+
+  // Verify resolve_moon_work respects MOON_WORK=off when running under moon test.
+  if @env.get_env_var("MOON_WORK") == Some("off") {
+    assert_eq(@Build.resolve_moon_work("."), None)
+  } else {
+    let _ = @Build.resolve_moon_work(".")
+  }
+
+  // Verify zig / llvm / ccache probes run without crashing.
+  let _ = @Build.discover_zig()
+  let _ = @Build.discover_llvm_bin("llvm-ifs")
+  let _ = @Build.discover_ccache()
+}

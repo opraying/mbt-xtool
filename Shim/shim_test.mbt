@@ -1,0 +1,203 @@
+///|
+test "parse_target and target helpers" {
+  assert_eq(
+    @Shim.parse_target("macos-arm64"),
+    Some(@Shim.TargetTriple::MacosArm64),
+  )
+  assert_eq(
+    @Shim.parse_target("MACOS-X86_64"),
+    Some(@Shim.TargetTriple::MacosX86_64),
+  )
+  assert_eq(@Shim.parse_target("ios-arm64"), Some(@Shim.TargetTriple::IosArm64))
+  assert_eq(
+    @Shim.parse_target("ios-sim-arm64"),
+    Some(@Shim.TargetTriple::IosSimArm64),
+  )
+  assert_eq(
+    @Shim.parse_target("android-arm64"),
+    Some(@Shim.TargetTriple::AndroidArm64),
+  )
+  assert_eq(
+    @Shim.parse_target("android-x86_64"),
+    Some(@Shim.TargetTriple::AndroidX86_64),
+  )
+  assert_eq(
+    @Shim.parse_target("linux-x86_64"),
+    Some(@Shim.TargetTriple::LinuxX86_64),
+  )
+  assert_eq(
+    @Shim.parse_target("linux-arm64"),
+    Some(@Shim.TargetTriple::LinuxArm64),
+  )
+  assert_eq(
+    @Shim.parse_target("windows-x86_64"),
+    Some(@Shim.TargetTriple::WindowsX86_64),
+  )
+  assert_eq(
+    @Shim.parse_target("windows-arm64"),
+    Some(@Shim.TargetTriple::WindowsArm64),
+  )
+  assert_eq(@Shim.parse_target("web"), Some(@Shim.TargetTriple::Web))
+  assert_eq(@Shim.parse_target("unknown-triple"), None)
+
+  assert_eq(@Shim.target_id(AndroidArm64), "android-arm64")
+  assert_eq(@Shim.target_family(IosSimArm64), "ios")
+  assert_eq(@Shim.target_family(WindowsX86_64), "windows")
+  assert_eq(@Shim.target_dumpmachine(LinuxX86_64), "x86_64-unknown-linux-gnu")
+  assert_eq(@Shim.target_arch(LinuxArm64), "arm64")
+  assert_eq(@Shim.target_arch(Web), "wasm32")
+}
+
+///|
+test "ShimManifest JSON round-trip" {
+  let manifest : @Shim.ShimManifest = {
+    target_id: "android-arm64",
+    dumpmachine: "aarch64-unknown-linux-android26",
+    cc_bin: "/opt/ndk/bin/aarch64-linux-android26-clang",
+    ar_bin: "/opt/ndk/bin/llvm-ar",
+    cc_prefix_args: [],
+    common_flags: ["-fPIC"],
+    compile_flags: ["-g1", "-ffunction-sections", "-fdata-sections"],
+    link_flags: ["-Wl,-z,max-page-size=16384", "-Wl,--gc-sections"],
+    strip_flags: ["-rdynamic", "libbacktrace.a"],
+    strip_flag_pairs: ["-arch", "-framework"],
+    stub_libs: [],
+    ccache_bin: "/usr/local/bin/ccache",
+    compat_env_c_flags: ["-include", "android26-compat.h"],
+    log_file: "scratchpad/shim.jsonl",
+  }
+  let encoded = @Shim.shim_manifest_to_json(manifest)
+  let decoded = @Shim.shim_manifest_from_json(encoded)
+  assert_eq(decoded, Some(manifest))
+  assert_eq(@Shim.shim_manifest_from_json("{}"), None)
+}
+
+///|
+test "inner ccache ordering and probe bypass" {
+  let manifest : @Shim.ShimManifest = {
+    target_id: "linux-x86_64",
+    dumpmachine: "x86_64-unknown-linux-gnu",
+    cc_bin: "/opt/zig/bin/zig",
+    ar_bin: "/opt/zig/bin/zig",
+    cc_prefix_args: ["cc", "-target", "x86_64-linux-gnu.2.28"],
+    common_flags: [],
+    compile_flags: ["-ffunction-sections", "-fno-sanitize=undefined"],
+    link_flags: ["-fno-sanitize=undefined"],
+    strip_flags: ["-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE", "libbacktrace.a"],
+    strip_flag_pairs: ["-arch"],
+    stub_libs: ["stubs/libgtk-4.so.1"],
+    ccache_bin: "/usr/bin/ccache",
+    compat_env_c_flags: [],
+    log_file: "",
+  }
+
+  // 1. Static -dumpmachine probe bypasses cc and ccache
+  let (exe_dm, argv_dm, probe_dm) = @Shim.build_cc_argv(manifest, [
+    "-dumpmachine",
+  ])
+  assert_true(probe_dm)
+  assert_eq(exe_dm, "")
+  assert_eq(argv_dm, ["x86_64-unknown-linux-gnu"])
+
+  // 2. --version probe forwards to zig cc -target ... without ccache
+  let (exe_ver, argv_ver, probe_ver) = @Shim.build_cc_argv(manifest, [
+    "--version",
+  ])
+  assert_true(probe_ver)
+  assert_eq(exe_ver, "/opt/zig/bin/zig")
+  assert_eq(argv_ver, ["cc", "-target", "x86_64-linux-gnu.2.28", "--version"])
+
+  // 3. -c compile wraps ccache AFTER expanding cc_prefix_args (-target ...)
+  let (exe_c, argv_c, probe_c) = @Shim.build_cc_argv(manifest, [
+    "-c", "-O2", "-DMOONBIT_ALLOW_STACKTRACE", "foo.c", "-o", "foo.o",
+  ])
+  assert_false(probe_c)
+  assert_eq(exe_c, "/usr/bin/ccache")
+  assert_eq(argv_c, [
+    "/opt/zig/bin/zig", "cc", "-target", "x86_64-linux-gnu.2.28", "-ffunction-sections",
+    "-fno-sanitize=undefined", "-c", "-O2", "foo.c", "-o", "foo.o",
+  ])
+
+  // 4. Link never wraps ccache, strips -rdynamic and */libbacktrace.a, appends stub_libs
+  let (exe_l, argv_l, probe_l) = @Shim.build_cc_argv(manifest, [
+    "-rdynamic", "-arch", "arm64", "-o", "app.exe", "foo.o", "/nix/store/moon/lib/libbacktrace.a",
+  ])
+  assert_false(probe_l)
+  assert_eq(exe_l, "/opt/zig/bin/zig")
+  assert_eq(argv_l, [
+    "cc", "-target", "x86_64-linux-gnu.2.28", "-fno-sanitize=undefined", "-o", "app.exe",
+    "foo.o", "stubs/libgtk-4.so.1",
+  ])
+}
+
+///|
+test "android 16KB page size and env.c compat injection" {
+  let manifest : @Shim.ShimManifest = {
+    target_id: "android-arm64",
+    dumpmachine: "aarch64-unknown-linux-android26",
+    cc_bin: "/opt/ndk/aarch64-linux-android26-clang",
+    ar_bin: "/opt/ndk/llvm-ar",
+    cc_prefix_args: [],
+    common_flags: ["-fPIC"],
+    compile_flags: ["-g1", "-funwind-tables"],
+    link_flags: ["-Wl,-z,max-page-size=16384", "-Wl,--gc-sections"],
+    strip_flags: ["-rdynamic", "libbacktrace.a"],
+    strip_flag_pairs: ["-arch"],
+    stub_libs: [],
+    ccache_bin: "",
+    compat_env_c_flags: ["-include", "/cache/android26-compat.h"],
+    log_file: "",
+  }
+
+  let (exe_env, argv_env, _) = @Shim.build_cc_argv(manifest, [
+    "-c", "/nix/store/moon/lib/runtime/env.c", "-o", "runtime-env.o",
+  ])
+  assert_eq(exe_env, "/opt/ndk/aarch64-linux-android26-clang")
+  assert_eq(argv_env, [
+    "-fPIC", "-g1", "-funwind-tables", "-include", "/cache/android26-compat.h", "-c",
+    "/nix/store/moon/lib/runtime/env.c", "-o", "runtime-env.o",
+  ])
+
+  let (_, argv_link, _) = @Shim.build_cc_argv(manifest, [
+    "-o", "hello.exe", "hello.o", "libruntime.a",
+  ])
+  assert_true(argv_link.contains("-Wl,-z,max-page-size=16384"))
+}
+
+///|
+test "apple isysroot and target flags" {
+  let manifest : @Shim.ShimManifest = {
+    target_id: "macos-arm64",
+    dumpmachine: "arm64-apple-macos14.0",
+    cc_bin: "/Library/Developer/CommandLineTools/usr/bin/clang",
+    ar_bin: "/usr/bin/ar",
+    cc_prefix_args: [],
+    common_flags: [
+      "-target", "arm64-apple-macos14.0", "-isysroot", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+    ],
+    compile_flags: [],
+    link_flags: [],
+    strip_flags: [],
+    strip_flag_pairs: [],
+    stub_libs: [],
+    ccache_bin: "/usr/bin/ccache",
+    compat_env_c_flags: [],
+    log_file: "",
+  }
+  let (exe, argv, is_probe) = @Shim.build_cc_argv(manifest, [
+    "-c", "main.c", "-o", "main.o",
+  ])
+  assert_false(is_probe)
+  assert_eq(exe, "/usr/bin/ccache")
+  assert_eq(argv, [
+    "/Library/Developer/CommandLineTools/usr/bin/clang", "-target", "arm64-apple-macos14.0",
+    "-isysroot", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk", "-c", "main.c",
+    "-o", "main.o",
+  ])
+}
+
+///|
+async test "run_shim_if_invoked returns None for non-shim argv0" {
+  let res = @Shim.run_shim_if_invoked(["mbt-xtool", "doctor"])
+  assert_eq(res, None)
+}

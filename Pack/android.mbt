@@ -1,0 +1,595 @@
+///|
+#derive(Debug)
+pub(all) struct AndroidPackSpec {
+  app_name : String
+  package_id : String
+  version_code : Int32
+  version_name : String
+  min_sdk : Int32
+  target_sdk : Int32
+  abi : String
+  lib_slug : String
+  native_lib_path : String
+  extra_native_libs : Array[(String, String)]
+  permissions : Array[String]
+  activity_name : String
+  java_inputs : Array[String]
+  dex_paths : Array[String]
+  res_dir : String?
+  assets_dir : String?
+  out_dir : String
+  apk_name : String
+  keystore_path : String?
+  keystore_pass : String
+  key_alias : String
+  key_pass : String
+  keystore_cache_dir : String?
+  sdk_root : String?
+  build_tools_dir : String?
+  aapt2_path : String?
+  d8_path : String?
+  apksigner_path : String?
+  android_jar_path : String?
+  keytool_path : String?
+}
+
+///|
+#derive(Debug)
+pub(all) struct AndroidToolchain {
+  aapt2 : String
+  d8 : String
+  apksigner : String
+  android_jar : String
+  keytool : String
+  zipalign : String?
+}
+
+///|
+pub fn AndroidPackSpec::new(
+  app_name~ : String,
+  package_id~ : String,
+  lib_slug~ : String,
+  native_lib_path~ : String,
+  out_dir~ : String,
+  version_code~ : Int32 = 1,
+  version_name~ : String = "1.0.0",
+  min_sdk~ : Int32 = 24,
+  target_sdk~ : Int32 = 35,
+  abi~ : String = "arm64-v8a",
+  extra_native_libs~ : Array[(String, String)] = [],
+  permissions~ : Array[String] = [],
+  activity_name~ : String = "android.app.NativeActivity",
+  java_inputs~ : Array[String] = [],
+  dex_paths~ : Array[String] = [],
+  res_dir~ : String? = None,
+  assets_dir~ : String? = None,
+  apk_name~ : String = "",
+  keystore_path~ : String? = None,
+  keystore_pass~ : String = "android",
+  key_alias~ : String = "androiddebugkey",
+  key_pass~ : String = "android",
+  keystore_cache_dir~ : String? = None,
+  sdk_root~ : String? = None,
+  build_tools_dir~ : String? = None,
+  aapt2_path~ : String? = None,
+  d8_path~ : String? = None,
+  apksigner_path~ : String? = None,
+  android_jar_path~ : String? = None,
+  keytool_path~ : String? = None,
+) -> AndroidPackSpec {
+  let clean_slug = sanitize_slug(lib_slug)
+  let resolved_apk = if apk_name.is_empty() {
+    "\{clean_slug}.apk"
+  } else if apk_name.has_suffix(".apk") {
+    apk_name
+  } else {
+    "\{apk_name}.apk"
+  }
+  {
+    app_name,
+    package_id,
+    version_code,
+    version_name,
+    min_sdk,
+    target_sdk,
+    abi,
+    lib_slug: clean_slug,
+    native_lib_path,
+    extra_native_libs,
+    permissions,
+    activity_name,
+    java_inputs,
+    dex_paths,
+    res_dir,
+    assets_dir,
+    out_dir,
+    apk_name: resolved_apk,
+    keystore_path,
+    keystore_pass,
+    key_alias,
+    key_pass,
+    keystore_cache_dir,
+    sdk_root,
+    build_tools_dir,
+    aapt2_path,
+    d8_path,
+    apksigner_path,
+    android_jar_path,
+    keytool_path,
+  }
+}
+
+///|
+fn parse_dotted_version(s : String) -> Array[Int32] {
+  let out : Array[Int32] = []
+  let mut cur = 0
+  let mut has_digit = false
+  for ch in s {
+    if ch >= '0' && ch <= '9' {
+      cur = cur * 10 + (ch.to_int() - '0'.to_int())
+      has_digit = true
+    } else if has_digit {
+      out.push(cur)
+      cur = 0
+      has_digit = false
+    }
+  }
+  if has_digit {
+    out.push(cur)
+  }
+  out
+}
+
+///|
+fn compare_version_desc(a : String, b : String) -> Int32 {
+  let va = parse_dotted_version(a)
+  let vb = parse_dotted_version(b)
+  let n = if va.length() > vb.length() { va.length() } else { vb.length() }
+  for i in 0..<n {
+    let xa = if i < va.length() { va[i] } else { 0 }
+    let xb = if i < vb.length() { vb[i] } else { 0 }
+    if xa != xb {
+      return xb - xa
+    }
+  }
+  lex_compare(b, a)
+}
+
+///|
+fn candidate_sdk_roots(spec : AndroidPackSpec) -> Array[String] {
+  let roots : Array[String] = []
+  if spec.sdk_root is Some(r) && !r.is_empty() {
+    roots.push(r)
+  }
+  if @env.get_env_var("ANDROID_HOME") is Some(v) && !v.is_empty() {
+    roots.push(v)
+  }
+  if @env.get_env_var("ANDROID_SDK_ROOT") is Some(v) && !v.is_empty() {
+    roots.push(v)
+  }
+  roots.push("/opt/homebrew/share/android-commandlinetools")
+  roots.push("/usr/local/share/android-commandlinetools")
+  roots.push("/usr/lib/android-sdk")
+  if @env.get_env_var("HOME") is Some(h) && !h.is_empty() {
+    roots.push(join_path(h, "Library/Android/sdk"))
+    roots.push(join_path(h, "Android/Sdk"))
+  }
+  roots
+}
+
+///|
+fn find_build_tools_dir(
+  spec : AndroidPackSpec,
+  sdk_roots : Array[String],
+) -> String? {
+  if spec.build_tools_dir is Some(d) && !d.is_empty() {
+    if (@CoreFfi.fs_is_dir(d) catch { _ => false }) {
+      return Some(d)
+    }
+  }
+  if @env.get_env_var("ANDROID_BUILD_TOOLS") is Some(d) && !d.is_empty() {
+    if (@CoreFfi.fs_is_dir(d) catch { _ => false }) {
+      return Some(d)
+    }
+  }
+  for root in sdk_roots {
+    let bt_parent = join_path(root, "build-tools")
+    let has_bt = @CoreFfi.fs_is_dir(bt_parent) catch { _ => false }
+    if !has_bt {
+      continue
+    }
+    let versions = @CoreFfi.fs_list_dir(bt_parent) catch { _ => [] }
+    versions.sort_by(compare_version_desc)
+    for ver in versions {
+      let cand = join_path(bt_parent, ver)
+      let aapt2 = join_path(cand, "aapt2")
+      if (@CoreFfi.fs_is_file(aapt2) catch { _ => false }) {
+        return Some(cand)
+      }
+    }
+  }
+  None
+}
+
+///|
+fn find_android_jar(
+  spec : AndroidPackSpec,
+  sdk_roots : Array[String],
+) -> String? {
+  if spec.android_jar_path is Some(p) && !p.is_empty() {
+    if (@CoreFfi.fs_is_file(p) catch { _ => false }) {
+      return Some(p)
+    }
+  }
+  let target_name = "android-\{spec.target_sdk}"
+  for root in sdk_roots {
+    let platforms_dir = join_path(root, "platforms")
+    if !(@CoreFfi.fs_is_dir(platforms_dir) catch { _ => false }) {
+      continue
+    }
+    let exact = join_path(join_path(platforms_dir, target_name), "android.jar")
+    if (@CoreFfi.fs_is_file(exact) catch { _ => false }) {
+      return Some(exact)
+    }
+    let dirs = @CoreFfi.fs_list_dir(platforms_dir) catch { _ => [] }
+    dirs.sort_by(compare_version_desc)
+    for d in dirs {
+      let jar = join_path(join_path(platforms_dir, d), "android.jar")
+      if (@CoreFfi.fs_is_file(jar) catch { _ => false }) {
+        return Some(jar)
+      }
+    }
+  }
+  None
+}
+
+///|
+fn resolve_tool_path(
+  explicit : String?,
+  bt_dir : String?,
+  name : String,
+) -> String? {
+  if explicit is Some(p) && !p.is_empty() {
+    if (@CoreFfi.fs_is_file(p) catch { _ => false }) {
+      return Some(p)
+    }
+  }
+  if bt_dir is Some(d) {
+    let cand = join_path(d, name)
+    if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+      return Some(cand)
+    }
+  }
+  find_in_path(name)
+}
+
+///|
+pub fn discover_android_tools(
+  spec : AndroidPackSpec,
+) -> AndroidToolchain raise PackError {
+  let sdk_roots = candidate_sdk_roots(spec)
+  let bt_dir = find_build_tools_dir(spec, sdk_roots)
+  let aapt2 = match resolve_tool_path(spec.aapt2_path, bt_dir, "aapt2") {
+    Some(p) => p
+    None =>
+      raise PackError(
+        "Android 'aapt2' not found (set ANDROID_HOME / sdk_root / aapt2_path)",
+      )
+  }
+  let d8 = match resolve_tool_path(spec.d8_path, bt_dir, "d8") {
+    Some(p) => p
+    None =>
+      raise PackError(
+        "Android 'd8' not found (set ANDROID_HOME / sdk_root / d8_path)",
+      )
+  }
+  let apksigner = match
+    resolve_tool_path(spec.apksigner_path, bt_dir, "apksigner") {
+    Some(p) => p
+    None =>
+      raise PackError(
+        "Android 'apksigner' not found (set ANDROID_HOME / sdk_root / apksigner_path)",
+      )
+  }
+  let android_jar = match find_android_jar(spec, sdk_roots) {
+    Some(p) => p
+    None =>
+      raise PackError(
+        "Android 'android.jar' not found under ANDROID_HOME/platforms",
+      )
+  }
+  let keytool = match spec.keytool_path {
+    Some(p) if !p.is_empty() => p
+    _ =>
+      match @env.get_env_var("JAVA_HOME") {
+        Some(jh) if !jh.is_empty() &&
+          (@CoreFfi.fs_is_file(join_path(jh, "bin/keytool")) catch {
+            _ => false
+          }) => join_path(jh, "bin/keytool")
+        _ =>
+          match find_in_path("keytool") {
+            Some(p) => p
+            None => "/usr/bin/keytool"
+          }
+      }
+  }
+  let zipalign = resolve_tool_path(None, bt_dir, "zipalign")
+  { aapt2, d8, apksigner, android_jar, keytool, zipalign, }
+}
+
+///|
+pub fn render_android_manifest(spec : AndroidPackSpec) -> String {
+  let activity = if spec.activity_name.is_empty() {
+    "android.app.NativeActivity"
+  } else {
+    spec.activity_name
+  }
+  let has_code = !spec.java_inputs.is_empty() ||
+    !spec.dex_paths.is_empty() ||
+    activity != "android.app.NativeActivity"
+  let has_code_str = if has_code { "true" } else { "false" }
+  let buf = StringBuilder()
+  buf.write_string("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+  buf.write_string(
+    "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n",
+  )
+  buf.write_string("    package=\"\{xml_escape(spec.package_id)}\"\n")
+  buf.write_string("    android:versionCode=\"\{spec.version_code}\"\n")
+  buf.write_string(
+    "    android:versionName=\"\{xml_escape(spec.version_name)}\">\n",
+  )
+  buf.write_string(
+    "    <uses-sdk android:minSdkVersion=\"\{spec.min_sdk}\" android:targetSdkVersion=\"\{spec.target_sdk}\" />\n",
+  )
+  for perm in spec.permissions {
+    buf.write_string(
+      "    <uses-permission android:name=\"\{xml_escape(perm)}\" />\n",
+    )
+  }
+  buf.write_string(
+    "    <application android:label=\"\{xml_escape(spec.app_name)}\" android:hasCode=\"\{has_code_str}\" android:extractNativeLibs=\"false\">\n",
+  )
+  buf.write_string(
+    "        <activity android:name=\"\{xml_escape(activity)}\" android:exported=\"true\" android:configChanges=\"orientation|keyboardHidden|keyboard|screenSize|uiMode\">\n",
+  )
+  if !spec.lib_slug.is_empty() {
+    buf.write_string(
+      "            <meta-data android:name=\"android.app.lib_name\" android:value=\"\{xml_escape(spec.lib_slug)}\" />\n",
+    )
+  }
+  buf.write_string("            <intent-filter>\n")
+  buf.write_string(
+    "                <action android:name=\"android.intent.action.MAIN\" />\n",
+  )
+  buf.write_string(
+    "                <category android:name=\"android.intent.category.LAUNCHER\" />\n",
+  )
+  buf.write_string("            </intent-filter>\n")
+  buf.write_string("        </activity>\n")
+  buf.write_string("    </application>\n")
+  buf.write_string("</manifest>\n")
+  buf.to_string()
+}
+
+///|
+fn resolve_keystore(
+  spec : AndroidPackSpec,
+  keytool : String,
+) -> String raise PackError {
+  if spec.keystore_path is Some(ks) && !ks.is_empty() {
+    let exists = @CoreFfi.fs_is_file(ks) catch { _ => false }
+    if !exists {
+      raise PackError("keystore not found: '\{ks}'")
+    }
+    return ks
+  }
+  let cache_dir = match spec.keystore_cache_dir {
+    Some(d) if !d.is_empty() => d
+    _ =>
+      match @env.get_env_var("XDG_CACHE_HOME") {
+        Some(xdg) if !xdg.is_empty() => join_path(xdg, "mbt/xtool")
+        _ =>
+          match @env.get_env_var("HOME") {
+            Some(home) if !home.is_empty() =>
+              join_path(home, ".cache/mbt/xtool")
+            _ => join_path(spec.out_dir, ".xtool-cache")
+          }
+      }
+  }
+  @CoreFfi.fs_mkdir_all(cache_dir) catch {
+    err => raise PackError("mkdir keystore cache '\{cache_dir}': \{err}")
+  }
+  let ks_path = join_path(cache_dir, "debug.keystore")
+  if !(@CoreFfi.fs_is_file(ks_path) catch { _ => false }) {
+    run_checked(keytool, [
+      "-genkeypair",
+      "-keystore",
+      ks_path,
+      "-alias",
+      spec.key_alias,
+      "-keyalg",
+      "RSA",
+      "-keysize",
+      "2048",
+      "-validity",
+      "10000",
+      "-storepass",
+      spec.keystore_pass,
+      "-keypass",
+      spec.key_pass,
+      "-dname",
+      "CN=Android Debug,O=Android,C=US",
+    ])
+    |> ignore
+  }
+  ks_path
+}
+
+///|
+pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
+  if spec.package_id.is_empty() {
+    raise PackError("Android package_id must not be empty")
+  }
+  if spec.lib_slug.is_empty() {
+    raise PackError("Android lib_slug must not be empty")
+  }
+  let so_exists = @CoreFfi.fs_is_file(spec.native_lib_path) catch { _ => false }
+  if !so_exists {
+    raise PackError(
+      "Android native library not found: '\{spec.native_lib_path}'",
+    )
+  }
+
+  let tools = discover_android_tools(spec)
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+
+  let stage_dir = join_path(spec.out_dir, ".apk_stage_\{spec.lib_slug}")
+  @CoreFfi.fs_remove_all(stage_dir) catch {
+    err => raise PackError("clean '\{stage_dir}': \{err}")
+  }
+  @CoreFfi.fs_mkdir_all(stage_dir) catch {
+    err => raise PackError("mkdir '\{stage_dir}': \{err}")
+  }
+
+  let manifest_path = join_path(stage_dir, "AndroidManifest.xml")
+  @CoreFfi.fs_write_text(manifest_path, render_android_manifest(spec), mode=420) catch {
+    err => raise PackError("write AndroidManifest.xml: \{err}")
+  }
+
+  let base_apk = join_path(stage_dir, "base.apk")
+  let link_args : Array[String] = [
+    "link",
+    "-o",
+    base_apk,
+    "--manifest",
+    manifest_path,
+    "-I",
+    tools.android_jar,
+  ]
+  if spec.res_dir is Some(rd) && !rd.is_empty() {
+    let compiled_res = join_path(stage_dir, "compiled_res.zip")
+    run_checked(tools.aapt2, ["compile", "--dir", rd, "-o", compiled_res])
+    |> ignore
+    link_args.push(compiled_res)
+  }
+  if spec.assets_dir is Some(ad) && !ad.is_empty() {
+    link_args.push("-A")
+    link_args.push(ad)
+  }
+  run_checked(tools.aapt2, link_args) |> ignore
+
+  let zip_entries : Array[Json] = []
+  let dex_files : Array[String] = []
+
+  if !spec.java_inputs.is_empty() {
+    let dex_dir = join_path(stage_dir, "dex")
+    @CoreFfi.fs_mkdir_all(dex_dir) catch {
+      err => raise PackError("mkdir '\{dex_dir}': \{err}")
+    }
+    let d8_args : Array[String] = [
+      "--lib",
+      tools.android_jar,
+      "--min-api",
+      "\{spec.min_sdk}",
+      "--output",
+      dex_dir,
+    ]
+    for inp in spec.java_inputs {
+      d8_args.push(inp)
+    }
+    run_checked(tools.d8, d8_args) |> ignore
+    let dex_names = @CoreFfi.fs_list_dir(dex_dir) catch {
+      err => raise PackError("list_dir '\{dex_dir}': \{err}")
+    }
+    for name in dex_names {
+      if name.has_suffix(".dex") {
+        dex_files.push(join_path(dex_dir, name))
+      }
+    }
+  }
+
+  for extra_dex in spec.dex_paths {
+    dex_files.push(extra_dex)
+  }
+
+  for i, dex_path in dex_files {
+    let archive_name = if i == 0 {
+      "classes.dex"
+    } else {
+      "classes\{i + 1}.dex"
+    }
+    zip_entries.push(
+      Json::object({
+        "archive_path": Json::string(archive_name),
+        "src_path": Json::string(dex_path),
+        "mode": Json::number(420.0),
+        "store": Json::boolean(false),
+        "align": Json::number(0.0),
+      }),
+    )
+  }
+
+  let main_so_name = "lib/\{spec.abi}/lib\{spec.lib_slug}.so"
+  zip_entries.push(
+    Json::object({
+      "archive_path": Json::string(main_so_name),
+      "src_path": Json::string(spec.native_lib_path),
+      "mode": Json::number(493.0),
+      "store": Json::boolean(true),
+      "align": Json::number(16384.0),
+    }),
+  )
+
+  for extra_lib in spec.extra_native_libs {
+    let (src, raw_name) = extra_lib
+    let lib_name = validate_rel_path(raw_name)
+    zip_entries.push(
+      Json::object({
+        "archive_path": Json::string("lib/\{spec.abi}/\{lib_name}"),
+        "src_path": Json::string(src),
+        "mode": Json::number(493.0),
+        "store": Json::boolean(true),
+        "align": Json::number(16384.0),
+      }),
+    )
+  }
+
+  let aligned_apk = join_path(stage_dir, "aligned.apk")
+  let zip_spec = Json::object({
+    "out_path": Json::string(aligned_apk),
+    "merge_zips": Json::array([Json::string(base_apk)]),
+    "entries": Json::array(zip_entries),
+  })
+  let _ = @CoreFfi.zip_pack(zip_spec.stringify()) catch {
+    err => raise PackError("zip_pack APK: \{err}")
+  }
+
+  let ks_path = resolve_keystore(spec, tools.keytool)
+  let final_apk = join_path(spec.out_dir, spec.apk_name)
+  run_checked(tools.apksigner, [
+    "sign",
+    "--ks",
+    ks_path,
+    "--ks-key-alias",
+    spec.key_alias,
+    "--ks-pass",
+    "pass:\{spec.keystore_pass}",
+    "--key-pass",
+    "pass:\{spec.key_pass}",
+    "--out",
+    final_apk,
+    aligned_apk,
+  ])
+  |> ignore
+
+  @CoreFfi.fs_remove_all(stage_dir) catch {
+    _ => ()
+  }
+
+  let sha256 = @CoreFfi.sha256_file(final_apk) catch {
+    err => raise PackError("sha256 '\{final_apk}': \{err}")
+  }
+  { artifact_path: final_apk, format: "android-apk", sha256, extra_files: [], }
+}

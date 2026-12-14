@@ -1,0 +1,431 @@
+///|
+test "toml parser handles comments, escapes, multiline arrays, inline tables, and [[array_of_tables]]" {
+  let src =
+    #|# Global comment
+    #|title = "Hello \"World\"\nLine2"
+    #|raw = 'C:\no\escapes'
+    #|num = 1_024
+    #|flag = true
+    #|tags = [
+    #|  "alpha", # inline comment
+    #|  'beta',
+    #|]
+    #|meta = { author = "mbt", version = 2 }
+    #|
+    #|[nested.sub]
+    #|enabled = false
+    #|
+    #|[[items]]
+    #|name = "first"
+    #|
+    #|[[items]]
+    #|name = "second"
+    #|
+  let root = @Manifest.parse_toml(src)
+  assert_eq(root.get("title"), Some(TStr("Hello \"World\"\nLine2")))
+  assert_eq(root.get("raw"), Some(TStr("C:\\no\\escapes")))
+  assert_eq(root.get("num"), Some(TInt(1024)))
+  assert_eq(root.get("flag"), Some(TBool(true)))
+  assert_eq(root.get("tags"), Some(TArray([TStr("alpha"), TStr("beta")])))
+  match root.get("meta") {
+    Some(TTable(m)) => {
+      assert_eq(m.get("author"), Some(TStr("mbt")))
+      assert_eq(m.get("version"), Some(TInt(2)))
+    }
+    _ => fail("expected inline table")
+  }
+  match root.get("nested") {
+    Some(TTable(n)) =>
+      match n.get("sub") {
+        Some(TTable(s)) => assert_eq(s.get("enabled"), Some(TBool(false)))
+        _ => fail("expected nested.sub table")
+      }
+    _ => fail("expected nested table")
+  }
+  match root.get("items") {
+    Some(TArray(arr)) => {
+      assert_eq(arr.length(), 2)
+      match (arr[0], arr[1]) {
+        (TTable(a), TTable(b)) => {
+          assert_eq(a.get("name"), Some(TStr("first")))
+          assert_eq(b.get("name"), Some(TStr("second")))
+        }
+        _ => fail("expected table items")
+      }
+    }
+    _ => fail("expected items array of tables")
+  }
+}
+
+///|
+test "parse full native mbt-app.toml and resolve entry packages" {
+  let toml =
+    #|schema_version = 1
+    #|
+    #|[app]
+    #|name = "Design Studio"
+    #|slug = "design-studio"
+    #|id = "com.opraying.designstudio"
+    #|version = "1.2.3"
+    #|build_number = 42
+    #|publisher = "Opraying"
+    #|copyright = "Copyright 2026 Opraying"
+    #|icon = "assets/logo.png"
+    #|assets = ["assets", "shaders"]
+    #|
+    #|[entry]
+    #|model = "native"
+    #|default = "apps/studio"
+    #|macos = "apps/studio_mac"
+    #|android = "apps/studio_android"
+    #|
+    #|[capabilities]
+    #|allow = ["network.client", "camera", "fs.user_selected"]
+    #|
+    #|[capabilities.reasons]
+    #|camera = "Scan design reference codes"
+    #|
+    #|[apple]
+    #|team_id = "TEAM123456"
+    #|signing = "development"
+    #|prebuilt_assets_car = "assets/Assets.car"
+    #|
+    #|[apple.macos]
+    #|min_os = "14.5"
+    #|category = "public.app-category.graphics-design"
+    #|formats = ["app", "dmg"]
+    #|hardened_runtime = true
+    #|notarize = true
+    #|
+    #|[apple.ios]
+    #|min_os = "17.2"
+    #|devices = ["iphone", "ipad"]
+    #|orientations = ["portrait"]
+    #|entitlements = { "get-task-allow" = true }
+    #|
+    #|[android]
+    #|application_id = "com.opraying.designstudio.android"
+    #|min_sdk = 28
+    #|target_sdk = 35
+    #|abis = ["arm64-v8a", "x86_64"]
+    #|page_size_16kb = true
+    #|formats = ["apk", "aab"]
+    #|androidx_lockfile = "androidx.lock.json"
+    #|jni_stubs = ["stubs/studio.stub"]
+    #|
+    #|[linux]
+    #|min_glibc = "2.28"
+    #|formats = ["deb", "tar.gz"]
+    #|categories = ["Graphics", "Utility"]
+    #|startup_wm_class = "design-studio"
+    #|
+    #|[windows]
+    #|ui_backend = "winui3"
+    #|arch = "x86_64"
+    #|min_os = "10.0.22621"
+    #|dpi_awareness = "per-monitor-v2"
+    #|utf8_codepage = true
+    #|formats = ["msix", "zip"]
+    #|
+    #|[web]
+    #|formats = ["dir", "zip"]
+    #|coop_coep = true
+    #|
+  let m = @Manifest.parse_manifest(toml)
+  assert_eq(m.schema_version, 1)
+  assert_eq(m.app.name, "Design Studio")
+  assert_eq(m.app.slug, "design-studio")
+  assert_eq(m.app.build_number, 42)
+  assert_eq(m.app.assets, ["assets", "shaders"])
+  assert_eq(m.entry.model, "native")
+  assert_eq(@Manifest.resolve_entry_pkg(m, "macos"), Some("apps/studio_mac"))
+  assert_eq(
+    @Manifest.resolve_entry_pkg(m, "android"),
+    Some("apps/studio_android"),
+  )
+  assert_eq(@Manifest.resolve_entry_pkg(m, "linux"), Some("apps/studio"))
+  assert_eq(@Manifest.resolve_entry_pkg(m, "windows"), Some("apps/studio"))
+  assert_eq(@Manifest.resolve_entry_pkg(m, "web"), Some("apps/studio"))
+  assert_eq(m.apple.team_id, "TEAM123456")
+  assert_eq(m.apple.macos.notarize, true)
+  assert_eq(m.apple.ios.entitlements.get("get-task-allow"), Some(TBool(true)))
+  assert_eq(m.android.page_size_16kb, true)
+  assert_eq(m.android.jni_stubs, ["stubs/studio.stub"])
+  assert_eq(m.linux.startup_wm_class, "design-studio")
+  assert_eq(m.windows.ui_backend, "winui3")
+  assert_eq(m.web.coop_coep, true)
+}
+
+///|
+test "parse holt-guest model manifest" {
+  let toml =
+    #|schema_version = 1
+    #|
+    #|[app]
+    #|name = "Holt Guest App"
+    #|slug = "holt-guest-app"
+    #|id = "com.example.holtguest"
+    #|
+    #|[entry]
+    #|model = "holt-guest"
+    #|guest = "guest/dist/index.hbc"
+    #|shell_prebuilt = "shells/macos-arm64/HoltShell.app"
+    #|shell_package = "opraying/holt-shell"
+    #|
+  let m = @Manifest.parse_manifest(toml)
+  assert_eq(m.entry.model, "holt-guest")
+  assert_eq(m.entry.guest, Some("guest/dist/index.hbc"))
+  assert_eq(m.entry.shell_prebuilt, Some("shells/macos-arm64/HoltShell.app"))
+  assert_eq(m.entry.shell_package, Some("opraying/holt-shell"))
+  assert_eq(
+    @Manifest.resolve_entry_pkg(m, "holt-guest"),
+    Some("guest/dist/index.hbc"),
+  )
+  assert_eq(@Manifest.resolve_entry_pkg(m, "linux"), None)
+}
+
+///|
+test "strict unknown-key rejection includes Levenshtein suggestion" {
+  let bad_app_key =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Demo"
+    #|id = "com.demo"
+    #|bulid_number = 2
+    #|
+  let res1 = try {
+    let _ = @Manifest.parse_manifest(bad_app_key)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(res1.contains("bulid_number"))
+  assert_true(res1.contains("did you mean 'build_number'?"))
+
+  let bad_macos_key =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Demo"
+    #|id = "com.demo"
+    #|[apple.macos]
+    #|hardend_runtime = false
+    #|
+  let res2 = try {
+    let _ = @Manifest.parse_manifest(bad_macos_key)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(res2.contains("hardend_runtime"))
+  assert_true(res2.contains("did you mean 'hardened_runtime'?"))
+
+  let bad_top_key =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Demo"
+    #|id = "com.demo"
+    #|[capabilites]
+    #|allow = []
+    #|
+  let res3 = try {
+    let _ = @Manifest.parse_manifest(bad_top_key)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(res3.contains("capabilites"))
+  assert_true(res3.contains("did you mean 'capabilities'?"))
+}
+
+///|
+test "capability mapping covers all 11 caps across 5 targets and rejects unknown caps" {
+  let all_caps = [
+    "network.client", "fs.user_selected", "camera", "microphone", "recorder", "bluetooth",
+    "location", "nfc", "notifications", "secrets", "clipboard",
+  ]
+  let reasons = {
+    "camera": "Take profile photos",
+    "location": "Show local weather",
+  }
+  let mapped = @Manifest.map_capabilities(all_caps, reasons)
+  assert_eq(mapped.mbt_cap_names.length(), 11)
+  // Apple plist & entitlements
+  assert_eq(
+    mapped.apple_plist_keys.get("NSCameraUsageDescription"),
+    Some("Take profile photos"),
+  )
+  assert_eq(
+    mapped.apple_plist_keys.get("NSLocationWhenInUseUsageDescription"),
+    Some("Show local weather"),
+  )
+  assert_eq(
+    mapped.apple_entitlements.get("com.apple.security.network.client"),
+    Some(true),
+  )
+  assert_eq(
+    mapped.apple_entitlements.get(
+      "com.apple.security.files.user-selected.read-write",
+    ),
+    Some(true),
+  )
+  assert_eq(
+    mapped.apple_entitlements.get("com.apple.security.device.camera"),
+    Some(true),
+  )
+  // Android permissions
+  assert_true(
+    mapped.android_permissions.contains("android.permission.INTERNET"),
+  )
+  assert_true(mapped.android_permissions.contains("android.permission.CAMERA"))
+  assert_true(
+    mapped.android_permissions.contains("android.permission.RECORD_AUDIO"),
+  )
+  assert_true(
+    mapped.android_permissions.contains("android.permission.BLUETOOTH_CONNECT"),
+  )
+  assert_true(
+    mapped.android_permissions.contains(
+      "android.permission.ACCESS_FINE_LOCATION",
+    ),
+  )
+  assert_true(mapped.android_permissions.contains("android.permission.NFC"))
+  assert_true(
+    mapped.android_permissions.contains("android.permission.POST_NOTIFICATIONS"),
+  )
+  // Windows capabilities
+  assert_true(mapped.windows_capabilities.contains("internetClient"))
+  assert_true(mapped.windows_capabilities.contains("webcam"))
+  assert_true(mapped.windows_capabilities.contains("microphone"))
+  assert_true(mapped.windows_capabilities.contains("location"))
+  assert_true(mapped.windows_capabilities.contains("proximity"))
+  // Linux Flatpak args
+  assert_true(mapped.flatpak_args.contains("--share=network"))
+  assert_true(
+    mapped.flatpak_args.contains("--talk-name=org.freedesktop.portal.Camera"),
+  )
+  assert_true(
+    mapped.flatpak_args.contains("--talk-name=org.freedesktop.portal.Secret"),
+  )
+  // Unknown capability fails fast with hint
+  let err_msg = try {
+    let _ = @Manifest.map_capabilities(["camrea"], Map([]))
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(err_msg.contains("camrea"))
+  assert_true(err_msg.contains("camera"))
+}
+
+///|
+test "default_manifest_toml round-trips through parse_manifest" {
+  let toml = @Manifest.default_manifest_toml(
+    "My App", "my-app", "com.example.myapp",
+  )
+  let m = @Manifest.parse_manifest(toml)
+  assert_eq(m.schema_version, 1)
+  assert_eq(m.app.name, "My App")
+  assert_eq(m.app.slug, "my-app")
+  assert_eq(m.app.id, "com.example.myapp")
+  assert_eq(m.entry.model, "native")
+  assert_eq(@Manifest.resolve_entry_pkg(m, "macos"), Some("app"))
+  assert_eq(m.capabilities.allow, ["network.client"])
+  assert_eq(m.android.page_size_16kb, true)
+  assert_eq(m.linux.min_glibc, "2.28")
+  assert_eq(m.windows.utf8_codepage, true)
+}
+
+///|
+async test "load_manifest reads and parses file from disk" {
+  let tmp_dir = "scratchpad"
+  @fs.mkdir(tmp_dir, recursive=true, allow_existing=true)
+  let tmp_path = "scratchpad/test_mbt_app.toml"
+  let content = @Manifest.default_manifest_toml(
+    "Disk App", "disk-app", "com.example.disk",
+  )
+  @fs.write_text(tmp_path, content, create_mode=CreateOrTruncate)
+  defer (@fs.remove(tmp_path, allow_missing=true) catch { _ => () })
+  let m = @Manifest.load_manifest(tmp_path)
+  assert_eq(m.app.name, "Disk App")
+  assert_eq(m.app.id, "com.example.disk")
+}
+
+///|
+test "rejects invalid schema_version, entry.model, duplicate keys, and unknown keys in remaining sections" {
+  let bad_schema =
+    #|schema_version = 2
+    #|[app]
+    #|name = "Demo"
+    #|id = "com.demo"
+    #|
+  let r1 = try {
+    let _ = @Manifest.parse_manifest(bad_schema)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(r1.contains("schema_version"))
+
+  let bad_model =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Demo"
+    #|id = "com.demo"
+    #|[entry]
+    #|model = "electron"
+    #|
+  let r2 = try {
+    let _ = @Manifest.parse_manifest(bad_model)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(r2.contains("entry.model"))
+
+  let bad_android =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Demo"
+    #|id = "com.demo"
+    #|[android]
+    #|page_size_16k = true
+    #|
+  let r3 = try {
+    let _ = @Manifest.parse_manifest(bad_android)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(r3.contains("did you mean 'page_size_16kb'?"))
+
+  let bad_win =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Demo"
+    #|id = "com.demo"
+    #|[windows]
+    #|utf8_codpage = true
+    #|
+  let r4 = try {
+    let _ = @Manifest.parse_manifest(bad_win)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(r4.contains("did you mean 'utf8_codepage'?"))
+
+  let dup_key =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Demo"
+    #|name = "Demo2"
+    #|id = "com.demo"
+    #|
+  let r5 = try {
+    let _ = @Manifest.parse_manifest(dup_key)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(r5.contains("Duplicate key"))
+}

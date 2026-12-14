@@ -1,0 +1,62 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/CoreFfi"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn core_version() -> String
+
+pub fn deb_pack(String) -> String raise CoreError
+
+pub fn exec(String, Array[String], cwd? : String, env? : Map[String, String]) -> ExecOutput raise CoreError
+
+pub fn fs_chmod(String, Int32) -> Unit raise CoreError
+
+pub fn fs_copy_file(String, String, mode? : Int32) -> Unit raise CoreError
+
+pub fn fs_exists(String) -> Bool raise CoreError
+
+pub fn fs_is_dir(String) -> Bool raise CoreError
+
+pub fn fs_is_file(String) -> Bool raise CoreError
+
+pub fn fs_list_dir(String) -> Array[String] raise CoreError
+
+pub fn fs_mkdir_all(String) -> Unit raise CoreError
+
+pub fn fs_read_bytes(String) -> Bytes raise CoreError
+
+pub fn fs_read_text(String) -> String raise CoreError
+
+pub fn fs_remove_all(String) -> Unit raise CoreError
+
+pub fn fs_write_bytes(String, Bytes) -> Unit raise CoreError
+
+pub fn fs_write_text(String, String, mode? : Int32) -> Unit raise CoreError
+
+pub fn sha256_file(String) -> String raise CoreError
+
+pub fn targz_pack(String) -> String raise CoreError
+
+pub fn zip_pack(String) -> String raise CoreError
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror CoreError {
+  CoreError(String)
+}
+pub impl Show for CoreError
+
+// Types and methods
+#derive(@debug.Debug)
+pub(all) struct ExecOutput {
+  exit_code : Int32
+  stdout : String
+  stderr : String
+}
+
+// Type aliases
+
+// Traits

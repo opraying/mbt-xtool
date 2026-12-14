@@ -1,0 +1,763 @@
+///|
+/// Build specification for a single target invocation of `moon build`.
+#derive(Eq, Debug)
+pub(all) struct BuildPlan {
+  project_dir : String
+  entry_pkg : String
+  target : @Shim.TargetTriple
+  release : Bool
+  min_os : String
+  android_min_sdk : Int32
+  stub_libs : Array[String]
+  use_ccache : Bool
+}
+
+///|
+/// Outcome of running `execute_build`.
+#derive(Eq, Debug)
+pub(all) struct BuildResult {
+  target : @Shim.TargetTriple
+  ok : Bool
+  exit_code : Int32
+  target_dir : String
+  artifact_path : String
+  error_msg : String
+}
+
+///|
+let android26_compat_header : String =
+  #|#ifndef MBT_ANDROID26_COMPAT_H
+  #|#define MBT_ANDROID26_COMPAT_H
+  #|
+  #|#if defined(__ANDROID__) && (__ANDROID_API__ < 28)
+  #|#include <errno.h>
+  #|#include <fcntl.h>
+  #|#include <stddef.h>
+  #|#include <stdint.h>
+  #|#include <sys/random.h>
+  #|#include <sys/syscall.h>
+  #|#include <unistd.h>
+  #|
+  #|static inline int mbt_android26_getentropy(void *buf, size_t buflen) {
+  #|  if (buflen > 256) {
+  #|    errno = EIO;
+  #|    return -1;
+  #|  }
+  #|  uint8_t *p = (uint8_t *)buf;
+  #|  size_t rem = buflen;
+  #|#ifdef __NR_getrandom
+  #|  while (rem > 0) {
+  #|    long n = syscall(__NR_getrandom, p, rem, 0);
+  #|    if (n > 0) {
+  #|      p += (size_t)n;
+  #|      rem -= (size_t)n;
+  #|      continue;
+  #|    }
+  #|    if (n == 0) {
+  #|      errno = EIO;
+  #|      return -1;
+  #|    }
+  #|    if (errno == EINTR) {
+  #|      continue;
+  #|    }
+  #|    if (errno == ENOSYS || errno == EPERM) {
+  #|      break;
+  #|    }
+  #|    return -1;
+  #|  }
+  #|#endif
+  #|  if (rem > 0) {
+  #|    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+  #|    if (fd < 0) {
+  #|      return -1;
+  #|    }
+  #|    while (rem > 0) {
+  #|      ssize_t r = read(fd, p, rem);
+  #|      if (r > 0) {
+  #|        p += (size_t)r;
+  #|        rem -= (size_t)r;
+  #|        continue;
+  #|      }
+  #|      if (r == 0) {
+  #|        close(fd);
+  #|        errno = EIO;
+  #|        return -1;
+  #|      }
+  #|      if (errno == EINTR) {
+  #|        continue;
+  #|      }
+  #|      int saved_errno = errno;
+  #|      close(fd);
+  #|      errno = saved_errno;
+  #|      return -1;
+  #|    }
+  #|    close(fd);
+  #|  }
+  #|  return 0;
+  #|}
+  #|
+  #|#define getentropy mbt_android26_getentropy
+  #|#endif
+  #|#endif
+  #|
+
+///|
+/// Returns the xtool cache root under `$XDG_CACHE_HOME/mbt/xtool` or `$HOME/.cache/mbt/xtool`.
+pub fn cache_root_dir() -> String {
+  match @env.get_env_var("XDG_CACHE_HOME") {
+    Some(xdg) if xdg.length() > 0 => return join_path(xdg, "mbt/xtool")
+    _ => ()
+  }
+  match @env.get_env_var("HOME") {
+    Some(home) if home.length() > 0 =>
+      return join_path(home, ".cache/mbt/xtool")
+    _ => ()
+  }
+  ".cache/mbt/xtool"
+}
+
+///|
+/// Computes the isolated `--target-dir` for `target`:
+/// `<workspace_root>/_build/xtool/<triple_id>` when `moon_work` is present,
+/// or `<project_dir>/_build/xtool/<triple_id>` when `moon_work` is `None`.
+pub fn compute_target_dir(
+  project_dir : String,
+  moon_work : String?,
+  target : @Shim.TargetTriple,
+) -> String {
+  let triple_id = @Shim.target_id(target)
+  let base_root = match moon_work {
+    Some(mw) if mw.length() > 0 =>
+      if mw.has_suffix("/moon.work") || mw == "moon.work" {
+        parent_dir(mw).unwrap_or(project_dir)
+      } else {
+        mw
+      }
+    _ => project_dir
+  }
+  join_path(join_path(base_root, "_build/xtool"), triple_id)
+}
+
+///|
+/// Validates a `BuildPlan` before execution, returning an error message if invalid.
+pub fn validate_build_plan(plan : BuildPlan) -> String? {
+  if plan.project_dir.trim().to_owned().length() == 0 {
+    return Some("BuildPlan.project_dir must not be empty")
+  }
+  if plan.entry_pkg.trim().to_owned().length() == 0 {
+    return Some("BuildPlan.entry_pkg must not be empty")
+  }
+  match plan.target {
+    AndroidArm64 | AndroidX86_64 =>
+      if plan.android_min_sdk != 0 && plan.android_min_sdk < 21 {
+        return Some(
+          "BuildPlan.android_min_sdk (\{plan.android_min_sdk}) must be >= 21",
+        )
+      }
+    _ => ()
+  }
+  None
+}
+
+///|
+/// Constructs a `ShimManifest` for `plan` and discovered toolchain binaries.
+pub fn build_shim_manifest(
+  plan : BuildPlan,
+  cc_bin : String,
+  ar_bin : String,
+  sdk_or_ndk_path : String,
+  ccache_bin : String,
+  compat_header_path : String,
+) -> @Shim.ShimManifest {
+  let triple_id = @Shim.target_id(plan.target)
+  let arch = @Shim.target_arch(plan.target)
+  let effective_ccache = if plan.use_ccache { ccache_bin } else { "" }
+
+  match plan.target {
+    MacosArm64 | MacosX86_64 => {
+      let min_os = if plan.min_os.length() > 0 { plan.min_os } else { "14.0" }
+      let dm = "\{arch}-apple-macos\{min_os}"
+      let common : Array[String] = ["-target", dm]
+      if sdk_or_ndk_path.length() > 0 {
+        common.push("-isysroot")
+        common.push(sdk_or_ndk_path)
+      }
+      {
+        target_id: triple_id,
+        dumpmachine: dm,
+        cc_bin,
+        ar_bin,
+        cc_prefix_args: [],
+        common_flags: common,
+        compile_flags: [],
+        link_flags: [],
+        strip_flags: [],
+        strip_flag_pairs: [],
+        stub_libs: [],
+        ccache_bin: effective_ccache,
+        compat_env_c_flags: [],
+        log_file: "",
+      }
+    }
+    IosArm64 | IosSimArm64 => {
+      let min_os = if plan.min_os.length() > 0 { plan.min_os } else { "17.0" }
+      let dm = if plan.target == IosArm64 {
+        "arm64-apple-ios\{min_os}"
+      } else {
+        "arm64-apple-ios\{min_os}-simulator"
+      }
+      let common : Array[String] = ["-target", dm]
+      if sdk_or_ndk_path.length() > 0 {
+        common.push("-isysroot")
+        common.push(sdk_or_ndk_path)
+      }
+      {
+        target_id: triple_id,
+        dumpmachine: dm,
+        cc_bin,
+        ar_bin,
+        cc_prefix_args: [],
+        common_flags: common,
+        compile_flags: [],
+        link_flags: [],
+        strip_flags: ["libbacktrace.a"],
+        strip_flag_pairs: [],
+        stub_libs: [],
+        ccache_bin: effective_ccache,
+        compat_env_c_flags: [],
+        log_file: "",
+      }
+    }
+    AndroidArm64 | AndroidX86_64 => {
+      let api = if plan.android_min_sdk > 0 { plan.android_min_sdk } else { 26 }
+      let dm = if plan.target == AndroidArm64 {
+        "aarch64-unknown-linux-android\{api}"
+      } else {
+        "x86_64-unknown-linux-android\{api}"
+      }
+      let compat = if api < 28 && compat_header_path.length() > 0 {
+        ["-include", compat_header_path]
+      } else {
+        []
+      }
+      {
+        target_id: triple_id,
+        dumpmachine: dm,
+        cc_bin,
+        ar_bin,
+        cc_prefix_args: [],
+        common_flags: ["-fPIC"],
+        compile_flags: [
+          "-g1", "-funwind-tables", "-ffunction-sections", "-fdata-sections",
+        ],
+        link_flags: [
+          "-Wl,-z,max-page-size=16384", "-Wl,--gc-sections", "-Wl,--icf=safe", "-Wl,--build-id=sha1",
+        ],
+        strip_flags: ["-rdynamic", "libbacktrace.a"],
+        strip_flag_pairs: ["-arch"],
+        stub_libs: plan.stub_libs,
+        ccache_bin: effective_ccache,
+        compat_env_c_flags: compat,
+        log_file: "",
+      }
+    }
+    LinuxX86_64 | LinuxArm64 => {
+      let zig_triple = if plan.target == LinuxX86_64 {
+        "x86_64-linux-gnu.2.28"
+      } else {
+        "aarch64-linux-gnu.2.28"
+      }
+      {
+        target_id: triple_id,
+        dumpmachine: @Shim.target_dumpmachine(plan.target),
+        cc_bin,
+        ar_bin,
+        cc_prefix_args: ["cc", "-target", zig_triple],
+        common_flags: [],
+        compile_flags: [
+          "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
+        ],
+        link_flags: ["-fno-sanitize=undefined"],
+        strip_flags: [
+          "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE", "libbacktrace.a",
+        ],
+        strip_flag_pairs: ["-arch"],
+        stub_libs: plan.stub_libs,
+        ccache_bin: effective_ccache,
+        compat_env_c_flags: [],
+        log_file: "",
+      }
+    }
+    WindowsX86_64 | WindowsArm64 => {
+      let win_arch = if plan.target == WindowsArm64 {
+        "aarch64"
+      } else {
+        "x86_64"
+      }
+      let use_msvc = sdk_or_ndk_path.length() > 0 && !is_zig_path(cc_bin)
+      if use_msvc {
+        let dm = "\{win_arch}-pc-windows-msvc"
+        {
+          target_id: triple_id,
+          dumpmachine: dm,
+          cc_bin,
+          ar_bin,
+          cc_prefix_args: [],
+          common_flags: [
+            "--target=\{dm}",
+            "-D_MT",
+            "-Xclang",
+            "--dependent-lib=libcmt",
+            "-isystem",
+            join_path(sdk_or_ndk_path, "crt/include"),
+            "-isystem",
+            join_path(sdk_or_ndk_path, "sdk/include/ucrt"),
+            "-isystem",
+            join_path(sdk_or_ndk_path, "sdk/include/um"),
+            "-isystem",
+            join_path(sdk_or_ndk_path, "sdk/include/shared"),
+          ],
+          compile_flags: ["-ffunction-sections", "-fdata-sections"],
+          link_flags: [
+            "-fuse-ld=lld",
+            "-Wl,/opt:ref,/opt:icf",
+            "-Wl,/libpath:\{sdk_or_ndk_path}/crt/lib/\{win_arch}",
+            "-Wl,/libpath:\{sdk_or_ndk_path}/sdk/lib/ucrt/\{win_arch}",
+            "-Wl,/libpath:\{sdk_or_ndk_path}/sdk/lib/um/\{win_arch}",
+          ],
+          strip_flags: [
+            "-lm", "-lpthread", "-ldl", "-rdynamic", "libbacktrace.a",
+          ],
+          strip_flag_pairs: ["-arch"],
+          stub_libs: plan.stub_libs,
+          ccache_bin: effective_ccache,
+          compat_env_c_flags: [],
+          log_file: "",
+        }
+      } else {
+        let zig_triple = "\{win_arch}-windows-gnu"
+        {
+          target_id: triple_id,
+          dumpmachine: zig_triple,
+          cc_bin,
+          ar_bin,
+          cc_prefix_args: ["cc", "-target", zig_triple],
+          common_flags: [],
+          compile_flags: ["-ffunction-sections", "-fdata-sections"],
+          link_flags: [],
+          strip_flags: [
+            "-lm", "-lpthread", "-ldl", "-rdynamic", "libbacktrace.a",
+          ],
+          strip_flag_pairs: ["-arch"],
+          stub_libs: plan.stub_libs,
+          ccache_bin: effective_ccache,
+          compat_env_c_flags: [],
+          log_file: "",
+        }
+      }
+    }
+    Web =>
+      {
+        target_id: "web",
+        dumpmachine: "wasm32-unknown-unknown",
+        cc_bin: "",
+        ar_bin: "",
+        cc_prefix_args: [],
+        common_flags: [],
+        compile_flags: [],
+        link_flags: [],
+        strip_flags: [],
+        strip_flag_pairs: [],
+        stub_libs: [],
+        ccache_bin: "",
+        compat_env_c_flags: [],
+        log_file: "",
+      }
+  }
+}
+
+///|
+fn is_zig_path(bin : String) -> Bool {
+  bin == "zig" || bin.has_suffix("/zig") || bin.has_suffix("\\zig")
+}
+
+///|
+/// Creates `<cache>/shims/<triple_id>/{cc,ar,ranlib}` symlinks pointing to `xtool_exe`.
+pub async fn prepare_shim_dir(xtool_exe : String, triple_id : String) -> String {
+  let shim_dir = join_path(join_path(cache_root_dir(), "shims"), triple_id)
+  @fs.mkdir(shim_dir, recursive=true, allow_existing=true) catch {
+    _ => ()
+  }
+  let resolved_exe = if (@fs.exists(xtool_exe) catch { _ => false }) {
+    @fs.realpath(xtool_exe) catch {
+      _ => xtool_exe
+    }
+  } else {
+    xtool_exe
+  }
+  for name in ["cc", "ar", "ranlib"] {
+    let link_path = join_path(shim_dir, name)
+    @fs.symlink(target=resolved_exe, link_path, force_symlink=true) catch {
+      _ => ()
+    }
+  }
+  shim_dir
+}
+
+///|
+async fn ensure_android26_compat_header() -> String {
+  let inc_dir = join_path(cache_root_dir(), "include")
+  @fs.mkdir(inc_dir, recursive=true, allow_existing=true) catch {
+    _ => ()
+  }
+  let header_path = join_path(inc_dir, "android26-compat.h")
+  let exists = @fs.exists(header_path) catch { _ => false }
+  if !exists {
+    @fs.write_text(
+      header_path,
+      android26_compat_header,
+      create_mode=CreateOrTruncate,
+    ) catch {
+      _ => ()
+    }
+  }
+  header_path
+}
+
+///|
+async fn resolve_moon_bin() -> String {
+  if find_in_path("moon") is Some(p) {
+    return p
+  }
+  match @env.get_env_var("HOME") {
+    Some(home) if home.length() > 0 => {
+      let cand = join_path(home, ".moon/bin/moon")
+      if is_executable_file(cand) {
+        return cand
+      }
+    }
+    _ => ()
+  }
+  "moon"
+}
+
+///|
+async fn find_built_artifact(
+  target_dir : String,
+  backend : String,
+  release : Bool,
+  entry_pkg : String,
+) -> String {
+  let profile = if release { "release" } else { "debug" }
+  let build_root = join_path(target_dir, "\{backend}/\{profile}/build")
+  let exists = @fs.exists(build_root) catch { _ => false }
+  if !exists {
+    return ""
+  }
+  let ext = if backend == "js" { ".js" } else { ".exe" }
+  let preferred_stem = if entry_pkg == "." || entry_pkg.length() == 0 {
+    ""
+  } else {
+    match entry_pkg.rev_find("/") {
+      Some(i) =>
+        entry_pkg.clamped_view(start=i + 1, end=entry_pkg.length()).to_owned()
+      None => entry_pkg
+    }
+  }
+  let candidates : Array[String] = []
+  @fs.walk(
+    build_root,
+    fn(dir, entries) {
+      for entry in entries {
+        if entry.has_suffix(ext) {
+          candidates.push(join_path(dir, entry))
+        }
+      }
+    },
+    allow_failure=true,
+  ) catch {
+    _ => ()
+  }
+  if preferred_stem.length() > 0 {
+    let preferred_file = preferred_stem + ext
+    for cand in candidates {
+      if cand.has_suffix("/" + preferred_file) || cand == preferred_file {
+        return cand
+      }
+    }
+  }
+  if candidates.length() > 0 {
+    candidates[0]
+  } else {
+    ""
+  }
+}
+
+///|
+fn failed_result(
+  target : @Shim.TargetTriple,
+  target_dir : String,
+  exit_code : Int32,
+  error_msg : String,
+) -> BuildResult {
+  { target, ok: false, exit_code, target_dir, artifact_path: "", error_msg, }
+}
+
+///|
+/// Orchestrates toolchain discovery, shim manifest generation, `MOON_WORK` resolution,
+/// isolated `--target-dir` execution, and artifact lookup for `plan`.
+pub async fn execute_build(plan : BuildPlan, xtool_exe : String) -> BuildResult {
+  if validate_build_plan(plan) is Some(err) {
+    return failed_result(plan.target, "", 2, err)
+  }
+
+  let triple_id = @Shim.target_id(plan.target)
+  let moon_work = resolve_moon_work(plan.project_dir)
+  let target_dir = compute_target_dir(plan.project_dir, moon_work, plan.target)
+  let moon_bin = resolve_moon_bin()
+
+  let extra_env : Map[String, String] = Map([])
+  if moon_work is Some(mw) {
+    extra_env["MOON_WORK"] = mw
+  }
+  extra_env["MBT_TARGET"] = triple_id
+
+  if plan.target == Web {
+    let args : Array[String] = ["build"]
+    if plan.release {
+      args.push("--release")
+    }
+    args.push("--target")
+    args.push("js")
+    args.push(plan.entry_pkg)
+    args.push("--target-dir")
+    args.push(target_dir)
+
+    let res = @process.run(
+      moon_bin,
+      args[:],
+      extra_env~,
+      cwd=plan.project_dir,
+      stdin=Inherit,
+      stdout=Inherit,
+      stderr=Inherit,
+      accepted_exit_code=_ => true,
+    ) catch {
+      err =>
+        return failed_result(
+          plan.target,
+          target_dir,
+          127,
+          "failed to run moon: \{err}",
+        )
+    }
+    let artifact_path = if res.exit_code == 0 {
+      find_built_artifact(target_dir, "js", plan.release, plan.entry_pkg)
+    } else {
+      ""
+    }
+    return {
+      target: plan.target,
+      ok: res.exit_code == 0,
+      exit_code: res.exit_code,
+      target_dir,
+      artifact_path,
+      error_msg: if res.exit_code == 0 {
+        ""
+      } else {
+        "moon build failed with exit code \{res.exit_code}"
+      },
+    }
+  }
+
+  let ccache_bin = if plan.use_ccache {
+    discover_ccache().unwrap_or("")
+  } else {
+    ""
+  }
+
+  let (cc_bin, ar_bin, sdk_or_ndk_path, compat_header) = match plan.target {
+    MacosArm64 | MacosX86_64 => {
+      guard discover_apple_cc() is Some((cc, sdk)) else {
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to discover macOS clang/SDK",
+        )
+      }
+      extra_env["OBJC2_TARGET"] = "macos"
+      (cc, "/usr/bin/ar", sdk, "")
+    }
+    IosArm64 => {
+      guard discover_apple_sdk("iphoneos") is Some((cc, sdk)) else {
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to discover iphoneos clang/SDK",
+        )
+      }
+      extra_env["OBJC2_TARGET"] = "ios"
+      (cc, "/usr/bin/ar", sdk, "")
+    }
+    IosSimArm64 => {
+      guard discover_apple_sdk("iphonesimulator") is Some((cc, sdk)) else {
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to discover iphonesimulator clang/SDK",
+        )
+      }
+      extra_env["OBJC2_TARGET"] = "ios-sim"
+      (cc, "/usr/bin/ar", sdk, "")
+    }
+    AndroidArm64 | AndroidX86_64 => {
+      let api = if plan.android_min_sdk > 0 { plan.android_min_sdk } else { 26 }
+      let arch = @Shim.target_arch(plan.target)
+      guard discover_android_ndk_for_arch(api, arch) is Some((cc, ar, ndk)) else {
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to discover Android NDK for API \{api} (\{arch})",
+        )
+      }
+      extra_env["JNI_TARGET"] = "android"
+      extra_env["ANDROID_MIN_API"] = "\{api}"
+      let hdr = if api < 28 { ensure_android26_compat_header() } else { "" }
+      (cc, ar, ndk, hdr)
+    }
+    LinuxX86_64 | LinuxArm64 => {
+      guard discover_zig() is Some(zig) else {
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to discover zig for Linux cross-compilation",
+        )
+      }
+      extra_env["LINUX_TARGET"] = triple_id
+      (zig, zig, "", "")
+    }
+    WindowsX86_64 | WindowsArm64 => {
+      extra_env["WIN32_ARCH"] = @Shim.target_arch(plan.target)
+      let xwin_dir = match @env.get_env_var("XWIN_DIR") {
+        Some(d) if d.length() > 0 => Some(d)
+        _ =>
+          match @env.get_env_var("XWIN_SDK_DIR") {
+            Some(d) if d.length() > 0 => Some(d)
+            _ => None
+          }
+      }
+      match xwin_dir {
+        Some(xwin) => {
+          guard discover_llvm_bin("clang") is Some(clang) else {
+            return failed_result(
+              plan.target,
+              target_dir,
+              2,
+              "XWIN_DIR is set but clang was not found",
+            )
+          }
+          let llvm_ar = discover_llvm_bin("llvm-ar").unwrap_or("llvm-ar")
+          (clang, llvm_ar, xwin, "")
+        }
+        None => {
+          guard discover_zig() is Some(zig) else {
+            return failed_result(
+              plan.target,
+              target_dir,
+              2,
+              "failed to discover zig or XWIN_DIR for Windows cross-compilation",
+            )
+          }
+          (zig, zig, "", "")
+        }
+      }
+    }
+    Web => ("", "", "", "")
+  }
+
+  let manifest = build_shim_manifest(
+    plan, cc_bin, ar_bin, sdk_or_ndk_path, ccache_bin, compat_header,
+  )
+  let runs_dir = join_path(cache_root_dir(), "runs")
+  @fs.mkdir(runs_dir, recursive=true, allow_existing=true) catch {
+    err =>
+      return failed_result(
+        plan.target,
+        target_dir,
+        2,
+        "failed to create runs dir '\{runs_dir}': \{err}",
+      )
+  }
+  let manifest_path = join_path(runs_dir, "\{triple_id}.json")
+  @fs.write_text(
+    manifest_path,
+    @Shim.shim_manifest_to_json(manifest),
+    create_mode=CreateOrTruncate,
+  ) catch {
+    err =>
+      return failed_result(
+        plan.target,
+        target_dir,
+        2,
+        "failed to write shim manifest '\{manifest_path}': \{err}",
+      )
+  }
+
+  let shim_dir = prepare_shim_dir(xtool_exe, triple_id)
+  extra_env["MBT_XTOOL_SHIM_MANIFEST"] = manifest_path
+  extra_env["MOON_CC"] = join_path(shim_dir, "cc")
+  // Prevent external ccache wrapping the shim; the shim wraps ccache internally after target flag expansion.
+  extra_env["MOON_CC_WRAPPER"] = ""
+
+  let args : Array[String] = ["build"]
+  if plan.release {
+    args.push("--release")
+  }
+  args.push("--target")
+  args.push("native")
+  args.push(plan.entry_pkg)
+  args.push("--target-dir")
+  args.push(target_dir)
+
+  let res = @process.run(
+    moon_bin,
+    args[:],
+    extra_env~,
+    cwd=plan.project_dir,
+    stdin=Inherit,
+    stdout=Inherit,
+    stderr=Inherit,
+    accepted_exit_code=_ => true,
+  ) catch {
+    err =>
+      return failed_result(
+        plan.target,
+        target_dir,
+        127,
+        "failed to run moon: \{err}",
+      )
+  }
+
+  let artifact_path = if res.exit_code == 0 {
+    find_built_artifact(target_dir, "native", plan.release, plan.entry_pkg)
+  } else {
+    ""
+  }
+  {
+    target: plan.target,
+    ok: res.exit_code == 0,
+    exit_code: res.exit_code,
+    target_dir,
+    artifact_path,
+    error_msg: if res.exit_code == 0 {
+      ""
+    } else {
+      "moon build failed with exit code \{res.exit_code}"
+    },
+  }
+}

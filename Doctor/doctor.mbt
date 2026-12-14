@@ -1,0 +1,1034 @@
+///|
+/// Host, `MOON_WORK`, Apple/Android/Linux/Windows/LLVM toolchain & SDK diagnostics.
+
+///|
+#derive(Debug, Eq)
+pub(all) struct ProbeItem {
+  name : String
+  category : String
+  ok : Bool
+  path : String
+  version : String
+  detail : String
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct DoctorReport {
+  host_os : String
+  host_arch : String
+  moon_work : String
+  probes : Array[ProbeItem]
+  summary_ok : Int32
+  summary_warn : Int32
+}
+
+///|
+fn join_path(a : String, b : String) -> String {
+  if a.length() == 0 {
+    return b
+  }
+  if b.length() == 0 {
+    return a
+  }
+  if b.has_prefix("/") {
+    return b
+  }
+  let left = if a.has_suffix("/") {
+    a.clamped_view(start=0, end=a.length() - 1).to_owned()
+  } else {
+    a
+  }
+  "\{left}/\{b}"
+}
+
+///|
+fn first_line(s : String) -> String {
+  for raw in s.split("\n") {
+    let trimmed = raw.trim().to_owned()
+    if trimmed.length() > 0 {
+      return trimmed
+    }
+  }
+  ""
+}
+
+///|
+fn non_empty_env(name : String) -> String? {
+  match @env.get_env_var(name) {
+    Some(v) => {
+      let t = v.trim().to_owned()
+      if t.length() > 0 {
+        Some(t)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+///|
+fn home_dir() -> String {
+  match non_empty_env("HOME") {
+    Some(h) => h
+    None => non_empty_env("USERPROFILE").unwrap_or("")
+  }
+}
+
+///|
+async fn path_exists(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
+  @fs.exists(path) catch {
+    _ => false
+  }
+}
+
+///|
+async fn is_dir(path : String) -> Bool {
+  let kind_opt : @fs.FileKind? = Some(@fs.kind(path, follow_symlink=true)) catch {
+    _ => None
+  }
+  match kind_opt {
+    Some(Directory) => true
+    _ => false
+  }
+}
+
+///|
+async fn is_executable_file(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
+  let kind_opt : @fs.FileKind? = Some(@fs.kind(path, follow_symlink=true)) catch {
+    _ => None
+  }
+  match kind_opt {
+    Some(Regular) =>
+      match @async.platform {
+        Windows => true
+        _ => @fs.can_execute(path) catch { _ => false }
+      }
+    _ => false
+  }
+}
+
+///|
+async fn run_cmd(cmd : String, args : Array[String]) -> (Int32, String, String) {
+  let res = @process.run(
+    cmd,
+    args,
+    stdout=@process.Collect,
+    stderr=@process.Collect,
+  ) catch {
+    _ => return (-1, "", "")
+  }
+  let out = @utf8.decode_lossy(res.stdout_binary())
+  let err = @utf8.decode_lossy(res.stderr_binary())
+  (res.exit_code, out, err)
+}
+
+///|
+async fn find_in_dir(dir : String, name : String) -> String? {
+  if dir.length() == 0 {
+    return None
+  }
+  let cand = join_path(dir, name)
+  if is_executable_file(cand) {
+    return Some(cand)
+  }
+  if @async.platform is Windows && !name.has_suffix(".exe") {
+    let exe_cand = join_path(dir, "\{name}.exe")
+    if is_executable_file(exe_cand) {
+      return Some(exe_cand)
+    }
+  }
+  None
+}
+
+///|
+async fn find_in_path(name : String) -> String? {
+  let sep = match @async.platform {
+    Windows => ";"
+    _ => ":"
+  }
+  match non_empty_env("PATH") {
+    Some(path_env) =>
+      for raw in path_env.split(sep) {
+        let dir = raw.trim().to_owned()
+        if dir.length() > 0 {
+          if find_in_dir(dir, name) is Some(found) {
+            return Some(found)
+          }
+        }
+      }
+    None => ()
+  }
+  None
+}
+
+///|
+async fn list_dir_safe(path : String) -> Array[String] {
+  @fs.readdir(path) catch {
+    _ => []
+  }
+}
+
+///|
+fn parse_dotted_ints(s : String) -> Array[Int32] {
+  let nums : Array[Int32] = []
+  let mut cur = 0
+  let mut in_num = false
+  for ch in s {
+    if ch >= '0' && ch <= '9' {
+      cur = cur * 10 + (ch.to_int() - '0'.to_int())
+      in_num = true
+    } else if in_num {
+      nums.push(cur)
+      cur = 0
+      in_num = false
+    }
+  }
+  if in_num {
+    nums.push(cur)
+  }
+  nums
+}
+
+///|
+pub fn compare_version_names(a : String, b : String) -> Int32 {
+  let va = parse_dotted_ints(a)
+  let vb = parse_dotted_ints(b)
+  let n = if va.length() < vb.length() { va.length() } else { vb.length() }
+  for i in 0..<n {
+    if va[i] != vb[i] {
+      return va[i].compare(vb[i])
+    }
+  }
+  if va.length() != vb.length() {
+    return va.length().compare(vb.length())
+  }
+  a.compare(b)
+}
+
+///|
+pub fn pick_highest_version_name(names : Array[String]) -> String? {
+  let mut best : String? = None
+  for name in names {
+    match best {
+      None => best = Some(name)
+      Some(cur) => if compare_version_names(name, cur) > 0 { best = Some(name) }
+    }
+  }
+  best
+}
+
+///|
+pub fn should_probe_category(
+  target_filter : String?,
+  category : String,
+) -> Bool {
+  match target_filter {
+    None => true
+    Some(raw) => {
+      let f = raw.trim().to_owned().to_lower()
+      if f.length() == 0 || f == "all" {
+        return true
+      }
+      if category == "core" {
+        return true
+      }
+      if f == "apple" ||
+        f.contains("macos") ||
+        f.contains("darwin") ||
+        f.contains("ios") ||
+        f.contains("tvos") ||
+        f.contains("visionos") ||
+        f.contains("watchos") {
+        return category == "apple"
+      }
+      if f.contains("android") {
+        return category == "android"
+      }
+      if f.contains("linux") {
+        return category == "linux" || category == "llvm"
+      }
+      if f.contains("windows") || f.contains("win32") || f.contains("msvc") {
+        return category == "windows" ||
+          category == "llvm" ||
+          category == "linux"
+      }
+      if f == "llvm" {
+        return category == "llvm"
+      }
+      if f == "web" || f == "wasm" {
+        return false
+      }
+      true
+    }
+  }
+}
+
+///|
+pub fn summarize_probes(probes : Array[ProbeItem]) -> (Int32, Int32) {
+  let mut ok_count = 0
+  let mut warn_count = 0
+  for p in probes {
+    if p.ok {
+      ok_count += 1
+    } else {
+      warn_count += 1
+    }
+  }
+  (ok_count, warn_count)
+}
+
+///|
+fn detect_host_os() -> String {
+  if @async.platform is MacOS {
+    "macos"
+  } else if @async.platform is Linux {
+    "linux"
+  } else if @async.platform is Windows {
+    "windows"
+  } else {
+    "unknown"
+  }
+}
+
+///|
+async fn detect_host_arch() -> String {
+  if @async.platform is Windows {
+    match non_empty_env("PROCESSOR_ARCHITECTURE") {
+      Some(arch) => {
+        let low = arch.to_lower()
+        if low == "amd64" {
+          return "x86_64"
+        }
+        return low
+      }
+      None => return "unknown"
+    }
+  }
+  let (code, out, _) = run_cmd("uname", ["-m"])
+  if code == 0 {
+    let arch = first_line(out)
+    if arch.length() > 0 {
+      return arch
+    }
+  }
+  "unknown"
+}
+
+///|
+async fn find_nix_store_bin(
+  name_fragment : String,
+  bin_name : String,
+) -> String? {
+  if !is_dir("/nix/store") {
+    return None
+  }
+  let entries = list_dir_safe("/nix/store")
+  for entry in entries {
+    if entry.contains(name_fragment) && !entry.has_suffix(".drv") {
+      let cand = "/nix/store/\{entry}/bin/\{bin_name}"
+      if is_executable_file(cand) {
+        return Some(cand)
+      }
+    }
+  }
+  None
+}
+
+///|
+async fn probe_simple_tool(
+  name : String,
+  category : String,
+  bin_name : String,
+  version_args : Array[String],
+  extra_dirs : Array[String],
+  use_stderr_for_version~ : Bool = false,
+) -> ProbeItem {
+  let mut found : String? = None
+  for d in extra_dirs {
+    if d.length() > 0 {
+      if find_in_dir(d, bin_name) is Some(p) {
+        found = Some(p)
+        break
+      }
+    }
+  }
+  if found is None {
+    found = find_in_path(bin_name)
+  }
+  match found {
+    None =>
+      {
+        name,
+        category,
+        ok: false,
+        path: "",
+        version: "",
+        detail: "\{bin_name} not found in PATH",
+      }
+    Some(bin_path) => {
+      let (code, out, err) = run_cmd(bin_path, version_args)
+      let ver_raw = if use_stderr_for_version {
+        let s = first_line(err)
+        if s.length() > 0 {
+          s
+        } else {
+          first_line(out)
+        }
+      } else {
+        let s = first_line(out)
+        if s.length() > 0 {
+          s
+        } else {
+          first_line(err)
+        }
+      }
+      if code == 0 {
+        {
+          name,
+          category,
+          ok: true,
+          path: bin_path,
+          version: ver_raw,
+          detail: "",
+        }
+      } else {
+        {
+          name,
+          category,
+          ok: true,
+          path: bin_path,
+          version: ver_raw,
+          detail: "located executable (version probe returned \{code})",
+        }
+      }
+    }
+  }
+}
+
+///|
+async fn probe_core_tools(home : String) -> (String, Array[ProbeItem]) {
+  let items : Array[ProbeItem] = []
+  let moon_extra = if home.length() > 0 {
+    [join_path(home, ".moon/bin")]
+  } else {
+    []
+  }
+  items.push(probe_simple_tool("moon", "core", "moon", ["version"], moon_extra))
+
+  let default_mw = if home.length() > 0 {
+    join_path(home, ".cache/mbt/workspaces/core/moon.work")
+  } else {
+    ""
+  }
+  let (resolved_mw, mw_item) = match non_empty_env("MOON_WORK") {
+    Some(mw) =>
+      if mw == "off" {
+        (
+          "off",
+          {
+            name: "MOON_WORK",
+            category: "core",
+            ok: true,
+            path: "off",
+            version: "",
+            detail: "MOON_WORK=off (standalone module mode)",
+          },
+        )
+      } else if path_exists(mw) {
+        (
+          mw,
+          {
+            name: "MOON_WORK",
+            category: "core",
+            ok: true,
+            path: mw,
+            version: "",
+            detail: "active MOON_WORK from environment",
+          },
+        )
+      } else {
+        (
+          mw,
+          {
+            name: "MOON_WORK",
+            category: "core",
+            ok: false,
+            path: mw,
+            version: "",
+            detail: "MOON_WORK points to missing path",
+          },
+        )
+      }
+    None =>
+      if path_exists(default_mw) {
+        (
+          default_mw,
+          {
+            name: "MOON_WORK",
+            category: "core",
+            ok: true,
+            path: default_mw,
+            version: "",
+            detail: "discovered default cache moon.work",
+          },
+        )
+      } else {
+        (
+          "",
+          {
+            name: "MOON_WORK",
+            category: "core",
+            ok: false,
+            path: default_mw,
+            version: "",
+            detail: "MOON_WORK unset and default cache workspace not found",
+          },
+        )
+      }
+  }
+  items.push(mw_item)
+
+  items.push(probe_simple_tool("ccache", "core", "ccache", ["--version"], []))
+  items.push(probe_simple_tool("sccache", "core", "sccache", ["--version"], []))
+  let cargo_extra = if home.length() > 0 {
+    [join_path(home, ".cargo/bin")]
+  } else {
+    []
+  }
+  items.push(
+    probe_simple_tool("cargo", "core", "cargo", ["--version"], cargo_extra),
+  )
+  items.push(
+    probe_simple_tool("rustc", "core", "rustc", ["--version"], cargo_extra),
+  )
+  (resolved_mw, items)
+}
+
+///|
+async fn probe_apple_tools(host_os : String) -> Array[ProbeItem] {
+  let items : Array[ProbeItem] = []
+  if host_os != "macos" {
+    items.push({
+      name: "apple-host",
+      category: "apple",
+      ok: false,
+      path: "",
+      version: "",
+      detail: "Apple Xcode/xcrun probes require macOS host (cross-host Xcode.xip extraction is Phase 2)",
+    })
+    return items
+  }
+  let (xs_code, xs_out, _) = run_cmd("xcode-select", ["-p"])
+  let xs_path = first_line(xs_out)
+  let xs_ok = xs_code == 0 && is_dir(xs_path)
+  items.push({
+    name: "xcode-select",
+    category: "apple",
+    ok: xs_ok,
+    path: xs_path,
+    version: "",
+    detail: if xs_ok {
+      "active developer dir"
+    } else {
+      "xcode-select -p failed or directory missing"
+    },
+  })
+
+  let (sdk_code, sdk_out, _) = run_cmd("xcrun", [
+    "--sdk", "macosx", "--show-sdk-path",
+  ])
+  let sdk_path = first_line(sdk_out)
+  let (_, sdk_ver_out, _) = run_cmd("xcrun", [
+    "--sdk", "macosx", "--show-sdk-version",
+  ])
+  let sdk_ver = first_line(sdk_ver_out)
+  if sdk_code == 0 && is_dir(sdk_path) {
+    items.push({
+      name: "macosx-sdk",
+      category: "apple",
+      ok: true,
+      path: sdk_path,
+      version: sdk_ver,
+      detail: "xcrun --sdk macosx",
+    })
+  } else {
+    let clt_sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+    let clt_clang = "/Library/Developer/CommandLineTools/usr/bin/clang"
+    if is_dir(clt_sdk) && is_executable_file(clt_clang) {
+      items.push({
+        name: "macosx-sdk",
+        category: "apple",
+        ok: true,
+        path: clt_sdk,
+        version: "",
+        detail: "CommandLineTools fallback (active xcode-select lacks MacOSX.sdk)",
+      })
+    } else {
+      items.push({
+        name: "macosx-sdk",
+        category: "apple",
+        ok: false,
+        path: sdk_path,
+        version: "",
+        detail: "Neither xcrun macosx SDK nor CommandLineTools MacOSX.sdk found",
+      })
+    }
+  }
+
+  let codesign_path = match find_in_path("codesign") {
+    Some(p) => Some(p)
+    None => find_in_dir("/usr/bin", "codesign")
+  }
+  match codesign_path {
+    Some(p) =>
+      items.push({
+        name: "codesign",
+        category: "apple",
+        ok: true,
+        path: p,
+        version: "",
+        detail: "Apple code signing tool",
+      })
+    None =>
+      items.push({
+        name: "codesign",
+        category: "apple",
+        ok: false,
+        path: "",
+        version: "",
+        detail: "codesign not found in PATH",
+      })
+  }
+  items
+}
+
+///|
+async fn discover_android_sdk(home : String) -> String {
+  let candidates : Array[String] = []
+  if non_empty_env("ANDROID_HOME") is Some(v) {
+    candidates.push(v)
+  }
+  if non_empty_env("ANDROID_SDK_ROOT") is Some(v) {
+    candidates.push(v)
+  }
+  candidates.push("/opt/homebrew/share/android-commandlinetools")
+  if home.length() > 0 {
+    candidates.push(join_path(home, "Library/Android/sdk"))
+    candidates.push(join_path(home, "Android/Sdk"))
+  }
+  for c in candidates {
+    if is_dir(c) {
+      return c
+    }
+  }
+  ""
+}
+
+///|
+async fn probe_android_tools(home : String) -> Array[ProbeItem] {
+  let items : Array[ProbeItem] = []
+  let sdk_root = discover_android_sdk(home)
+  items.push({
+    name: "android-sdk",
+    category: "android",
+    ok: sdk_root.length() > 0,
+    path: sdk_root,
+    version: "",
+    detail: if sdk_root.length() > 0 {
+      "Android SDK root discovered"
+    } else {
+      "ANDROID_HOME/ANDROID_SDK_ROOT not set and standard SDK dirs missing"
+    },
+  })
+
+  // NDK
+  let mut ndk_path = ""
+  let mut ndk_ver = ""
+  let env_ndk_opt = match non_empty_env("ANDROID_NDK_HOME") {
+    Some(v) => Some(v)
+    None => non_empty_env("NDK_HOME")
+  }
+  match env_ndk_opt {
+    Some(env_ndk) if is_dir(env_ndk) => ndk_path = env_ndk
+    _ =>
+      if sdk_root.length() > 0 {
+        let ndk_parent = join_path(sdk_root, "ndk")
+        let dirs = list_dir_safe(ndk_parent)
+        if pick_highest_version_name(dirs) is Some(ver) {
+          let cand = join_path(ndk_parent, ver)
+          if is_dir(cand) {
+            ndk_path = cand
+            ndk_ver = ver
+          }
+        } else {
+          let bundle = join_path(sdk_root, "ndk-bundle")
+          if is_dir(bundle) {
+            ndk_path = bundle
+          }
+        }
+      }
+  }
+  let ndk_ok = ndk_path.length() > 0 &&
+    is_dir(join_path(ndk_path, "toolchains/llvm/prebuilt"))
+  items.push({
+    name: "android-ndk",
+    category: "android",
+    ok: ndk_ok,
+    path: ndk_path,
+    version: ndk_ver,
+    detail: if ndk_ok {
+      "LLVM NDK toolchain ready"
+    } else {
+      "Android NDK not found"
+    },
+  })
+
+  // Build tools: aapt2, d8, zipalign, apksigner
+  let required_bt = ["aapt2", "d8", "zipalign", "apksigner"]
+  let mut bt_dir = ""
+  let mut bt_ver = ""
+  if sdk_root.length() > 0 {
+    let bt_parent = join_path(sdk_root, "build-tools")
+    let dirs = list_dir_safe(bt_parent)
+    if pick_highest_version_name(dirs) is Some(ver) {
+      let cand = join_path(bt_parent, ver)
+      if is_dir(cand) {
+        bt_dir = cand
+        bt_ver = ver
+      }
+    }
+  }
+  let found_bt : Array[String] = []
+  let missing_bt : Array[String] = []
+  for tool in required_bt {
+    let in_bt = if bt_dir.length() > 0 {
+      find_in_dir(bt_dir, tool)
+    } else {
+      None
+    }
+    let resolved = match in_bt {
+      Some(p) => Some(p)
+      None => find_in_path(tool)
+    }
+    if resolved is Some(_) {
+      found_bt.push(tool)
+    } else {
+      missing_bt.push(tool)
+    }
+  }
+  let bt_ok = missing_bt.is_empty()
+  items.push({
+    name: "android-build-tools",
+    category: "android",
+    ok: bt_ok,
+    path: bt_dir,
+    version: bt_ver,
+    detail: if bt_ok {
+      "all present (" + found_bt.join(", ") + ")"
+    } else {
+      "missing: " + missing_bt.join(", ")
+    },
+  })
+
+  // Platform android.jar
+  let mut plat_jar = ""
+  let mut plat_ver = ""
+  if sdk_root.length() > 0 {
+    let plat_parent = join_path(sdk_root, "platforms")
+    let dirs = list_dir_safe(plat_parent)
+    if pick_highest_version_name(dirs) is Some(ver) {
+      let jar = join_path(join_path(plat_parent, ver), "android.jar")
+      if path_exists(jar) {
+        plat_jar = jar
+        plat_ver = ver
+      }
+    }
+  }
+  items.push({
+    name: "android-platform",
+    category: "android",
+    ok: plat_jar.length() > 0,
+    path: plat_jar,
+    version: plat_ver,
+    detail: if plat_jar.length() > 0 {
+      "android.jar found"
+    } else {
+      "platforms/*/android.jar not found"
+    },
+  })
+
+  let adb_extra = if sdk_root.length() > 0 {
+    [join_path(sdk_root, "platform-tools")]
+  } else {
+    []
+  }
+  items.push(probe_simple_tool("adb", "android", "adb", ["version"], adb_extra))
+  items.push(
+    probe_simple_tool(
+      "java",
+      "android",
+      "java",
+      ["-version"],
+      [],
+      use_stderr_for_version=true,
+    ),
+  )
+  items
+}
+
+///|
+async fn probe_linux_cross_tools() -> Array[ProbeItem] {
+  let items : Array[ProbeItem] = []
+  let zig_path = match non_empty_env("ZIG") {
+    Some(z) if is_executable_file(z) => Some(z)
+    _ =>
+      match find_in_path("zig") {
+        Some(z) => Some(z)
+        None => find_nix_store_bin("zig", "zig")
+      }
+  }
+  match zig_path {
+    Some(p) => {
+      let (code, out, err) = run_cmd(p, ["version"])
+      let ver = {
+        let s = first_line(out)
+        if s.length() > 0 {
+          s
+        } else {
+          first_line(err)
+        }
+      }
+      items.push({
+        name: "zig",
+        category: "linux",
+        ok: code == 0,
+        path: p,
+        version: ver,
+        detail: "zig cc cross-compiler",
+      })
+    }
+    None =>
+      items.push({
+        name: "zig",
+        category: "linux",
+        ok: false,
+        path: "",
+        version: "",
+        detail: "zig not found via ZIG, PATH, or /nix/store/*zig*/bin/zig",
+      })
+  }
+  items
+}
+
+///|
+async fn probe_llvm_tools() -> Array[ProbeItem] {
+  let items : Array[ProbeItem] = []
+  let dev_llvm_env = non_empty_env("DEV_LLVM_BIN")
+  let mut nix_llvm_bin : String? = None
+  let mut nix_llvm_checked = false
+  let tools = ["clang", "llvm-ar", "llvm-ifs", "llvm-rc", "llvm-symbolizer"]
+  for tool in tools {
+    let mut found : String? = None
+    match dev_llvm_env {
+      Some(dir) => found = find_in_dir(dir, tool)
+      None => ()
+    }
+    if found is None {
+      found = find_in_path(tool)
+    }
+    if found is None {
+      if !nix_llvm_checked {
+        nix_llvm_checked = true
+        if find_nix_store_bin("dev-llvm", "llvm-ifs") is Some(p) {
+          // Extract .../bin directory
+          match p.rev_find("/") {
+            Some(idx) =>
+              nix_llvm_bin = Some(p.clamped_view(start=0, end=idx).to_owned())
+            None => ()
+          }
+        }
+      }
+      if nix_llvm_bin is Some(bin_dir) {
+        found = find_in_dir(bin_dir, tool)
+      }
+    }
+    match found {
+      Some(p) => {
+        let (_, out, err) = run_cmd(p, ["--version"])
+        let ver = {
+          let s = first_line(out)
+          if s.length() > 0 {
+            s
+          } else {
+            first_line(err)
+          }
+        }
+        items.push({
+          name: tool,
+          category: "llvm",
+          ok: true,
+          path: p,
+          version: ver,
+          detail: "LLVM toolchain binary",
+        })
+      }
+      None =>
+        items.push({
+          name: tool,
+          category: "llvm",
+          ok: false,
+          path: "",
+          version: "",
+          detail: "\{tool} not found via DEV_LLVM_BIN, PATH, or /nix/store/*dev-llvm/bin",
+        })
+    }
+  }
+  items
+}
+
+///|
+async fn probe_windows_tools(home : String) -> Array[ProbeItem] {
+  let items : Array[ProbeItem] = []
+  let xwin_path = match non_empty_env("XWIN_CACHE_DIR") {
+    Some(p) => p
+    None =>
+      if home.length() > 0 {
+        join_path(home, ".cache/mbt/sdk/xwin")
+      } else {
+        ""
+      }
+  }
+  let xwin_ok = xwin_path.length() > 0 && is_dir(xwin_path)
+  items.push({
+    name: "xwin-sysroot",
+    category: "windows",
+    ok: xwin_ok,
+    path: xwin_path,
+    version: "",
+    detail: if xwin_ok {
+      "MSVC/WinSDK sysroot cache present"
+    } else {
+      "optional MSVC/WinSDK cache not populated (zig cc windows-gnu still available)"
+    },
+  })
+  items
+}
+
+///|
+pub async fn run_doctor(target_filter : String?) -> DoctorReport {
+  let host_os = detect_host_os()
+  let host_arch = detect_host_arch()
+  let home = home_dir()
+  let probes : Array[ProbeItem] = []
+
+  let (moon_work, core_items) = probe_core_tools(home)
+  for item in core_items {
+    probes.push(item)
+  }
+
+  if should_probe_category(target_filter, "apple") {
+    // Only auto-probe Apple on Darwin unless specifically filtered to apple/macos/ios
+    if host_os == "macos" || target_filter is Some(_) {
+      for item in probe_apple_tools(host_os) {
+        probes.push(item)
+      }
+    }
+  }
+
+  if should_probe_category(target_filter, "android") {
+    for item in probe_android_tools(home) {
+      probes.push(item)
+    }
+  }
+
+  if should_probe_category(target_filter, "linux") {
+    for item in probe_linux_cross_tools() {
+      probes.push(item)
+    }
+  }
+
+  if should_probe_category(target_filter, "llvm") {
+    for item in probe_llvm_tools() {
+      probes.push(item)
+    }
+  }
+
+  if should_probe_category(target_filter, "windows") {
+    for item in probe_windows_tools(home) {
+      probes.push(item)
+    }
+  }
+
+  let (summary_ok, summary_warn) = summarize_probes(probes)
+  { host_os, host_arch, moon_work, probes, summary_ok, summary_warn, }
+}
+
+///|
+pub fn format_doctor_text(report : DoctorReport) -> String {
+  let sb = StringBuilder()
+  sb.write_string("mbt-xtool doctor\n")
+  sb.write_string("  host: \{report.host_os}/\{report.host_arch}\n")
+  let mw_display = if report.moon_work.length() > 0 {
+    report.moon_work
+  } else {
+    "(unset)"
+  }
+  sb.write_string("  moon_work: \{mw_display}\n\n")
+  let mut last_cat = ""
+  for p in report.probes {
+    if p.category != last_cat {
+      last_cat = p.category
+      sb.write_string("[\{p.category}]\n")
+    }
+    let badge = if p.ok { "ok" } else { "warn" }
+    sb.write_string("  [\{badge}] \{p.name}")
+    if p.version.length() > 0 {
+      sb.write_string(" (\{p.version})")
+    }
+    if p.path.length() > 0 {
+      sb.write_string(" -> \{p.path}")
+    }
+    if p.detail.length() > 0 {
+      sb.write_string(" : \{p.detail}")
+    }
+    sb.write_char('\n')
+  }
+  sb.write_string(
+    "\nSummary: \{report.summary_ok} ok, \{report.summary_warn} warnings\n",
+  )
+  sb.to_string()
+}
+
+///|
+pub fn format_doctor_json(report : DoctorReport) -> String {
+  let probe_jsons : Array[Json] = []
+  for p in report.probes {
+    probe_jsons.push(
+      Json::object({
+        "name": Json::string(p.name),
+        "category": Json::string(p.category),
+        "ok": Json::boolean(p.ok),
+        "path": Json::string(p.path),
+        "version": Json::string(p.version),
+        "detail": Json::string(p.detail),
+      }),
+    )
+  }
+  let doc = Json::object({
+    "host_os": Json::string(report.host_os),
+    "host_arch": Json::string(report.host_arch),
+    "moon_work": Json::string(report.moon_work),
+    "summary_ok": Json::number(report.summary_ok.to_double()),
+    "summary_warn": Json::number(report.summary_warn.to_double()),
+    "probes": Json::array(probe_jsons),
+  })
+  doc.stringify(indent=2)
+}

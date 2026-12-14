@@ -1,0 +1,35 @@
+# mbt-xtool (`mx`)
+
+Cross-platform native build, packaging, signing, and deployment CLI (`opraying/mbt-xtool`) for MoonBit (`ui-native`, `verx`) and Holt applications.
+
+## Layout
+
+| Path | Role |
+| :--- | :--- |
+| `main.mbt`, `moon.pkg` | CLI entrypoint and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatcher |
+| `Manifest/` | Strict `mbt-app.toml` parser, unknown-key rejection, and `[capabilities]` OS/Caps mapper |
+| `Doctor/` | Host, `MOON_WORK`, Apple/Android/Linux/Windows toolchain & SDK diagnostics (`--json`) |
+| `Shim/` | Unified `MOON_CC`/`ar` shim driver, target triple table, inner `ccache` wrapper, flag sanitizer |
+| `Build/` | `MOON_WORK` discovery, `_build/xtool/<triple>` isolation, and `moon` build orchestration |
+| `Pack/` | Zero-Docker packagers (`.app`, 16KB-aligned `.apk`, `.deb`/`.tar.gz` + `llvm-ifs` stubs, `web`) |
+| `CoreFfi/` | Safe `#borrow` C11 glue and typed MoonBit bindings over `libxtool_core.a` |
+| `rust/xtool_core/` | Rust `staticlib` (`libxtool_core.a`) for deterministic archives, `.deb`, ZIP 16KB padding, SHA-256 |
+| `scripts/build-core.sh` | Builds `rust/xtool_core/target/release/libxtool_core.a` |
+
+## Invariants
+
+- **Self-build & test**: Build Rust core first via `./scripts/build-core.sh`, then run `MOON_WORK=off moon check --deny-warn --target native` and `MOON_WORK=off moon test --target native`.
+- **Single-process checking**: Always run whole-module `moon check --deny-warn --target native` (never per-package loops).
+- **C FFI safety**: Every `extern "C"` GC parameter uses `#borrow(...)` or `#owned(...)`; `CoreFfi/ffi.c` validates `NULL` and `Moonbit_array_length(...)` before calling Rust and frees Rust heap buffers immediately. Never leak raw pointers into public `.mbti`.
+- **No machine-local paths or SDK redistribution**: Never commit `/Users/...` paths or proprietary Apple/Microsoft/Google SDK binaries.
+- **Inner `ccache` rule**: Never wrap the `cc` shim externally with `ccache`; expand `--target` and `--sysroot` inside `Shim` before invoking `ccache` on `-c` calls only.
+
+## Workspace & Temporary Files
+
+- **Shared workspace**: Use `MOON_WORK=off` when developing/testing `mbt-xtool` itself; `mbt-xtool` discovers active `MOON_WORK` for target apps and isolates per-triple outputs under `<workspace>/_build/xtool/<triple>` without unsetting `MOON_REGISTRY_API`.
+- **Temp files (`scratchpad/`)**: Put all agent temporary files, logs, and e2e test outputs in `scratchpad/` (gitignored & `.moonignore`d) — never `/tmp`, `$TMPDIR`, or `$HOME`.
+
+## Development & Release Workflow
+
+- **Daily loop**: `./scripts/build-core.sh` → `MOON_WORK=off moon check --deny-warn --target native` → `MOON_WORK=off moon test --target native` → `MOON_WORK=off moon build --release --target native .` → `moon info` → `moon fmt --check`.
+- **No manual versioning**: Follow Conventional Commits (`feat:`, `fix:`, `feat!:`/`BREAKING CHANGE:`, `docs:`/`test:`/`chore:`); releases follow `mbt-workspace` conventions.

@@ -1,0 +1,165 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Manifest"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn default_manifest_toml(String, String, String) -> String
+
+pub fn levenshtein_distance(String, String) -> Int32
+
+pub async fn load_manifest(String) -> AppManifest raise ManifestError
+
+pub fn map_capabilities(Array[String], Map[String, String]) -> CapabilityMappings raise ManifestError
+
+pub fn parse_manifest(String) -> AppManifest raise ManifestError
+
+pub fn parse_toml(String) -> Map[String, TomlValue] raise ManifestError
+
+pub fn resolve_entry_pkg(AppManifest, String) -> String?
+
+pub fn suggest_closest_key(String, Array[String]) -> String?
+
+pub fn unknown_key_error(String, String, Array[String]) -> ManifestError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror ManifestError {
+  ManifestError(String)
+}
+pub impl Show for ManifestError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct AndroidSection {
+  application_id : String
+  min_sdk : Int32
+  target_sdk : Int32
+  abis : Array[String]
+  page_size_16kb : Bool
+  formats : Array[String]
+  androidx_lockfile : String
+  jni_stubs : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AppManifest {
+  schema_version : Int32
+  app : AppSection
+  entry : EntrySection
+  capabilities : CapabilitiesSection
+  apple : AppleSection
+  android : AndroidSection
+  linux : LinuxSection
+  windows : WindowsSection
+  web : WebSection
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AppSection {
+  name : String
+  slug : String
+  id : String
+  version : String
+  build_number : Int32
+  publisher : String
+  copyright : String
+  icon : String
+  assets : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AppleIosSection {
+  min_os : String
+  devices : Array[String]
+  orientations : Array[String]
+  entitlements : Map[String, TomlValue]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AppleMacosSection {
+  min_os : String
+  category : String
+  formats : Array[String]
+  hardened_runtime : Bool
+  notarize : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AppleSection {
+  team_id : String
+  signing : String
+  prebuilt_assets_car : String
+  macos : AppleMacosSection
+  ios : AppleIosSection
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CapabilitiesSection {
+  allow : Array[String]
+  reasons : Map[String, String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CapabilityMappings {
+  apple_plist_keys : Map[String, String]
+  apple_entitlements : Map[String, Bool]
+  android_permissions : Array[String]
+  windows_capabilities : Array[String]
+  flatpak_args : Array[String]
+  mbt_cap_names : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct EntrySection {
+  model : String
+  default_pkg : String?
+  macos : String?
+  ios : String?
+  android : String?
+  linux : String?
+  windows : String?
+  web : String?
+  guest : String?
+  shell_prebuilt : String?
+  shell_package : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LinuxSection {
+  min_glibc : String
+  formats : Array[String]
+  categories : Array[String]
+  startup_wm_class : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TomlValue {
+  TStr(String)
+  TInt(Int32)
+  TBool(Bool)
+  TArray(Array[TomlValue])
+  TTable(Map[String, TomlValue])
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WebSection {
+  formats : Array[String]
+  coop_coep : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WindowsSection {
+  ui_backend : String
+  arch : String
+  min_os : String
+  dpi_awareness : String
+  utf8_codepage : Bool
+  formats : Array[String]
+}
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,67 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Shim"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn build_cc_argv(ShimManifest, Array[String]) -> (String, Array[String], Bool)
+
+pub fn parse_target(String) -> TargetTriple?
+
+pub async fn run_shim_if_invoked(Array[String]) -> Int32?
+
+pub fn shim_manifest_from_json(String) -> ShimManifest?
+
+pub fn shim_manifest_to_json(ShimManifest) -> String
+
+pub fn target_arch(TargetTriple) -> String
+
+pub fn target_dumpmachine(TargetTriple) -> String
+
+pub fn target_family(TargetTriple) -> String
+
+pub fn target_id(TargetTriple) -> String
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ShimManifest {
+  target_id : String
+  dumpmachine : String
+  cc_bin : String
+  ar_bin : String
+  cc_prefix_args : Array[String]
+  common_flags : Array[String]
+  compile_flags : Array[String]
+  link_flags : Array[String]
+  strip_flags : Array[String]
+  strip_flag_pairs : Array[String]
+  stub_libs : Array[String]
+  ccache_bin : String
+  compat_env_c_flags : Array[String]
+  log_file : String
+}
+pub impl Show for ShimManifest
+
+#derive(Eq, @debug.Debug)
+pub(all) enum TargetTriple {
+  MacosArm64
+  MacosX86_64
+  IosArm64
+  IosSimArm64
+  AndroidArm64
+  AndroidX86_64
+  LinuxX86_64
+  LinuxArm64
+  WindowsX86_64
+  WindowsArm64
+  Web
+}
+pub impl Show for TargetTriple
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,48 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Doctor"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn compare_version_names(String, String) -> Int32
+
+pub fn format_doctor_json(DoctorReport) -> String
+
+pub fn format_doctor_text(DoctorReport) -> String
+
+pub fn pick_highest_version_name(Array[String]) -> String?
+
+pub async fn run_doctor(String?) -> DoctorReport
+
+pub fn should_probe_category(String?, String) -> Bool
+
+pub fn summarize_probes(Array[ProbeItem]) -> (Int32, Int32)
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct DoctorReport {
+  host_os : String
+  host_arch : String
+  moon_work : String
+  probes : Array[ProbeItem]
+  summary_ok : Int32
+  summary_warn : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ProbeItem {
+  name : String
+  category : String
+  ok : Bool
+  path : String
+  version : String
+  detail : String
+}
+
+// Type aliases
+
+// Traits

@@ -1,0 +1,364 @@
+///|
+#derive(Debug)
+pub(all) struct LinuxPackSpec {
+  package_name : String
+  app_name : String
+  exec_name : String
+  binary_path : String
+  out_dir : String
+  version : String
+  arch : String
+  maintainer : String
+  depends : String
+  description : String
+  desktop_id : String
+  categories : String
+  terminal : Bool
+  icon_path : String?
+  extra_libs : Array[(String, String)]
+  assets : Array[(String, String)]
+}
+
+///|
+pub fn LinuxPackSpec::new(
+  package_name~ : String,
+  app_name~ : String,
+  binary_path~ : String,
+  out_dir~ : String,
+  version~ : String,
+  exec_name~ : String = "",
+  arch~ : String = "amd64",
+  maintainer~ : String = "MoonBit App <dev@example.com>",
+  depends~ : String = "",
+  description~ : String = "MoonBit native application",
+  desktop_id~ : String = "",
+  categories~ : String = "Utility;",
+  terminal~ : Bool = false,
+  icon_path~ : String? = None,
+  extra_libs~ : Array[(String, String)] = [],
+  assets~ : Array[(String, String)] = [],
+) -> LinuxPackSpec {
+  let pkg_norm = normalize_deb_pkg_name(package_name)
+  let resolved_exec = if exec_name.is_empty() { pkg_norm } else { exec_name }
+  let resolved_desktop = if desktop_id.is_empty() {
+    pkg_norm
+  } else {
+    desktop_id
+  }
+  {
+    package_name: pkg_norm,
+    app_name,
+    exec_name: resolved_exec,
+    binary_path,
+    out_dir,
+    version,
+    arch,
+    maintainer,
+    depends,
+    description,
+    desktop_id: resolved_desktop,
+    categories,
+    terminal,
+    icon_path,
+    extra_libs,
+    assets,
+  }
+}
+
+///|
+fn normalize_deb_pkg_name(raw : String) -> String {
+  let buf = StringBuilder()
+  for ch in raw {
+    if (ch >= 'a' && ch <= 'z') ||
+      (ch >= '0' && ch <= '9') ||
+      ch == '+' ||
+      ch == '.' ||
+      ch == '-' {
+      buf.write_char(ch)
+    } else if ch >= 'A' && ch <= 'Z' {
+      buf.write_char(Int32::unsafe_to_char(ch.to_int() + 32))
+    } else if ch == '_' || ch == ' ' {
+      buf.write_char('-')
+    }
+  }
+  let res = buf.to_string()
+  if res.is_empty() {
+    "mbt-app"
+  } else {
+    res
+  }
+}
+
+///|
+fn normalize_deb_arch(arch : String) -> String {
+  match arch.trim().to_owned() {
+    "x86_64" | "x64" | "amd64" | "x86_64-linux-gnu" => "amd64"
+    "aarch64" | "arm64" | "aarch64-linux-gnu" => "arm64"
+    other => other
+  }
+}
+
+///|
+pub fn render_linux_desktop(spec : LinuxPackSpec) -> String {
+  let exec_name = if spec.exec_name.is_empty() {
+    sanitize_slug(spec.package_name)
+  } else {
+    spec.exec_name
+  }
+  let icon_name = if spec.desktop_id.is_empty() {
+    sanitize_slug(spec.package_name)
+  } else {
+    spec.desktop_id
+  }
+  let cats = if spec.categories.is_empty() {
+    "Utility;"
+  } else {
+    spec.categories
+  }
+  let term_str = if spec.terminal { "true" } else { "false" }
+  let buf = StringBuilder()
+  buf.write_string("[Desktop Entry]\n")
+  buf.write_string("Type=Application\n")
+  buf.write_string("Version=1.0\n")
+  buf.write_string("Name=\{spec.app_name}\n")
+  buf.write_string("Comment=\{spec.description}\n")
+  buf.write_string("Exec=\{exec_name}\n")
+  if spec.icon_path is Some(_) {
+    buf.write_string("Icon=\{icon_name}\n")
+  }
+  buf.write_string("Terminal=\{term_str}\n")
+  buf.write_string("Categories=\{cats}\n")
+  buf.to_string()
+}
+
+///|
+fn collect_dir_files(
+  src_dir : String,
+  prefix_rel : String,
+  out : Array[(String, String)],
+) -> Unit raise PackError {
+  let entries = @CoreFfi.fs_list_dir(src_dir) catch {
+    err => raise PackError("list_dir '\{src_dir}': \{err}")
+  }
+  for name in entries {
+    let full = join_path(src_dir, name)
+    let rel = join_path(prefix_rel, name)
+    let is_dir = @CoreFfi.fs_is_dir(full) catch { _ => false }
+    if is_dir {
+      collect_dir_files(full, rel, out)
+    } else {
+      out.push((full, rel))
+    }
+  }
+}
+
+///|
+fn expand_asset_files(
+  assets : Array[(String, String)],
+  base_prefix : String,
+) -> Array[(String, String)] raise PackError {
+  let out : Array[(String, String)] = []
+  for pair in assets {
+    let (src, raw_rel) = pair
+    let rel = validate_rel_path(raw_rel)
+    let is_dir = @CoreFfi.fs_is_dir(src) catch { _ => false }
+    if is_dir {
+      collect_dir_files(src, join_path(base_prefix, rel), out)
+    } else {
+      out.push((src, join_path(base_prefix, rel)))
+    }
+  }
+  out
+}
+
+///|
+pub fn pack_linux_deb(spec : LinuxPackSpec) -> PackOutput raise PackError {
+  if spec.package_name.is_empty() {
+    raise PackError("Linux package_name must not be empty")
+  }
+  let bin_exists = @CoreFfi.fs_is_file(spec.binary_path) catch {
+    err => raise PackError("check binary '\{spec.binary_path}': \{err}")
+  }
+  if !bin_exists {
+    raise PackError("Linux binary not found: '\{spec.binary_path}'")
+  }
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+
+  let pkg_name = normalize_deb_pkg_name(spec.package_name)
+  let deb_arch = normalize_deb_arch(spec.arch)
+  let exec_name = if spec.exec_name.is_empty() {
+    pkg_name
+  } else {
+    spec.exec_name
+  }
+  let desktop_id = if spec.desktop_id.is_empty() {
+    pkg_name
+  } else {
+    spec.desktop_id
+  }
+
+  let entries : Array[Json] = [
+    Json::object({
+      "deb_path": Json::string("usr/bin/\{exec_name}"),
+      "src_path": Json::string(spec.binary_path),
+      "mode": Json::number(493.0),
+    }),
+    Json::object({
+      "deb_path": Json::string("usr/share/applications/\{desktop_id}.desktop"),
+      "content_utf8": Json::string(render_linux_desktop(spec)),
+      "mode": Json::number(420.0),
+    }),
+  ]
+
+  for lib_pair in spec.extra_libs {
+    let (src, raw_name) = lib_pair
+    let lib_name = validate_rel_path(raw_name)
+    entries.push(
+      Json::object({
+        "deb_path": Json::string("usr/lib/\{pkg_name}/\{lib_name}"),
+        "src_path": Json::string(src),
+        "mode": Json::number(493.0),
+      }),
+    )
+  }
+
+  if spec.icon_path is Some(icon_src) && !icon_src.is_empty() {
+    let ext = if icon_src.has_suffix(".svg") { ".svg" } else { ".png" }
+    let icon_rel = if ext == ".svg" {
+      "usr/share/icons/hicolor/scalable/apps/\{desktop_id}.svg"
+    } else {
+      "usr/share/icons/hicolor/256x256/apps/\{desktop_id}.png"
+    }
+    entries.push(
+      Json::object({
+        "deb_path": Json::string(icon_rel),
+        "src_path": Json::string(icon_src),
+        "mode": Json::number(420.0),
+      }),
+    )
+  }
+
+  for asset_pair in expand_asset_files(spec.assets, "usr/share/\{pkg_name}") {
+    let (src, rel) = asset_pair
+    entries.push(
+      Json::object({
+        "deb_path": Json::string(rel),
+        "src_path": Json::string(src),
+        "mode": Json::number(420.0),
+      }),
+    )
+  }
+
+  let deb_path = join_path(
+    spec.out_dir,
+    "\{pkg_name}_\{spec.version}_\{deb_arch}.deb",
+  )
+  let deb_spec = Json::object({
+    "out_path": Json::string(deb_path),
+    "package": Json::string(pkg_name),
+    "version": Json::string(spec.version),
+    "arch": Json::string(deb_arch),
+    "maintainer": Json::string(spec.maintainer),
+    "depends": Json::string(spec.depends),
+    "description": Json::string(spec.description),
+    "entries": Json::array(entries),
+  })
+
+  let out_path = @CoreFfi.deb_pack(deb_spec.stringify()) catch {
+    err => raise PackError("deb_pack: \{err}")
+  }
+  let sha256 = @CoreFfi.sha256_file(out_path) catch {
+    err => raise PackError("sha256 '\{out_path}': \{err}")
+  }
+  { artifact_path: out_path, format: "linux-deb", sha256, extra_files: [], }
+}
+
+///|
+pub fn pack_linux_targz(spec : LinuxPackSpec) -> PackOutput raise PackError {
+  if spec.package_name.is_empty() {
+    raise PackError("Linux package_name must not be empty")
+  }
+  let bin_exists = @CoreFfi.fs_is_file(spec.binary_path) catch {
+    err => raise PackError("check binary '\{spec.binary_path}': \{err}")
+  }
+  if !bin_exists {
+    raise PackError("Linux binary not found: '\{spec.binary_path}'")
+  }
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+
+  let pkg_name = normalize_deb_pkg_name(spec.package_name)
+  let arch_label = if spec.arch.is_empty() { "x86_64" } else { spec.arch }
+  let exec_name = if spec.exec_name.is_empty() {
+    pkg_name
+  } else {
+    spec.exec_name
+  }
+  let desktop_id = if spec.desktop_id.is_empty() {
+    pkg_name
+  } else {
+    spec.desktop_id
+  }
+  let root_prefix = "\{pkg_name}-\{spec.version}-\{arch_label}"
+
+  let entries : Array[Json] = [
+    Json::object({
+      "archive_path": Json::string("\{root_prefix}/bin/\{exec_name}"),
+      "src_path": Json::string(spec.binary_path),
+      "mode": Json::number(493.0),
+    }),
+    Json::object({
+      "archive_path": Json::string(
+        "\{root_prefix}/share/applications/\{desktop_id}.desktop",
+      ),
+      "content_utf8": Json::string(render_linux_desktop(spec)),
+      "mode": Json::number(420.0),
+    }),
+  ]
+
+  for lib_pair in spec.extra_libs {
+    let (src, raw_name) = lib_pair
+    let lib_name = validate_rel_path(raw_name)
+    entries.push(
+      Json::object({
+        "archive_path": Json::string("\{root_prefix}/lib/\{lib_name}"),
+        "src_path": Json::string(src),
+        "mode": Json::number(493.0),
+      }),
+    )
+  }
+
+  for
+    asset_pair in expand_asset_files(
+      spec.assets,
+      "\{root_prefix}/share/\{pkg_name}",
+    ) {
+    let (src, rel) = asset_pair
+    entries.push(
+      Json::object({
+        "archive_path": Json::string(rel),
+        "src_path": Json::string(src),
+        "mode": Json::number(420.0),
+      }),
+    )
+  }
+
+  let targz_path = join_path(
+    spec.out_dir,
+    "\{pkg_name}-\{spec.version}-\{arch_label}.tar.gz",
+  )
+  let targz_spec = Json::object({
+    "out_path": Json::string(targz_path),
+    "entries": Json::array(entries),
+  })
+  let out_path = @CoreFfi.targz_pack(targz_spec.stringify()) catch {
+    err => raise PackError("targz_pack: \{err}")
+  }
+  let sha256 = @CoreFfi.sha256_file(out_path) catch {
+    err => raise PackError("sha256 '\{out_path}': \{err}")
+  }
+  { artifact_path: out_path, format: "linux-targz", sha256, extra_files: [], }
+}

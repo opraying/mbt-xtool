@@ -1,0 +1,6 @@
+/_build/
+/.mooncakes/
+/scratchpad/
+/dist/
+/rust/xtool_core/target/
+/AGENTS.public.md
