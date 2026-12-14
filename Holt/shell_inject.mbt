@@ -190,12 +190,16 @@ fn sort_strings(arr : Array[String]) -> Array[String] {
 
 ///|
 fn validate_rel_path(rel : String) -> String raise HoltError {
-  let mut s = rel.trim().to_owned()
+  if rel.contains("\\") || rel.contains("\u{0000}") {
+    raise HoltError("invalid path character in '\{rel}'")
+  }
+  let trimmed = rel.trim().to_owned()
+  if trimmed.has_prefix("/") {
+    raise HoltError("absolute path not allowed: '\{rel}'")
+  }
+  let mut s = trimmed
   while s.has_prefix("./") {
     s = s[2:].to_owned()
-  }
-  while s.has_prefix("/") {
-    s = s[1:].to_owned()
   }
   if s.is_empty() {
     raise HoltError("relative path must not be empty")
@@ -288,10 +292,27 @@ fn inject_shell_inner(
   }
   if (target == "macos" || target == "ios") &&
     spec.embed_trailer &&
-    jb_opt is Some(_) &&
     !spec.skip_codesign {
     raise HoltError(
       "cannot embed HOLTHBC1 EOF trailer on Mach-O target '\{target}' when skip_codesign=false (Apple codesigning strips/rejects unmapped trailing bytes; set skip_codesign=true or embed_trailer=false)",
+    )
+  }
+  if spec.embed_trailer && jb_opt is None {
+    raise HoltError("embed_trailer=true requires jsbundle_path")
+  }
+  ignore(
+    @Pack.validate_filename_segment(spec.app_name, "app_name") catch {
+      err => raise HoltError("\{err}")
+    },
+  )
+  let fmt = spec.format.trim().to_owned().to_lower()
+  if spec.embed_trailer &&
+    (
+      target == "android" ||
+      (target == "windows" && (fmt == "msix" || fmt == "windows-msix"))
+    ) {
+    raise HoltError(
+      "embed_trailer=true is not supported on target '\{target}' format '\{spec.format}'",
     )
   }
   let hbc_map_opt = opt_non_empty(spec.hbc_map_path)
@@ -319,6 +340,9 @@ fn inject_shell_inner(
   for pair in spec.addon_files {
     let (src_path, raw_name) = pair
     let addon_name = validate_rel_path(raw_name)
+    if addon_sha256s.get(addon_name) is Some(_) {
+      raise HoltError("duplicate addon name '\{addon_name}'")
+    }
     ensure_file_exists(src_path, "addon file '\{addon_name}'")
     let digest = @CoreFfi.sha256_file(src_path) catch {
       err => raise HoltError("sha256 addon '\{src_path}': \{err}")
@@ -340,18 +364,21 @@ fn inject_shell_inner(
     err => raise HoltError("mkdir assets stage '\{assets_dir}': \{err}")
   }
 
-  let staged_boot = join_path(assets_dir, "boot.json")
-  @CoreFfi.fs_write_text(staged_boot, merged_boot_json, mode=420) catch {
-    err => raise HoltError("stage boot.json: \{err}")
-  }
-  let pack_assets : Array[(String, String)] = [(staged_boot, "boot.json")]
-
-  if jb_opt is Some(jb) {
-    let staged_jb = join_path(assets_dir, "app.jsbundle")
-    @CoreFfi.fs_copy_file(jb, staged_jb, mode=420) catch {
-      err => raise HoltError("stage app.jsbundle: \{err}")
+  let pack_assets : Array[(String, String)] = []
+  if !spec.embed_trailer {
+    let staged_boot = join_path(assets_dir, "boot.json")
+    @CoreFfi.fs_write_text(staged_boot, merged_boot_json, mode=420) catch {
+      err => raise HoltError("stage boot.json: \{err}")
     }
-    pack_assets.push((staged_jb, "app.jsbundle"))
+    pack_assets.push((staged_boot, "boot.json"))
+
+    if jb_opt is Some(jb) {
+      let staged_jb = join_path(assets_dir, "app.jsbundle")
+      @CoreFfi.fs_copy_file(jb, staged_jb, mode=420) catch {
+        err => raise HoltError("stage app.jsbundle: \{err}")
+      }
+      pack_assets.push((staged_jb, "app.jsbundle"))
+    }
   }
 
   if hbc_map_opt is Some(mp) {
@@ -396,9 +423,11 @@ fn inject_shell_inner(
     spec.shell_binary
   }
 
-  let fmt = spec.format.trim().to_owned().to_lower()
   match target {
     "macos" => {
+      if !fmt.is_empty() && fmt != "app" && fmt != "macos-app" {
+        raise HoltError("unsupported macOS format '\{spec.format}'")
+      }
       let mac_spec = @Pack.MacosPackSpec::new(
         app_name=spec.app_name,
         exec_name=slug,
@@ -438,66 +467,70 @@ fn inject_shell_inner(
       }
     }
     "ios" =>
-      if fmt == "ipa" {
-        let ios_spec = @Pack.IosPackSpec::new(
-          app_name=spec.app_name,
-          exec_name=slug,
-          bundle_id=spec.bundle_id,
-          version~,
-          binary_path=effective_binary,
-          out_dir=spec.out_dir,
-          icon_png=icon_opt,
-          skip_codesign=spec.skip_codesign,
-          assets=pack_assets,
-        )
-        let pack_out = @Pack.pack_ios_ipa(ios_spec) catch {
-          err => raise HoltError("pack iOS ipa: \{err}")
-        }
-        {
-          artifact_path: pack_out.artifact_path,
-          format: pack_out.format,
-          sha256: pack_out.sha256,
-          addon_sha256s,
-          trailer_embedded,
-        }
-      } else {
-        let ios_spec = @Pack.IosPackSpec::new(
-          app_name=spec.app_name,
-          exec_name=slug,
-          bundle_id=spec.bundle_id,
-          version~,
-          binary_path=effective_binary,
-          out_dir=spec.out_dir,
-          icon_png=icon_opt,
-          skip_codesign=true,
-          assets=pack_assets,
-        )
-        let pack_out = @Pack.pack_ios_app(ios_spec) catch {
-          err => raise HoltError("pack iOS app: \{err}")
-        }
-        if !spec.skip_codesign {
-          ignore(
-            @Sign.sign_apple(
-              @Sign.AppleSignSpec::new(
-                pack_out.artifact_path,
-                identifier=Some(spec.bundle_id),
-              ),
-            ) catch {
-              err => raise HoltError("sign iOS app: \{err}")
-            },
+      match fmt {
+        "ipa" | "ios-ipa" => {
+          let ios_spec = @Pack.IosPackSpec::new(
+            app_name=spec.app_name,
+            exec_name=slug,
+            bundle_id=spec.bundle_id,
+            version~,
+            binary_path=effective_binary,
+            out_dir=spec.out_dir,
+            icon_png=icon_opt,
+            skip_codesign=spec.skip_codesign,
+            assets=pack_assets,
           )
+          let pack_out = @Pack.pack_ios_ipa(ios_spec) catch {
+            err => raise HoltError("pack iOS ipa: \{err}")
+          }
+          {
+            artifact_path: pack_out.artifact_path,
+            format: pack_out.format,
+            sha256: pack_out.sha256,
+            addon_sha256s,
+            trailer_embedded,
+          }
         }
-        let exe_dst = join_path(pack_out.artifact_path, slug)
-        let sha256 = @CoreFfi.sha256_file(exe_dst) catch {
-          err => raise HoltError("sha256 '\{exe_dst}': \{err}")
+        "" | "app" | "ios-app" => {
+          let ios_spec = @Pack.IosPackSpec::new(
+            app_name=spec.app_name,
+            exec_name=slug,
+            bundle_id=spec.bundle_id,
+            version~,
+            binary_path=effective_binary,
+            out_dir=spec.out_dir,
+            icon_png=icon_opt,
+            skip_codesign=true,
+            assets=pack_assets,
+          )
+          let pack_out = @Pack.pack_ios_app(ios_spec) catch {
+            err => raise HoltError("pack iOS app: \{err}")
+          }
+          if !spec.skip_codesign {
+            ignore(
+              @Sign.sign_apple(
+                @Sign.AppleSignSpec::new(
+                  pack_out.artifact_path,
+                  identifier=Some(spec.bundle_id),
+                ),
+              ) catch {
+                err => raise HoltError("sign iOS app: \{err}")
+              },
+            )
+          }
+          let exe_dst = join_path(pack_out.artifact_path, slug)
+          let sha256 = @CoreFfi.sha256_file(exe_dst) catch {
+            err => raise HoltError("sha256 '\{exe_dst}': \{err}")
+          }
+          {
+            artifact_path: pack_out.artifact_path,
+            format: pack_out.format,
+            sha256,
+            addon_sha256s,
+            trailer_embedded,
+          }
         }
-        {
-          artifact_path: pack_out.artifact_path,
-          format: pack_out.format,
-          sha256,
-          addon_sha256s,
-          trailer_embedded,
-        }
+        _ => raise HoltError("unsupported iOS format '\{spec.format}'")
       }
     "linux" => {
       let linux_spec = @Pack.LinuxPackSpec::new(
@@ -569,6 +602,9 @@ fn inject_shell_inner(
       }
     }
     "android" => {
+      if !fmt.is_empty() && fmt != "apk" && fmt != "android-apk" {
+        raise HoltError("unsupported Android format '\{spec.format}'")
+      }
       let android_spec = @Pack.AndroidPackSpec::new(
         app_name=spec.app_name,
         package_id=spec.bundle_id,

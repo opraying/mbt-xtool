@@ -173,7 +173,7 @@ test "icon_generate produces valid ico, icns, android, web, and ios assets" {
     "ios_icon_dir": Json::string(ios_dir),
   })
   let files = @CoreFfi.icon_generate(spec.stringify())
-  assert_eq(files.length(), 15)
+  assert_eq(files.length(), 16)
 
   let ico = @CoreFfi.fs_read_bytes(ico_path)
   assert_true(ico.length() > 6)

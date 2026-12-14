@@ -44,7 +44,7 @@ pub fn WindowsPackSpec::new(
     sanitize_slug(slug)
   }
   let resolved_identity = if identity_name.is_empty() {
-    "opraying.\{resolved_slug}"
+    "opraying.\{resolved_slug.replace(old="_", new="-")}"
   } else {
     identity_name
   }
@@ -126,15 +126,19 @@ fn parse_windows_version_parts(
       nums.push(0)
       continue
     }
-    let mut val = 0
+    let mut val : Int64 = 0L
     for ch in seg {
       if ch >= '0' && ch <= '9' {
-        val = val * 10 + (ch.to_int() - '0'.to_int())
+        val = val * 10L + (ch.to_int() - '0'.to_int()).to_int64()
+        if val > 65535L {
+          val = 65535L
+          break
+        }
       } else {
         break
       }
     }
-    nums.push(val)
+    nums.push(val.to_int())
   }
   let v0 = if nums.length() > 0 { nums[0] } else { 0 }
   let v1 = if nums.length() > 1 { nums[1] } else { 0 }
@@ -151,6 +155,12 @@ fn rc_escape(s : String) -> String {
       buf.write_string("\\\\")
     } else if ch == '"' {
       buf.write_string("\\\"")
+    } else if ch == '\n' {
+      buf.write_string("\\n")
+    } else if ch == '\r' {
+      buf.write_string("\\r")
+    } else if ch == '\t' {
+      buf.write_string("\\t")
     } else {
       buf.write_char(ch)
     }
@@ -488,22 +498,23 @@ pub fn pack_windows_msix(spec : WindowsPackSpec) -> PackOutput raise PackError {
   }
 
   if spec.icon_png is Some(png) && !png.is_empty() {
-    let icons_res_dir = join_path(stage_dir, "icons_res")
+    let icons_msix_dir = join_path(stage_dir, "msix_icons")
     let ico_path = join_path(stage_dir, "\{slug}.ico")
     generate_icons(
       IconGenerateSpec::new(
         src_png=png,
         ico_path=Some(ico_path),
-        android_res_dir=Some(icons_res_dir),
+        msix_icon_dir=Some(icons_msix_dir),
       ),
     )
     |> ignore
-    let png_48 = join_path(icons_res_dir, "mipmap-mdpi/ic_launcher.png")
-    let png_144 = join_path(icons_res_dir, "mipmap-xxhdpi/ic_launcher.png")
+    let store_logo = join_path(icons_msix_dir, "StoreLogo.png")
+    let sq44_logo = join_path(icons_msix_dir, "Square44x44Logo.png")
+    let sq150_logo = join_path(icons_msix_dir, "Square150x150Logo.png")
     let icon_mappings : Array[(String, String)] = [
-      ("Assets/StoreLogo.png", png_48),
-      ("Assets/Square44x44Logo.png", png_48),
-      ("Assets/Square150x150Logo.png", png_144),
+      ("Assets/StoreLogo.png", store_logo),
+      ("Assets/Square44x44Logo.png", sq44_logo),
+      ("Assets/Square150x150Logo.png", sq150_logo),
       ("Assets/\{slug}.ico", ico_path),
     ]
     for mapping in icon_mappings {

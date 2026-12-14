@@ -230,6 +230,35 @@ fn compare_version_desc(a : String, b : String) -> Int32 {
 }
 
 ///|
+fn is_windows_host() -> Bool {
+  match @env.get_env_var("OS") {
+    Some(os) if os == "Windows_NT" => true
+    _ =>
+      @env.get_env_var("WINDIR") is Some(_) ||
+      @env.get_env_var("SystemRoot") is Some(_)
+  }
+}
+
+///|
+fn probe_exec_in_dir(dir : String, bin_name : String) -> String? {
+  let suffixes : Array[String] = if is_windows_host() &&
+    !bin_name.has_suffix(".exe") &&
+    !bin_name.has_suffix(".bat") &&
+    !bin_name.has_suffix(".cmd") {
+    ["", ".exe", ".bat", ".cmd"]
+  } else {
+    [""]
+  }
+  for ext in suffixes {
+    let cand = join_path(dir, "\{bin_name}\{ext}")
+    if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+      return Some(cand)
+    }
+  }
+  None
+}
+
+///|
 fn candidate_android_sdk_roots() -> Array[String] {
   let roots : Array[String] = []
   if @env.get_env_var("ANDROID_HOME") is Some(v) && !v.trim().is_empty() {
@@ -241,6 +270,12 @@ fn candidate_android_sdk_roots() -> Array[String] {
   roots.push("/opt/homebrew/share/android-commandlinetools")
   roots.push("/usr/local/share/android-commandlinetools")
   roots.push("/usr/lib/android-sdk")
+  if @env.get_env_var("LOCALAPPDATA") is Some(lad) && !lad.trim().is_empty() {
+    roots.push(join_path(lad.trim().to_owned(), "Android/Sdk"))
+  }
+  if @env.get_env_var("USERPROFILE") is Some(up) && !up.trim().is_empty() {
+    roots.push(join_path(up.trim().to_owned(), "Android/Sdk"))
+  }
   if @env.get_env_var("HOME") is Some(h) && !h.trim().is_empty() {
     let home = h.trim().to_owned()
     roots.push(join_path(home, "Library/Android/sdk"))
@@ -254,15 +289,14 @@ fn find_in_path(bin_name : String) -> String? {
   match @env.get_env_var("PATH") {
     None => None
     Some(path_env) => {
-      for raw_dir in path_env.split(":") {
+      let sep = if is_windows_host() { ";" } else { ":" }
+      for raw_dir in path_env.split(sep) {
         let dir = raw_dir.trim().to_owned()
         if dir.is_empty() {
           continue
         }
-        let cand = join_path(dir, bin_name)
-        let ok = @CoreFfi.fs_is_file(cand) catch { _ => false }
-        if ok {
-          return Some(cand)
+        if probe_exec_in_dir(dir, bin_name) is Some(found) {
+          return Some(found)
         }
       }
       None
@@ -289,10 +323,9 @@ fn resolve_apksigner(explicit : String?) -> String raise SignError {
     let versions = @CoreFfi.fs_list_dir(bt_parent) catch { _ => [] }
     versions.sort_by(compare_version_desc)
     for ver in versions {
-      let cand = join_path(join_path(bt_parent, ver), "apksigner")
-      let ok = @CoreFfi.fs_is_file(cand) catch { _ => false }
-      if ok {
-        return cand
+      if probe_exec_in_dir(join_path(bt_parent, ver), "apksigner")
+        is Some(found) {
+        return found
       }
     }
   }
@@ -333,18 +366,18 @@ pub fn sign_android_apk(
     raise SignError("keystore file not found: '\{keystore_path}'")
   }
   let apksigner = resolve_apksigner(apksigner_path)
-  let res = @CoreFfi.exec(apksigner, [
-    "sign",
-    "--ks",
-    keystore_path,
-    "--ks-key-alias",
-    key_alias,
-    "--ks-pass",
-    "pass:\{keystore_pass}",
-    "--key-pass",
-    "pass:\{key_pass}",
-    apk_path,
-  ]) catch {
+  let sign_env : Map[String, String] = {
+    "XTOOL_KS_PASS": keystore_pass,
+    "XTOOL_KEY_PASS": key_pass,
+  }
+  let res = @CoreFfi.exec(
+    apksigner,
+    [
+      "sign", "--ks", keystore_path, "--ks-key-alias", key_alias, "--ks-pass", "env:XTOOL_KS_PASS",
+      "--key-pass", "env:XTOOL_KEY_PASS", apk_path,
+    ],
+    env=sign_env,
+  ) catch {
     err => raise SignError("exec '\{apksigner}': \{err}")
   }
   if res.exit_code != 0 {

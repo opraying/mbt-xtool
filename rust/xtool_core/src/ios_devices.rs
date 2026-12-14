@@ -1,6 +1,5 @@
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::ptr;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -28,13 +27,10 @@ pub extern "C" fn xtool_ios_devices(
     _spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    match ios_devices_impl() {
+    crate::ffi_guard(out_len, || match ios_devices_impl() {
         Ok(devices) => return_json(&IosDevicesResp { ok: true, devices }, out_len),
         Err(e) => return_err(&e, out_len),
-    }
+    })
 }
 
 trait ReadWriteStream: Read + Write {}

@@ -1,4 +1,5 @@
 import {
+  "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
   "moonbitlang/core/env",
@@ -24,12 +25,8 @@ supported_targets = "native"
 
 options(
   "allow-experimental-packages": [
+    "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
     "moonbitlang/core/async/process",
   ],
-  link: {
-    "native": {
-      "cc-link-flags": "rust/xtool_core/target/release/libxtool_core.a -framework Security -framework CoreFoundation -liconv",
-    },
-  },
 )

@@ -55,18 +55,30 @@ pub fn WatchSnapshot::from_json(raw : String) -> WatchSnapshot? {
 
 ///|
 fn should_ignore_entry(name : String) -> Bool {
+  if name.has_suffix(".swp") || name.has_suffix("~") {
+    return true
+  }
   match name {
     "."
     | ".."
     | "_build"
     | ".git"
+    | ".hg"
+    | ".svn"
     | "dist"
     | "node_modules"
     | "scratchpad"
     | "target"
     | ".mooncakes"
     | ".build"
-    | ".cache" => true
+    | ".cache"
+    | ".direnv"
+    | ".idea"
+    | ".vscode"
+    | ".zig-cache"
+    | ".DS_Store"
+    | "DerivedData"
+    | "Pods" => true
     _ => false
   }
 }
@@ -103,6 +115,10 @@ fn walk_snapshot(
       "\{rel_prefix}/\{entry}"
     }
     let full = join_path(abs_dir, entry)
+    let is_sym = @CoreFfi.fs_is_symlink(full) catch { _ => false }
+    if is_sym {
+      continue
+    }
     let is_dir = @CoreFfi.fs_is_dir(full) catch { _ => false }
     if is_dir {
       walk_snapshot(full, rel, files)
@@ -178,7 +194,11 @@ fn path_basename(path : String) -> String {
 ///|
 fn is_manifest_path(path : String) -> Bool {
   let base = path_basename(path)
-  base == "mbt-app.toml" || base == "moon.mod" || base == "moon.pkg"
+  base == "mbt-app.toml" ||
+  base == "moon.mod" ||
+  base == "moon.mod.json" ||
+  base == "moon.pkg" ||
+  base == "moon.pkg.json"
 }
 
 ///|
@@ -259,7 +279,9 @@ pub async fn run_dev_loop(
     if !changed.is_empty() {
       let kind = classify_change(changed)
       on_change(changed, kind)
+      prev = scan_watch_snapshot(root)
+    } else {
+      prev = next
     }
-    prev = next
   }
 }

@@ -24,4 +24,8 @@ preferred_target = "native"
 
 supported_targets = "native"
 
+options(
+  "--moonbit-unstable-prebuild": "scripts/prebuild.mjs",
+)
+
 description = "Cross-platform MoonBit native app builder, unified MOON_CC/ar shim, zero-Docker cross-packager, and device runner."

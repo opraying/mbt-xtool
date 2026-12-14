@@ -1,12 +1,21 @@
 ///|
 fn parent_dir(path : String) -> String? {
-  let clean = if path.length() > 1 && path.has_suffix("/") {
+  let clean = if path.length() > 1 &&
+    (path.has_suffix("/") || path.has_suffix("\\")) {
     path.clamped_view(start=0, end=path.length() - 1).to_owned()
   } else {
     path
   }
-  match clean.rev_find("/") {
-    Some(0) => Some("/")
+  let s1 = clean.rev_find("/")
+  let s2 = clean.rev_find("\\")
+  let idx = match (s1, s2) {
+    (Some(a), Some(b)) => Some(if a > b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (None, None) => None
+  }
+  match idx {
+    Some(0) => Some(clean.clamped_view(start=0, end=1).to_owned())
     Some(i) => Some(clean.clamped_view(start=0, end=i).to_owned())
     None => None
   }
@@ -17,10 +26,13 @@ fn join_path(a : String, b : String) -> String {
   if a.length() == 0 {
     return b
   }
-  if a == "/" {
-    return "/" + b
+  if b.length() == 0 {
+    return a
   }
-  if a.has_suffix("/") {
+  if a == "/" || a == "\\" {
+    return a + b
+  }
+  if a.has_suffix("/") || a.has_suffix("\\") {
     a + b
   } else {
     a + "/" + b
@@ -32,13 +44,39 @@ async fn is_executable_file(path : String) -> Bool {
   if path.length() == 0 {
     return false
   }
-  let exists = @fs.exists(path) catch { _ => false }
-  if !exists {
-    return false
+  let kind_opt : @fs.FileKind? = Some(@fs.kind(path, follow_symlink=true)) catch {
+    _ => None
   }
-  @fs.can_execute(path) catch {
+  match kind_opt {
+    Some(Regular) =>
+      match @async.platform {
+        Windows => true
+        _ => @fs.can_execute(path) catch { _ => false }
+      }
     _ => false
   }
+}
+
+///|
+async fn find_exec_in_dir(dir : String, tool_name : String) -> String? {
+  let suffixes : Array[String] = match @async.platform {
+    Windows =>
+      if tool_name.has_suffix(".exe") ||
+        tool_name.has_suffix(".cmd") ||
+        tool_name.has_suffix(".bat") {
+        [""]
+      } else {
+        ["", ".exe", ".cmd", ".bat"]
+      }
+    _ => [""]
+  }
+  for ext in suffixes {
+    let cand = join_path(dir, "\{tool_name}\{ext}")
+    if is_executable_file(cand) {
+      return Some(cand)
+    }
+  }
+  None
 }
 
 ///|
@@ -46,13 +84,13 @@ async fn find_in_path(tool_name : String) -> String? {
   guard @env.get_env_var("PATH") is Some(path_env) && path_env.length() > 0 else {
     return None
   }
-  for dir_view in path_env.split(":") {
-    let dir = dir_view.to_owned()
+  let sep = if @async.platform is Windows { ";" } else { ":" }
+  for dir_view in path_env.split(sep) {
+    let dir = dir_view.trim().to_owned()
     if dir.length() == 0 {
       continue
     }
-    let cand = join_path(dir, tool_name)
-    if is_executable_file(cand) {
+    if find_exec_in_dir(dir, tool_name) is Some(cand) {
       return Some(cand)
     }
   }
@@ -142,7 +180,11 @@ pub async fn resolve_moon_work(project_dir : String) -> String? {
     }
   }
 
-  match @env.get_env_var("HOME") {
+  let home_opt = match @env.get_env_var("HOME") {
+    Some(h) if h.length() > 0 => Some(h)
+    _ => @env.get_env_var("USERPROFILE")
+  }
+  match home_opt {
     Some(home) if home.length() > 0 => {
       let fallback = join_path(home, ".cache/mbt/workspaces/core/moon.work")
       let exists = @fs.exists(fallback) catch { _ => false }
@@ -156,33 +198,163 @@ pub async fn resolve_moon_work(project_dir : String) -> String? {
 }
 
 ///|
-/// Discovers an Apple SDK `(clang_path, sdk_path)` for the given `xcrun` SDK name.
-pub async fn discover_apple_sdk(sdk_name : String) -> (String, String)? {
-  let (cc_code, cc_path) = run_capture("xcrun", [
-    "--sdk", sdk_name, "--find", "clang",
-  ])
-  let (sdk_code, sdk_path) = run_capture("xcrun", [
-    "--sdk", sdk_name, "--show-sdk-path",
-  ])
-  if cc_code == 0 &&
-    sdk_code == 0 &&
-    cc_path.length() > 0 &&
-    sdk_path.length() > 0 {
-    let fw_dir = join_path(sdk_path, "System/Library/Frameworks")
-    let sdk_ok = (@fs.exists(sdk_path) catch { _ => false }) &&
-      (@fs.exists(fw_dir) catch { _ => false })
-    if is_executable_file(cc_path) && sdk_ok {
-      return Some((cc_path, sdk_path))
+async fn find_extracted_apple_sdk(root : String, sdk_name : String) -> String? {
+  if root.length() == 0 || !(@fs.exists(root) catch { _ => false }) {
+    return None
+  }
+  let sdk_prefix = match sdk_name {
+    "iphoneos" => "iPhoneOS"
+    "iphonesimulator" => "iPhoneSimulator"
+    _ => "MacOSX"
+  }
+  let plat_subdir = match sdk_name {
+    "iphoneos" => "iPhoneOS.platform/Developer/SDKs"
+    "iphonesimulator" => "iPhoneSimulator.platform/Developer/SDKs"
+    _ => "MacOSX.platform/Developer/SDKs"
+  }
+  let direct_dirs : Array[String] = [
+    root,
+    join_path(root, "Xcode.app/Contents/Developer/Platforms/\{plat_subdir}"),
+    join_path(root, "Contents/Developer/Platforms/\{plat_subdir}"),
+    join_path(root, "Platforms/\{plat_subdir}"),
+    join_path(root, "SDKs"),
+  ]
+  for dir in direct_dirs {
+    if !(@fs.exists(dir) catch { _ => false }) {
+      continue
+    }
+    let direct_fw = join_path(dir, "System/Library/Frameworks")
+    let direct_settings = join_path(dir, "SDKSettings.json")
+    if dir.contains(sdk_prefix) &&
+      (
+        (@fs.exists(direct_fw) catch { _ => false }) ||
+        (@fs.exists(direct_settings) catch { _ => false })
+      ) {
+      return Some(dir)
+    }
+    let entries = @fs.readdir(dir, sort=true) catch { _ => [] }
+    for entry in entries {
+      if entry.has_prefix(sdk_prefix) && entry.has_suffix(".sdk") {
+        let cand = join_path(dir, entry)
+        if (@fs.exists(join_path(cand, "System/Library/Frameworks")) catch {
+            _ => false
+          }) ||
+          (@fs.exists(join_path(cand, "SDKSettings.json")) catch { _ => false }) {
+          return Some(cand)
+        }
+      }
     }
   }
-  if sdk_name == "macosx" {
-    let clt_cc = "/Library/Developer/CommandLineTools/usr/bin/clang"
-    let clt_sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
-    let clt_fw = join_path(clt_sdk, "System/Library/Frameworks")
-    let sdk_ok = (@fs.exists(clt_sdk) catch { _ => false }) &&
-      (@fs.exists(clt_fw) catch { _ => false })
-    if is_executable_file(clt_cc) && sdk_ok {
-      return Some((clt_cc, clt_sdk))
+  None
+}
+
+///|
+/// Discovers an Apple SDK `(clang_path, sdk_path)` for the given `xcrun` SDK name.
+/// On non-macOS hosts (or when `DARWIN_SYSROOT` is set), checks `DARWIN_SYSROOT`,
+/// `MACOS_SYSROOT`, and `~/.cache/mbt/sdk/darwin-sysroot` paired with LLVM `clang`.
+pub async fn discover_apple_sdk(sdk_name : String) -> (String, String)? {
+  let explicit_darwin = match @env.get_env_var("DARWIN_SYSROOT") {
+    Some(v) if v.trim().length() > 0 => Some(v.trim().to_owned())
+    _ =>
+      match @env.get_env_var("MACOS_SYSROOT") {
+        Some(v) if v.trim().length() > 0 => Some(v.trim().to_owned())
+        _ => None
+      }
+  }
+
+  if @async.platform is MacOS && explicit_darwin is None {
+    let (cc_code, cc_path) = run_capture("xcrun", [
+      "--sdk", sdk_name, "--find", "clang",
+    ])
+    let (sdk_code, sdk_path) = run_capture("xcrun", [
+      "--sdk", sdk_name, "--show-sdk-path",
+    ])
+    if cc_code == 0 &&
+      sdk_code == 0 &&
+      cc_path.length() > 0 &&
+      sdk_path.length() > 0 {
+      let fw_dir = join_path(sdk_path, "System/Library/Frameworks")
+      let sdk_ok = (@fs.exists(sdk_path) catch { _ => false }) &&
+        (@fs.exists(fw_dir) catch { _ => false })
+      if is_executable_file(cc_path) && sdk_ok {
+        return Some((cc_path, sdk_path))
+      }
+    }
+    if sdk_name == "macosx" {
+      let clt_cc = "/Library/Developer/CommandLineTools/usr/bin/clang"
+      let clt_sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+      let clt_fw = join_path(clt_sdk, "System/Library/Frameworks")
+      let sdk_ok = (@fs.exists(clt_sdk) catch { _ => false }) &&
+        (@fs.exists(clt_fw) catch { _ => false })
+      if is_executable_file(clt_cc) && sdk_ok {
+        return Some((clt_cc, clt_sdk))
+      }
+    }
+  }
+
+  let darwin_roots : Array[String] = []
+  if explicit_darwin is Some(d) {
+    darwin_roots.push(d)
+  }
+  let home_opt = match @env.get_env_var("HOME") {
+    Some(h) if h.trim().length() > 0 => Some(h.trim().to_owned())
+    _ => @env.get_env_var("USERPROFILE")
+  }
+  if home_opt is Some(h) && h.length() > 0 {
+    darwin_roots.push(join_path(h, ".cache/mbt/sdk/darwin-sysroot"))
+  }
+  for root in darwin_roots {
+    if find_extracted_apple_sdk(root, sdk_name) is Some(sdk_path) {
+      if discover_llvm_bin("clang") is Some(llvm_cc) {
+        return Some((llvm_cc, sdk_path))
+      }
+    }
+  }
+  None
+}
+
+///|
+/// Discovers `ar` for Apple targets (`llvm-ar` for cross-host LLVM builds, or `/usr/bin/ar` on macOS).
+pub async fn discover_apple_ar(cc_path : String) -> String {
+  if @async.platform is MacOS &&
+    (
+      cc_path.has_prefix("/Applications/") ||
+      cc_path.has_prefix("/Library/") ||
+      cc_path.has_prefix("/usr/bin/")
+    ) {
+    return "/usr/bin/ar"
+  }
+  if discover_llvm_bin("llvm-ar") is Some(ar) {
+    return ar
+  }
+  if @async.platform is MacOS {
+    return "/usr/bin/ar"
+  }
+  find_in_path("ar").unwrap_or("llvm-ar")
+}
+
+///|
+/// Discovers cached Windows MSVC/WinSDK sysroot (`XWIN_DIR`, `XWIN_SDK_DIR`, `XWIN_CACHE_DIR`, or `~/.cache/mbt/sdk/xwin`).
+pub async fn discover_xwin_dir() -> String? {
+  for env_name in ["XWIN_DIR", "XWIN_SDK_DIR", "XWIN_CACHE_DIR"] {
+    match @env.get_env_var(env_name) {
+      Some(v) if v.trim().length() > 0 => {
+        let p = v.trim().to_owned()
+        if (@fs.exists(p) catch { _ => false }) {
+          return Some(p)
+        }
+      }
+      _ => ()
+    }
+  }
+  let home_opt = match @env.get_env_var("HOME") {
+    Some(h) if h.trim().length() > 0 => Some(h.trim().to_owned())
+    _ => @env.get_env_var("USERPROFILE")
+  }
+  if home_opt is Some(h) && h.length() > 0 {
+    let default_xwin = join_path(h, ".cache/mbt/sdk/xwin")
+    if (@fs.exists(default_xwin) catch { _ => false }) {
+      return Some(default_xwin)
     }
   }
   None
@@ -206,9 +378,11 @@ async fn probe_ndk_root(
   if !base_exists {
     return None
   }
-  let host_candidates : Array[String] = [
-    "darwin-arm64", "darwin-x86_64", "linux-x86_64", "linux-arm64", "windows-x86_64",
-  ]
+  let host_candidates : Array[String] = match @async.platform {
+    Windows => ["windows-x86_64", "windows"]
+    Linux => ["linux-x86_64", "linux-arm64"]
+    _ => ["darwin-arm64", "darwin-x86_64", "linux-x86_64", "linux-arm64"]
+  }
   let dirs = @fs.readdir(prebuilt_base, sort=true) catch { _ => [] }
   for d in dirs {
     if !host_candidates.contains(d) {
@@ -222,9 +396,9 @@ async fn probe_ndk_root(
   }
   for host in host_candidates {
     let bin_dir = join_path(join_path(prebuilt_base, host), "bin")
-    let clang_path = join_path(bin_dir, clang_name)
-    let llvm_ar_path = join_path(bin_dir, "llvm-ar")
-    if is_executable_file(clang_path) && is_executable_file(llvm_ar_path) {
+    let clang_opt = find_exec_in_dir(bin_dir, clang_name)
+    let llvm_ar_opt = find_exec_in_dir(bin_dir, "llvm-ar")
+    if clang_opt is Some(clang_path) && llvm_ar_opt is Some(llvm_ar_path) {
       return Some((clang_path, llvm_ar_path, ndk_root))
     }
   }
@@ -283,6 +457,12 @@ pub async fn discover_android_ndk_for_arch(
   let sdk_candidates : Array[String] = [
     "/opt/homebrew/share/android-commandlinetools",
   ]
+  if @env.get_env_var("LOCALAPPDATA") is Some(lad) && lad.length() > 0 {
+    sdk_candidates.push(join_path(lad, "Android/Sdk"))
+  }
+  if @env.get_env_var("USERPROFILE") is Some(up) && up.length() > 0 {
+    sdk_candidates.push(join_path(up, "Android/Sdk"))
+  }
   match @env.get_env_var("HOME") {
     Some(home) if home.length() > 0 => {
       sdk_candidates.push(join_path(home, "Library/Android/sdk"))
@@ -321,12 +501,10 @@ pub async fn discover_zig() -> String? {
 /// Discovers an LLVM binary via `DEV_LLVM_BIN`, `PATH`, `/nix/store/*dev-llvm/bin`, or Homebrew LLVM.
 pub async fn discover_llvm_bin(tool_name : String) -> String? {
   match @env.get_env_var("DEV_LLVM_BIN") {
-    Some(dir) if dir.length() > 0 => {
-      let cand = join_path(dir, tool_name)
-      if is_executable_file(cand) {
+    Some(dir) if dir.length() > 0 =>
+      if find_exec_in_dir(dir, tool_name) is Some(cand) {
         return Some(cand)
       }
-    }
     _ => ()
   }
   if find_in_path(tool_name) is Some(p) {
@@ -338,6 +516,17 @@ pub async fn discover_llvm_bin(tool_name : String) -> String? {
   let brew_cand = "/opt/homebrew/opt/llvm/bin/\{tool_name}"
   if is_executable_file(brew_cand) {
     return Some(brew_cand)
+  }
+  None
+}
+
+///|
+/// Discovers `cc` / `gcc` / `clang` binary on native Linux hosts when `zig` is not installed.
+pub async fn discover_host_linux_cc() -> String? {
+  for candidate in ["cc", "clang", "gcc"] {
+    if find_in_path(candidate) is Some(p) {
+      return Some(p)
+    }
   }
   None
 }

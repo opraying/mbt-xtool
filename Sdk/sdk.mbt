@@ -901,24 +901,41 @@ fn parse_sdk_json_object(
 }
 
 ///|
+fn is_windows_host_sync() -> Bool {
+  match @env.get_env_var("OS") {
+    Some(os) if os == "Windows_NT" => true
+    _ =>
+      @env.get_env_var("WINDIR") is Some(_) ||
+      @env.get_env_var("SystemRoot") is Some(_)
+  }
+}
+
+///|
 fn find_in_path_sync(bin_name : String) -> String? {
   match non_empty_env("PATH") {
     None => None
     Some(path_env) => {
-      let sep = if path_env.contains(";") && !path_env.contains(":") {
-        ";"
+      let win = is_windows_host_sync()
+      let sep = if win { ";" } else { ":" }
+      let suffixes : Array[String] = if win &&
+        !bin_name.has_suffix(".exe") &&
+        !bin_name.has_suffix(".bat") &&
+        !bin_name.has_suffix(".cmd") {
+        ["", ".exe", ".bat", ".cmd"]
       } else {
-        ":"
+        [""]
       }
       for raw in path_env.split(sep) {
         let dir = raw.trim().to_owned()
         if dir.is_empty() {
           continue
         }
-        let cand = join_path(dir, bin_name)
-        let ok = @CoreFfi.fs_is_file(cand) catch { _ => false }
-        if ok {
-          return Some(cand)
+        for ext in suffixes {
+          let cand = join_path(dir, "\{bin_name}\{ext}")
+          let ok = @CoreFfi.fs_is_file(cand) catch { _ => false }
+          if ok {
+            return Some(cand)
+          }
         }
       }
       None
@@ -937,10 +954,17 @@ fn resolve_llvm_ifs_sync(explicit : String?) -> String raise SdkError {
     raise SdkError("llvm-ifs not found at '\{p}'")
   }
   if non_empty_env("DEV_LLVM_BIN") is Some(dir) {
-    let cand = join_path(dir, "llvm-ifs")
-    let ok = @CoreFfi.fs_is_file(cand) catch { _ => false }
-    if ok {
-      return cand
+    let names = if is_windows_host_sync() {
+      ["llvm-ifs.exe", "llvm-ifs"]
+    } else {
+      ["llvm-ifs"]
+    }
+    for name in names {
+      let cand = join_path(dir, name)
+      let ok = @CoreFfi.fs_is_file(cand) catch { _ => false }
+      if ok {
+        return cand
+      }
     }
   }
   if find_in_path_sync("llvm-ifs") is Some(p) {

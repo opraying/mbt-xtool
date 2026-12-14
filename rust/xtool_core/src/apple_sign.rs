@@ -1,6 +1,5 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::ptr;
 
 use apple_codesign::cryptography::{parse_pfx_data, InMemoryPrivateKey};
 use apple_codesign::embedded_signature::CodeSigningSlot;
@@ -66,28 +65,27 @@ pub extern "C" fn xtool_apple_sign(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: AppleSignSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid apple_sign JSON: {e}"), out_len),
-    };
-    match apple_sign_impl(&spec) {
-        Ok(()) => return_json(
-            &AppleSignResp {
-                ok: true,
-                path: spec.path,
-                mode: spec.identity,
-            },
-            out_len,
-        ),
-        Err(e) => return_err(&e, out_len),
-    }
+    crate::ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: AppleSignSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid apple_sign JSON: {e}"), out_len),
+        };
+        match apple_sign_impl(&spec) {
+            Ok(()) => return_json(
+                &AppleSignResp {
+                    ok: true,
+                    path: spec.path,
+                    mode: spec.identity,
+                },
+                out_len,
+            ),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 /// Inspects a Mach-O binary or `.app` bundle signature and `LC_BUILD_VERSION` metadata.
@@ -97,21 +95,20 @@ pub extern "C" fn xtool_apple_verify_info(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: AppleVerifySpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid apple_verify_info JSON: {e}"), out_len),
-    };
-    match apple_verify_info_impl(Path::new(&spec.path)) {
-        Ok(resp) => return_json(&resp, out_len),
-        Err(e) => return_err(&e, out_len),
-    }
+    crate::ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: AppleVerifySpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid apple_verify_info JSON: {e}"), out_len),
+        };
+        match apple_verify_info_impl(Path::new(&spec.path)) {
+            Ok(resp) => return_json(&resp, out_len),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 fn load_pem_identity(
@@ -288,6 +285,14 @@ fn resolve_macho_path(path: &Path) -> Result<PathBuf, String> {
                 plist_path.display()
             )
         })?;
+    if exe_name == "."
+        || exe_name == ".."
+        || exe_name.contains('/')
+        || exe_name.contains('\\')
+        || exe_name.contains('\0')
+    {
+        return Err(format!("unsafe CFBundleExecutable '{exe_name}'"));
+    }
     let exe_path = exe_dir.join(exe_name);
     if !exe_path.is_file() {
         return Err(format!(
@@ -305,6 +310,10 @@ fn check_sdk_warning(minos: &semver::Version, sdk: &semver::Version) -> String {
     } else if sdk == minos {
         format!(
             "LC_BUILD_VERSION sdk ({sdk}) equals minos ({minos}); verify linker -platform_version passed the real SDK version (xtool Issue #351)"
+        )
+    } else if sdk < minos {
+        format!(
+            "LC_BUILD_VERSION sdk ({sdk}) is older than minos ({minos}); verify linker -platform_version passed the real SDK version (xtool Issue #351)"
         )
     } else {
         String::new()
@@ -329,18 +338,32 @@ fn apple_verify_info_impl(path: &Path) -> Result<AppleVerifyResp, String> {
         .map_err(|e| format!("parse code signature '{}': {e}", bin_path.display()))?
     {
         Some(sig) => {
-            let (ident, team) = match sig.preferred_code_directory() {
-                Ok(cd) => (
-                    cd.ident.into_owned(),
-                    cd.team_name.map(|t| t.into_owned()).unwrap_or_default(),
-                ),
-                Err(_) => (String::new(), String::new()),
-            };
+            let cd = sig
+                .preferred_code_directory()
+                .map_err(|e| format!("parse CodeDirectory '{}': {e}", bin_path.display()))?;
+            let ident = cd.ident.into_owned();
+            let team = cd.team_name.map(|t| t.into_owned()).unwrap_or_default();
             let has_der = sig.find_slot(CodeSigningSlot::EntitlementsDer).is_some();
             (true, ident, team, has_der)
         }
         None => (false, String::new(), String::new(), false),
     };
+
+    for slice in mach.iter_macho().skip(1) {
+        let slice_sig = slice
+            .code_signature()
+            .map_err(|e| format!("parse code signature slice '{}': {e}", bin_path.display()))?;
+        if signed && slice_sig.is_none() {
+            return Err(format!(
+                "universal Mach-O '{}' has an unsigned architecture slice",
+                bin_path.display()
+            ));
+        }
+        if let Some(s) = slice_sig {
+            s.preferred_code_directory()
+                .map_err(|e| format!("parse slice CodeDirectory '{}': {e}", bin_path.display()))?;
+        }
+    }
 
     let (platform, minos, sdk) = match primary
         .find_targeting()

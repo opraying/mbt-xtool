@@ -363,7 +363,7 @@ test "generate_icons produces ico, icns, android, web, and ios icon assets" {
     ios_icon_dir=Some(ios_icon_dir),
   )
   let files = @Pack.generate_icons(spec)
-  assert_eq(files.length(), 15)
+  assert_eq(files.length(), 16)
 
   let ico = @CoreFfi.fs_read_bytes(ico_path)
   assert_eq(ico[0], b'\x00')
@@ -476,7 +476,10 @@ test "windows manifest, rc, compile_windows_res, pack_windows_zip, and pack_wind
     "AppxBlockMap.xml",
   ])
   assert_eq(blockmap_res.exit_code, 0)
-  assert_true(blockmap_res.stdout.contains("Size=\"65536\""))
+  assert_true(
+    blockmap_res.stdout.contains("Name=\"demo-win.exe\" Size=\"70000\""),
+  )
+  assert_true(blockmap_res.stdout.contains("<Block Hash=\""))
   @CoreFfi.fs_remove_all(base)
 }
 

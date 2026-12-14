@@ -521,7 +521,15 @@ async fn latest_nix_store_bin(
 
 ///|
 fn classify_symbolizer_kind(path : String) -> SymbolizerKind {
-  let base = match path.rev_find("/") {
+  let s1 = path.rev_find("/")
+  let s2 = path.rev_find("\\")
+  let sep_idx = match (s1, s2) {
+    (Some(a), Some(b)) => Some(if a > b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (None, None) => None
+  }
+  let base = match sep_idx {
     Some(i) => slice_str(path, i + 1, path.length())
     None => path
   }
@@ -549,9 +557,16 @@ async fn discover_symbolizer(symbolizer_bin : String?) -> SymbolizerTool? {
     }
   }
   if non_empty_env("DEV_LLVM_BIN") is Some(dir) {
-    let cand = join_path(dir, "llvm-symbolizer")
-    if is_executable_file(cand) {
-      return Some({ kind: LlvmSymbolizer, path: cand, })
+    let names = if @async.platform is Windows {
+      ["llvm-symbolizer.exe", "llvm-symbolizer"]
+    } else {
+      ["llvm-symbolizer"]
+    }
+    for name in names {
+      let cand = join_path(dir, name)
+      if is_executable_file(cand) {
+        return Some({ kind: LlvmSymbolizer, path: cand, })
+      }
     }
   }
   if find_in_path("llvm-symbolizer") is Some(p) {

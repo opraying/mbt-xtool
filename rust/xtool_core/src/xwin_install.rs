@@ -2,7 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Cursor, Read};
 use std::path::{Path, PathBuf};
-use std::ptr;
 use std::time::Duration;
 
 use cab::Cabinet;
@@ -84,21 +83,20 @@ pub extern "C" fn xtool_xwin_install(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: XwinInstallSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid xwin_install JSON: {e}"), out_len),
-    };
-    match xwin_install_impl(&spec) {
-        Ok(resp) => return_json(&resp, out_len),
-        Err(e) => return_err(&e, out_len),
-    }
+    crate::ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: XwinInstallSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid xwin_install JSON: {e}"), out_len),
+        };
+        match xwin_install_impl(&spec) {
+            Ok(resp) => return_json(&resp, out_len),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 fn normalize_arch(raw: &str) -> Result<&'static str, String> {

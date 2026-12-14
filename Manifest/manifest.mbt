@@ -299,6 +299,36 @@ fn get_opt_table(
 }
 
 ///|
+fn check_safe_segment(
+  value : String,
+  label : String,
+) -> Unit raise ManifestError {
+  if value.is_empty() || value == "." || value == ".." {
+    raise ManifestError("Invalid \{label} '\{value}'")
+  }
+  for ch in value {
+    if ch == '/' || ch == '\\' || ch.to_int() < 0x20 || ch.to_int() == 0x7F {
+      raise ManifestError(
+        "\{label} contains unsafe path or control character: '\{value}'",
+      )
+    }
+  }
+}
+
+///|
+fn check_safe_rel_target(
+  value : String,
+  label : String,
+) -> Unit raise ManifestError {
+  if value.has_prefix("-") {
+    raise ManifestError("\{label} must not start with '-': '\{value}'")
+  }
+  if value.contains("..") || value.contains("\u{0000}") {
+    raise ManifestError("\{label} must not contain '..' or NUL: '\{value}'")
+  }
+}
+
+///|
 fn parse_app_section(
   tbl : Map[String, TomlValue],
 ) -> AppSection raise ManifestError {
@@ -310,9 +340,11 @@ fn parse_app_section(
     Some(v) => expect_str("app", "name", v)
     None => raise ManifestError("Missing required key 'app.name'")
   }
-  if name.trim().to_owned().length() == 0 {
+  let trimmed_name = name.trim().to_owned()
+  if trimmed_name.length() == 0 {
     raise ManifestError("'app.name' must not be empty")
   }
+  check_safe_segment(trimmed_name, "'app.name'")
   let id = match tbl.get("id") {
     Some(v) => expect_str("app", "id", v)
     None => raise ManifestError("Missing required key 'app.id'")
@@ -320,14 +352,67 @@ fn parse_app_section(
   if id.trim().to_owned().length() == 0 {
     raise ManifestError("'app.id' must not be empty")
   }
-  let slug = get_opt_str("app", tbl, "slug", "")
+  let raw_slug = get_opt_str("app", tbl, "slug", "")
+  let slug = if raw_slug.trim().is_empty() {
+    derive_slug_from_name(trimmed_name)
+  } else {
+    let ts = raw_slug.trim().to_owned()
+    check_safe_segment(ts, "'app.slug'")
+    ts
+  }
   let version = get_opt_str("app", tbl, "version", "0.1.0")
+  if version.trim().is_empty() {
+    raise ManifestError("'app.version' must not be empty")
+  }
   let build_number = get_opt_int("app", tbl, "build_number", 1)
+  if build_number <= 0 {
+    raise ManifestError("'app.build_number' must be >= 1")
+  }
   let publisher = get_opt_str("app", tbl, "publisher", "")
   let copyright = get_opt_str("app", tbl, "copyright", "")
   let icon = get_opt_str("app", tbl, "icon", "")
+  if !icon.is_empty() {
+    check_safe_rel_target(icon, "'app.icon'")
+  }
   let assets = get_opt_str_array("app", tbl, "assets", [])
-  { name, slug, id, version, build_number, publisher, copyright, icon, assets, }
+  for a in assets {
+    check_safe_rel_target(a, "'app.assets'")
+  }
+  {
+    name: trimmed_name,
+    slug,
+    id,
+    version,
+    build_number,
+    publisher,
+    copyright,
+    icon,
+    assets,
+  }
+}
+
+///|
+fn derive_slug_from_name(raw : String) -> String {
+  let buf = StringBuilder()
+  let mut last_dash = false
+  for ch in raw {
+    if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+      buf.write_char(ch)
+      last_dash = false
+    } else if ch >= 'A' && ch <= 'Z' {
+      buf.write_char(Int32::unsafe_to_char(ch.to_int() + 32))
+      last_dash = false
+    } else if (ch == '-' || ch == '_' || ch == ' ') && !last_dash {
+      buf.write_char('-')
+      last_dash = true
+    }
+  }
+  let s = buf.to_string().trim(chars="-").to_owned()
+  if s.is_empty() {
+    "mbt-app"
+  } else {
+    s
+  }
 }
 
 ///|
@@ -344,18 +429,37 @@ fn parse_entry_section(
       "Invalid 'entry.model' '\{model}' (expected 'native' or 'holt-guest')",
     )
   }
+  let default_pkg = get_opt_str_option("entry", tbl, "default")
+  let macos = get_opt_str_option("entry", tbl, "macos")
+  let ios = get_opt_str_option("entry", tbl, "ios")
+  let android = get_opt_str_option("entry", tbl, "android")
+  let linux = get_opt_str_option("entry", tbl, "linux")
+  let windows = get_opt_str_option("entry", tbl, "windows")
+  let web = get_opt_str_option("entry", tbl, "web")
+  let guest = get_opt_str_option("entry", tbl, "guest")
+  let shell_prebuilt = get_opt_str_option("entry", tbl, "shell_prebuilt")
+  let shell_package = get_opt_str_option("entry", tbl, "shell_package")
+  for
+    opt in [
+      default_pkg, macos, ios, android, linux, windows, web, guest, shell_prebuilt,
+      shell_package,
+    ] {
+    if opt is Some(v) && !v.is_empty() {
+      check_safe_rel_target(v, "'entry' path")
+    }
+  }
   {
     model,
-    default_pkg: get_opt_str_option("entry", tbl, "default"),
-    macos: get_opt_str_option("entry", tbl, "macos"),
-    ios: get_opt_str_option("entry", tbl, "ios"),
-    android: get_opt_str_option("entry", tbl, "android"),
-    linux: get_opt_str_option("entry", tbl, "linux"),
-    windows: get_opt_str_option("entry", tbl, "windows"),
-    web: get_opt_str_option("entry", tbl, "web"),
-    guest: get_opt_str_option("entry", tbl, "guest"),
-    shell_prebuilt: get_opt_str_option("entry", tbl, "shell_prebuilt"),
-    shell_package: get_opt_str_option("entry", tbl, "shell_package"),
+    default_pkg,
+    macos,
+    ios,
+    android,
+    linux,
+    windows,
+    web,
+    guest,
+    shell_prebuilt,
+    shell_package,
   }
 }
 
@@ -436,10 +540,20 @@ fn parse_android_section(
     "application_id", "min_sdk", "target_sdk", "abis", "page_size_16kb", "formats",
     "androidx_lockfile", "jni_stubs",
   ])
+  let min_sdk = get_opt_int("android", tbl, "min_sdk", 26)
+  let target_sdk = get_opt_int("android", tbl, "target_sdk", 35)
+  if min_sdk < 21 {
+    raise ManifestError("'android.min_sdk' (\{min_sdk}) must be >= 21")
+  }
+  if target_sdk < min_sdk {
+    raise ManifestError(
+      "'android.target_sdk' (\{target_sdk}) must be >= min_sdk (\{min_sdk})",
+    )
+  }
   {
     application_id: get_opt_str("android", tbl, "application_id", ""),
-    min_sdk: get_opt_int("android", tbl, "min_sdk", 26),
-    target_sdk: get_opt_int("android", tbl, "target_sdk", 35),
+    min_sdk,
+    target_sdk,
     abis: get_opt_str_array("android", tbl, "abis", ["arm64-v8a"]),
     page_size_16kb: get_opt_bool("android", tbl, "page_size_16kb", true),
     formats: get_opt_str_array("android", tbl, "formats", ["apk"]),

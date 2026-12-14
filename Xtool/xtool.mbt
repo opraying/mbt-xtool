@@ -147,22 +147,41 @@ fn basename_str(path : String) -> String {
 }
 
 ///|
+
+///|
+fn is_windows_host_sync() -> Bool {
+  match @env.get_env_var("OS") {
+    Some(os) if os == "Windows_NT" => true
+    _ =>
+      @env.get_env_var("WINDIR") is Some(_) ||
+      @env.get_env_var("SystemRoot") is Some(_)
+  }
+}
+
+///|
 async fn resolve_exe_in_path(bin_name : String) -> String? noraise {
   match @env.get_env_var("PATH") {
     Some(path_env) => {
-      let sep = if path_env.contains(";") && !path_env.contains(":") {
-        ";"
+      let win = is_windows_host_sync()
+      let sep = if win { ";" } else { ":" }
+      let suffixes : Array[String] = if win &&
+        !bin_name.has_suffix(".exe") &&
+        !bin_name.has_suffix(".bat") &&
+        !bin_name.has_suffix(".cmd") {
+        ["", ".exe", ".bat", ".cmd"]
       } else {
-        ":"
+        [""]
       }
       for dir_view in path_env.split(sep) {
-        let dir = dir_view.to_owned()
+        let dir = dir_view.trim().to_owned()
         if dir.is_empty() {
           continue
         }
-        let cand = join_path(dir, bin_name)
-        if (@fs.exists(cand) catch { _ => false }) {
-          return Some(@fs.realpath(cand) catch { _ => cand })
+        for ext in suffixes {
+          let cand = join_path(dir, "\{bin_name}\{ext}")
+          if (@fs.exists(cand) catch { _ => false }) {
+            return Some(@fs.realpath(cand) catch { _ => cand })
+          }
         }
       }
       None
@@ -182,9 +201,10 @@ async fn resolve_default_xtool_exe() -> String noraise {
   }
   let argv = @env.args()
   if argv.length() > 0 && !argv[0].is_empty() {
-    let base = basename_str(argv[0])
+    let norm = argv[0].replace_all(old="\\", new="/")
+    let base = basename_str(norm).to_lower()
     if base == "mbt-xtool" || base == "mbt-xtool.exe" {
-      if argv[0].contains("/") {
+      if norm.contains("/") {
         return @fs.realpath(argv[0]) catch { _ => argv[0] }
       }
       if resolve_exe_in_path(argv[0]) is Some(found) {
@@ -243,7 +263,7 @@ pub async fn XtoolContext::load(
 
   let resolved_exe = if !xtool_exe.trim().is_empty() {
     let p = xtool_exe.trim().to_owned()
-    if p.contains("/") {
+    if p.contains("/") || p.contains("\\") {
       @fs.realpath(p) catch {
         _ => p
       }
@@ -292,6 +312,7 @@ pub async fn XtoolContext::build(
     target~,
     release~,
     min_os~,
+    min_glibc=self.manifest.linux.min_glibc,
     android_min_sdk=self.manifest.android.min_sdk,
     stub_libs~,
     use_ccache=self.use_ccache,
@@ -340,6 +361,13 @@ pub async fn XtoolContext::pack(
   let fmt_override = format.trim().to_owned().to_lower()
   let pout : @Pack.PackOutput = match target {
     MacosArm64 | MacosX86_64 => {
+      if !fmt_override.is_empty() &&
+        fmt_override != "app" &&
+        fmt_override != "macos-app" {
+        raise XtoolError(
+          "Unsupported macOS pack format '\{format}' (expected 'app')",
+        )
+      }
       let spec = @Pack.MacosPackSpec::new(
         app_name=self.manifest.app.name,
         exec_name=self.manifest.app.slug,
@@ -348,7 +376,7 @@ pub async fn XtoolContext::pack(
         build_number="\{self.manifest.app.build_number}",
         min_macos_version=self.manifest.apple.macos.min_os,
         binary_path=bres.artifact_path,
-        out_dir=join_path(self.out_dir, "macos"),
+        out_dir=join_path(self.out_dir, tid),
         extra_plist_keys=caps.apple_plist_keys,
         icon_png~,
         skip_codesign~,
@@ -379,26 +407,37 @@ pub async fn XtoolContext::pack(
         build_number="\{self.manifest.app.build_number}",
         min_ios_version=self.manifest.apple.ios.min_os,
         binary_path=bres.artifact_path,
-        out_dir=join_path(self.out_dir, "ios"),
+        out_dir=join_path(self.out_dir, tid),
         devices=self.manifest.apple.ios.devices,
         orientations=self.manifest.apple.ios.orientations,
-        usage_descriptions=self.manifest.capabilities.reasons,
         extra_plist_keys=caps.apple_plist_keys,
         icon_png~,
         prebuilt_assets_car=assets_car,
         skip_codesign~,
       )
-      if fmt_override == "ipa" {
-        @Pack.pack_ios_ipa(spec) catch {
-          err => raise XtoolError("Pack ios ipa failed: \{err}")
-        }
-      } else {
-        @Pack.pack_ios_app(spec) catch {
-          err => raise XtoolError("Pack ios app failed: \{err}")
-        }
+      match fmt_override {
+        "ipa" | "ios-ipa" =>
+          @Pack.pack_ios_ipa(spec) catch {
+            err => raise XtoolError("Pack ios ipa failed: \{err}")
+          }
+        "" | "app" | "ios-app" =>
+          @Pack.pack_ios_app(spec) catch {
+            err => raise XtoolError("Pack ios app failed: \{err}")
+          }
+        _ =>
+          raise XtoolError(
+            "Unsupported iOS pack format '\{format}' (expected 'app' or 'ipa')",
+          )
       }
     }
     AndroidArm64 | AndroidX86_64 => {
+      if !fmt_override.is_empty() &&
+        fmt_override != "apk" &&
+        fmt_override != "android-apk" {
+        raise XtoolError(
+          "Unsupported Android pack format '\{format}' (expected 'apk')",
+        )
+      }
       let abi = if target == AndroidArm64 { "arm64-v8a" } else { "x86_64" }
       let pkg_id = if self.manifest.android.application_id.is_empty() {
         sanitize_android_id(self.manifest.app.id)
@@ -410,7 +449,7 @@ pub async fn XtoolContext::pack(
         package_id=pkg_id,
         lib_slug=self.manifest.app.slug,
         native_lib_path=bres.artifact_path,
-        out_dir=join_path(self.out_dir, "android"),
+        out_dir=join_path(self.out_dir, tid),
         version_code=self.manifest.app.build_number,
         version_name=self.manifest.app.version,
         min_sdk=self.manifest.android.min_sdk,
@@ -448,22 +487,26 @@ pub async fn XtoolContext::pack(
         fmt_override
       }
       match fmt {
-        "targz" | "tar.gz" =>
+        "deb" | "linux-deb" =>
+          @Pack.pack_linux_deb(spec) catch {
+            err => raise XtoolError("Pack linux deb failed: \{err}")
+          }
+        "targz" | "tar.gz" | "linux-targz" =>
           @Pack.pack_linux_targz(spec) catch {
             err => raise XtoolError("Pack linux targz failed: \{err}")
           }
-        "rpm" =>
+        "rpm" | "linux-rpm" =>
           @Pack.pack_linux_rpm(spec) catch {
             err => raise XtoolError("Pack linux rpm failed: \{err}")
           }
-        "appimage" =>
+        "appimage" | "linux-appimage" =>
           @Pack.pack_linux_appimage(spec) catch {
             err => raise XtoolError("Pack linux appimage failed: \{err}")
           }
         _ =>
-          @Pack.pack_linux_deb(spec) catch {
-            err => raise XtoolError("Pack linux deb failed: \{err}")
-          }
+          raise XtoolError(
+            "Unsupported Linux pack format '\{fmt}' (expected 'deb', 'tar.gz', 'rpm', or 'appimage')",
+          )
       }
     }
     WindowsX86_64 | WindowsArm64 => {
@@ -502,17 +545,29 @@ pub async fn XtoolContext::pack(
       } else {
         fmt_override
       }
-      if fmt == "msix" {
-        @Pack.pack_windows_msix(spec) catch {
-          err => raise XtoolError("Pack windows msix failed: \{err}")
-        }
-      } else {
-        @Pack.pack_windows_zip(spec) catch {
-          err => raise XtoolError("Pack windows zip failed: \{err}")
-        }
+      match fmt {
+        "msix" | "windows-msix" =>
+          @Pack.pack_windows_msix(spec) catch {
+            err => raise XtoolError("Pack windows msix failed: \{err}")
+          }
+        "zip" | "windows-zip" | "exe" =>
+          @Pack.pack_windows_zip(spec) catch {
+            err => raise XtoolError("Pack windows zip failed: \{err}")
+          }
+        _ =>
+          raise XtoolError(
+            "Unsupported Windows pack format '\{fmt}' (expected 'zip' or 'msix')",
+          )
       }
     }
     Web => {
+      if !fmt_override.is_empty() &&
+        fmt_override != "web" &&
+        fmt_override != "dir" {
+        raise XtoolError(
+          "Unsupported Web pack format '\{format}' (expected 'web' or 'dir')",
+        )
+      }
       let spec = @Pack.WebPackSpec::new(
         app_name=self.manifest.app.name,
         slug=self.manifest.app.slug,

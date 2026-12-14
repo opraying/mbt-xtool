@@ -117,9 +117,7 @@ pub fn render_macos_info_plist(spec : MacosPackSpec) -> String {
 
 ///|
 pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
-  if spec.app_name.is_empty() {
-    raise PackError("macOS app_name must not be empty")
-  }
+  let app_name = validate_filename_segment(spec.app_name, "macOS app_name")
   if spec.bundle_id.is_empty() {
     raise PackError("macOS bundle_id must not be empty")
   }
@@ -129,12 +127,13 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
   if !bin_exists {
     raise PackError("macOS binary not found: '\{spec.binary_path}'")
   }
-  let exec_name = if spec.exec_name.is_empty() {
-    spec.app_name
+  let raw_exec = if spec.exec_name.is_empty() {
+    app_name
   } else {
     spec.exec_name
   }
-  let app_dir = join_path(spec.out_dir, "\{spec.app_name}.app")
+  let exec_name = validate_filename_segment(raw_exec, "macOS exec_name")
+  let app_dir = join_path(spec.out_dir, "\{app_name}.app")
   let contents_dir = join_path(app_dir, "Contents")
   let macos_dir = join_path(contents_dir, "MacOS")
   let resources_dir = join_path(contents_dir, "Resources")
@@ -202,12 +201,25 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
       Some(id) if !id.is_empty() => id
       _ => "-"
     }
-    let codesign_bin = match find_in_path("codesign") {
-      Some(p) => p
-      None => "/usr/bin/codesign"
+    if identity == "-" || identity == "adhoc" {
+      let sign_spec = Json::object({
+        "path": Json::string(app_dir),
+        "identity": Json::string("adhoc"),
+        "identifier": Json::string(spec.bundle_id),
+        "hardened_runtime": Json::boolean(false),
+      })
+      let _ = @CoreFfi.apple_sign(sign_spec.stringify()) catch {
+        err => raise PackError("apple_sign '\{app_dir}': \{err}")
+      }
+    } else if !is_windows_host() &&
+      (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
+      run_checked("/usr/bin/codesign", ["--force", "--sign", identity, app_dir])
+      |> ignore
+    } else {
+      raise PackError(
+        "macOS Keychain signing identity '\{identity}' requires a macOS host; pass ad-hoc identity '-' or use `mbt-xtool sign --p12/--cert-pem`",
+      )
     }
-    run_checked(codesign_bin, ["--force", "--sign", identity, app_dir])
-    |> ignore
   }
 
   let sha256 = @CoreFfi.sha256_file(exe_dst) catch {

@@ -20,15 +20,29 @@ pub(all) struct PackOutput {
 }
 
 ///|
+fn is_windows_host() -> Bool {
+  match @env.get_env_var("OS") {
+    Some(os) if os == "Windows_NT" => true
+    _ =>
+      @env.get_env_var("WINDIR") is Some(_) ||
+      @env.get_env_var("SystemRoot") is Some(_)
+  }
+}
+
+///|
 fn join_path(a : String, b : String) -> String {
   if a.is_empty() {
     b
   } else if b.is_empty() {
     a
-  } else if a.has_suffix("/") {
-    let clean_b = if b.has_prefix("/") { b[1:].to_owned() } else { b }
+  } else if a.has_suffix("/") || a.has_suffix("\\") {
+    let clean_b = if b.has_prefix("/") || b.has_prefix("\\") {
+      b[1:].to_owned()
+    } else {
+      b
+    }
     a + clean_b
-  } else if b.has_prefix("/") {
+  } else if b.has_prefix("/") || b.has_prefix("\\") {
     a + b
   } else {
     a + "/" + b
@@ -36,7 +50,28 @@ fn join_path(a : String, b : String) -> String {
 }
 
 ///|
+pub fn validate_filename_segment(
+  name : String,
+  label : String,
+) -> String raise PackError {
+  if name.is_empty() || name == "." || name == ".." {
+    raise PackError("invalid \{label}: '\{name}'")
+  }
+  for ch in name {
+    if ch == '/' || ch == '\\' || ch.to_int() < 0x20 || ch.to_int() == 0x7F {
+      raise PackError(
+        "\{label} contains unsafe path or control character: '\{name}'",
+      )
+    }
+  }
+  name
+}
+
+///|
 fn validate_rel_path(rel : String) -> String raise PackError {
+  if rel.contains("\\") || rel.contains("\u{0000}") {
+    raise PackError("invalid path character in '\{rel}'")
+  }
   let mut s = rel.trim().to_owned()
   while s.has_prefix("./") {
     s = s[2:].to_owned()
@@ -166,13 +201,22 @@ fn run_checked(
   program : String,
   args : Array[String],
   cwd? : String,
+  env? : Map[String, String],
 ) -> @CoreFfi.ExecOutput raise PackError {
-  let res = match cwd {
-    Some(c) =>
+  let res = match (cwd, env) {
+    (Some(c), Some(e)) =>
+      @CoreFfi.exec(program, args, cwd=c, env=e) catch {
+        err => raise PackError("exec '\{program}': \{err}")
+      }
+    (Some(c), None) =>
       @CoreFfi.exec(program, args, cwd=c) catch {
         err => raise PackError("exec '\{program}': \{err}")
       }
-    None =>
+    (None, Some(e)) =>
+      @CoreFfi.exec(program, args, env=e) catch {
+        err => raise PackError("exec '\{program}': \{err}")
+      }
+    (None, None) =>
       @CoreFfi.exec(program, args) catch {
         err => raise PackError("exec '\{program}': \{err}")
       }
@@ -191,19 +235,37 @@ fn run_checked(
 }
 
 ///|
+fn probe_exec_in_dir(dir : String, bin_name : String) -> String? {
+  let suffixes : Array[String] = if is_windows_host() &&
+    !bin_name.has_suffix(".exe") &&
+    !bin_name.has_suffix(".bat") &&
+    !bin_name.has_suffix(".cmd") {
+    ["", ".exe", ".bat", ".cmd"]
+  } else {
+    [""]
+  }
+  for ext in suffixes {
+    let candidate = join_path(dir, "\{bin_name}\{ext}")
+    if (@CoreFfi.fs_is_file(candidate) catch { _ => false }) {
+      return Some(candidate)
+    }
+  }
+  None
+}
+
+///|
 fn find_in_path(bin_name : String) -> String? {
   match @env.get_env_var("PATH") {
     None => None
     Some(path_env) => {
-      for dir_view in path_env.split(":") {
-        let dir = dir_view.to_owned()
+      let sep = if is_windows_host() { ";" } else { ":" }
+      for dir_view in path_env.split(sep) {
+        let dir = dir_view.trim().to_owned()
         if dir.is_empty() {
           continue
         }
-        let candidate = join_path(dir, bin_name)
-        let ok = @CoreFfi.fs_is_file(candidate) catch { _ => false }
-        if ok {
-          return Some(candidate)
+        if probe_exec_in_dir(dir, bin_name) is Some(found) {
+          return Some(found)
         }
       }
       None

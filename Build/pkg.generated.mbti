@@ -17,19 +17,25 @@ pub async fn discover_android_ndk(Int32) -> (String, String, String)?
 
 pub async fn discover_android_ndk_for_arch(Int32, String) -> (String, String, String)?
 
+pub async fn discover_apple_ar(String) -> String
+
 pub async fn discover_apple_cc() -> (String, String)?
 
 pub async fn discover_apple_sdk(String) -> (String, String)?
 
 pub async fn discover_ccache() -> String?
 
+pub async fn discover_host_linux_cc() -> String?
+
 pub async fn discover_llvm_bin(String) -> String?
+
+pub async fn discover_xwin_dir() -> String?
 
 pub async fn discover_zig() -> String?
 
 pub async fn execute_build(BuildPlan, String, quiet? : Bool) -> BuildResult
 
-pub async fn prepare_shim_dir(String, String) -> String
+pub async fn prepare_shim_dir(String, String) -> String raise Failure
 
 pub async fn resolve_moon_work(String) -> String?
 
@@ -45,11 +51,12 @@ pub(all) struct BuildPlan {
   target : @Shim.TargetTriple
   release : Bool
   min_os : String
+  min_glibc : String
   android_min_sdk : Int32
   stub_libs : Array[String]
   use_ccache : Bool
 }
-pub fn BuildPlan::new(project_dir~ : String, entry_pkg~ : String, target~ : @Shim.TargetTriple, release? : Bool, min_os? : String, android_min_sdk? : Int32, stub_libs? : Array[String], use_ccache? : Bool) -> Self
+pub fn BuildPlan::new(project_dir~ : String, entry_pkg~ : String, target~ : @Shim.TargetTriple, release? : Bool, min_os? : String, min_glibc? : String, android_min_sdk? : Int32, stub_libs? : Array[String], use_ccache? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct BuildResult {

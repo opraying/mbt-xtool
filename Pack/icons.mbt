@@ -7,6 +7,7 @@ pub(all) struct IconGenerateSpec {
   android_res_dir : String?
   web_dir : String?
   ios_icon_dir : String?
+  msix_icon_dir : String?
 }
 
 ///|
@@ -17,8 +18,17 @@ pub fn IconGenerateSpec::new(
   android_res_dir~ : String? = None,
   web_dir~ : String? = None,
   ios_icon_dir~ : String? = None,
+  msix_icon_dir~ : String? = None,
 ) -> IconGenerateSpec {
-  { src_png, ico_path, icns_path, android_res_dir, web_dir, ios_icon_dir, }
+  {
+    src_png,
+    ico_path,
+    icns_path,
+    android_res_dir,
+    web_dir,
+    ios_icon_dir,
+    msix_icon_dir,
+  }
 }
 
 ///|
@@ -47,6 +57,9 @@ pub fn generate_icons(spec : IconGenerateSpec) -> Array[String] raise PackError 
   }
   if spec.ios_icon_dir is Some(p) && !p.is_empty() {
     obj["ios_icon_dir"] = Json::string(p)
+  }
+  if spec.msix_icon_dir is Some(p) && !p.is_empty() {
+    obj["msix_icon_dir"] = Json::string(p)
   }
   @CoreFfi.icon_generate(Json::object(obj).stringify()) catch {
     err => raise PackError("icon_generate: \{err}")

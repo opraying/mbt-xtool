@@ -28,6 +28,8 @@ pub fn fs_is_dir(String) -> Bool raise CoreError
 
 pub fn fs_is_file(String) -> Bool raise CoreError
 
+pub fn fs_is_symlink(String) -> Bool raise CoreError
+
 pub fn fs_list_dir(String) -> Array[String] raise CoreError
 
 pub fn fs_mkdir_all(String) -> Unit raise CoreError

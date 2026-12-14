@@ -71,9 +71,9 @@ fn write_u64_le(buf : Array[Byte], v : UInt64) -> Unit {
 }
 
 ///|
-fn align_up(n : Int32, align : Int32) -> Int32 {
+fn align_up(n : Int64, align : Int64) -> Int64 {
   let rem = n % align
-  if rem == 0 {
+  if rem == 0L {
     n
   } else {
     n + (align - rem)
@@ -91,14 +91,17 @@ pub fn pack_trailer_bytes(
   write_bytes(buf, runner)
   let man_off = buf.length()
   write_bytes(buf, manifest_json)
-  let hbc_off = if hbc.length() > 0 {
-    let aligned = align_up(buf.length(), holt_hbc_page_size)
-    while buf.length() < aligned {
+  let hbc_off : UInt64 = if hbc.length() > 0 {
+    let aligned = align_up(
+      buf.length().to_int64(),
+      holt_hbc_page_size.to_int64(),
+    )
+    while buf.length().to_int64() < aligned {
       buf.push(b'\x00')
     }
-    aligned
+    aligned.reinterpret_as_uint64()
   } else {
-    buf.length()
+    buf.length().to_uint64()
   }
   write_bytes(buf, hbc)
   // 48-byte LE footer
@@ -106,7 +109,7 @@ pub fn pack_trailer_bytes(
   write_u64_le(buf, holt_trailer_version)
   write_u64_le(buf, man_off.to_uint64())
   write_u64_le(buf, manifest_json.length().to_uint64())
-  write_u64_le(buf, hbc_off.to_uint64())
+  write_u64_le(buf, hbc_off)
   write_u64_le(buf, hbc.length().to_uint64())
   Bytes::from_array(buf)
 }
@@ -126,7 +129,7 @@ fn parse_trailer_footer_view(
       (v, moff, msz, hoff, hsz)
     _ => raise InvalidMagic
   }
-  if (version & 0xFFFFFFFFUL) != holt_trailer_version {
+  if version != holt_trailer_version {
     raise UnsupportedVersion(version~)
   }
   if total_file_size < holt_trailer_footer_size.to_uint64() {

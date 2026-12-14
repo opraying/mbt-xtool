@@ -205,8 +205,16 @@ fn path_basename(path : String) -> String {
 
 ///|
 fn path_parent_dir(path : String) -> String? {
-  match path.rev_find("/") {
-    Some(0) => Some("/")
+  let last_slash = path.rev_find("/")
+  let last_back = path.rev_find("\\")
+  let sep_idx = match (last_slash, last_back) {
+    (Some(a), Some(b)) => Some(if a > b { a } else { b })
+    (Some(a), None) => Some(a)
+    (None, Some(b)) => Some(b)
+    (None, None) => None
+  }
+  match sep_idx {
+    Some(0) => Some(path.clamped_view(start=0, end=1).to_owned())
     Some(i) => Some(path.clamped_view(start=0, end=i).to_owned())
     None => None
   }

@@ -17,9 +17,4 @@ options(
     "moonbitlang/core/async/fs",
     "moonbitlang/core/async/process",
   ],
-  link: {
-    "native": {
-      "cc-link-flags": "rust/xtool_core/target/release/libxtool_core.a -framework Security -framework CoreFoundation -liconv",
-    },
-  },
 )

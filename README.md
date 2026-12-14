@@ -29,16 +29,22 @@ mbt-xtool sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
 mbt-xtool run -t <target> [-d <device_id>] [--release]
 mbt-xtool symbolize <crash.log> --binary <path> [--json]
 mbt-xtool cap-gen [--manifest <mbt-app.toml>] [--out <caps_gen.mbt>]
+```
+
+For full per-host × per-target build, pack, sign, and deploy support details and verification evidence, see [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md).
 
 ## Library Usage (`opraying/mbt-xtool/Xtool`)
 
 Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/mbt-xtool/Xtool` directly and call `XtoolContext::load`, `ctx.build(...)`, `ctx.pack(...)`, `ctx.generate_cap_scope()`, `XtoolContext::doctor()`, `XtoolContext::devices()`, `XtoolContext::sdks()`, `XtoolContext::sign_apple(...)`, and `XtoolContext::symbolize(...)`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mbt-xtool` via its `--json` CLI flags.
-```
 
 ## Development
 
 ```bash
+# macOS / Linux
 ./scripts/build-core.sh
+# Windows PowerShell
+# powershell -File scripts/build-core.ps1
+
 MOON_WORK=off moon check --deny-warn --target native
 MOON_WORK=off moon test --target native
 MOON_WORK=off moon build --release --target native .

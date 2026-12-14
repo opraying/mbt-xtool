@@ -64,7 +64,7 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
   let slug = if spec.slug.is_empty() {
     sanitize_slug(spec.app_name)
   } else {
-    spec.slug
+    sanitize_slug(spec.slug)
   }
   @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
     err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
@@ -81,6 +81,7 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
   }
 
   let extra_files : Array[String] = [hashed_js_path]
+  let mut wasm_meta = ""
 
   if spec.wasm_path is Some(wp) && !wp.is_empty() {
     let w_exists = @CoreFfi.fs_is_file(wp) catch { _ => false }
@@ -91,11 +92,13 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
       err => raise PackError("sha256 '\{wp}': \{err}")
     }
     let w_hash8 = w_sha[0:8].to_owned()
-    let hashed_wasm_path = join_path(spec.out_dir, "\{slug}.\{w_hash8}.wasm")
+    let wasm_name = "\{slug}.\{w_hash8}.wasm"
+    let hashed_wasm_path = join_path(spec.out_dir, wasm_name)
     @CoreFfi.fs_copy_file(wp, hashed_wasm_path, mode=420) catch {
       err => raise PackError("copy wasm bundle: \{err}")
     }
     extra_files.push(hashed_wasm_path)
+    wasm_meta = "  <meta name=\"xtool-wasm\" content=\"./\{html_escape(wasm_name)}\" />\n"
   }
 
   for pair in spec.assets {
@@ -176,7 +179,7 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
     $|  <meta name="viewport" content="width=device-width, initial-scale=1" />
     $|  <meta name="theme-color" content="\{html_escape(spec.theme_color)}" />
     $|  <title>\{title}</title>
-    $|\{icon_links}  <link rel="manifest" href="./manifest.webmanifest" />
+    $|\{wasm_meta}\{icon_links}  <link rel="manifest" href="./manifest.webmanifest" />
     $|</head>
     $|<body>
     $|  <div id="app"></div>

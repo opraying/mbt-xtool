@@ -52,6 +52,8 @@ pub fn render_windows_rc(WindowsPackSpec, String?, String) -> String
 
 pub fn route_symbol_to_soname(String, String) -> String
 
+pub fn validate_filename_segment(String, String) -> String raise PackError
+
 // Errors
 #derive(@debug.Debug)
 pub(all) suberror PackError {
@@ -99,7 +101,7 @@ pub fn AndroidPackSpec::new(app_name~ : String, package_id~ : String, lib_slug~ 
 #derive(@debug.Debug)
 pub(all) struct AndroidToolchain {
   aapt2 : String
-  d8 : String
+  d8 : String?
   apksigner : String
   android_jar : String
   keytool : String
@@ -114,8 +116,9 @@ pub(all) struct IconGenerateSpec {
   android_res_dir : String?
   web_dir : String?
   ios_icon_dir : String?
+  msix_icon_dir : String?
 }
-pub fn IconGenerateSpec::new(src_png~ : String, ico_path? : String?, icns_path? : String?, android_res_dir? : String?, web_dir? : String?, ios_icon_dir? : String?) -> Self
+pub fn IconGenerateSpec::new(src_png~ : String, ico_path? : String?, icns_path? : String?, android_res_dir? : String?, web_dir? : String?, ios_icon_dir? : String?, msix_icon_dir? : String?) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct IosPackSpec {

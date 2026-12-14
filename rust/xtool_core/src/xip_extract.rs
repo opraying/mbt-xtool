@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::ptr;
 
 use flate2::read::{GzDecoder, ZlibDecoder};
 use serde::{Deserialize, Serialize};
@@ -38,29 +37,28 @@ pub extern "C" fn xtool_xip_extract(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: XipExtractSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid xip_extract JSON: {e}"), out_len),
-    };
-    match xip_extract_impl(&spec) {
-        Ok((extracted_files, sdk_paths)) => return_json(
-            &XipExtractResp {
-                ok: true,
-                out_dir: spec.out_dir,
-                extracted_files,
-                sdk_paths,
-            },
-            out_len,
-        ),
-        Err(e) => return_err(&e, out_len),
-    }
+    crate::ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: XipExtractSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid xip_extract JSON: {e}"), out_len),
+        };
+        match xip_extract_impl(&spec) {
+            Ok((extracted_files, sdk_paths)) => return_json(
+                &XipExtractResp {
+                    ok: true,
+                    out_dir: spec.out_dir,
+                    extracted_files,
+                    sdk_paths,
+                },
+                out_len,
+            ),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 #[derive(Default)]
@@ -195,48 +193,62 @@ impl<R: Read> PbzxReader<R> {
     }
 
     fn refill(&mut self) -> io::Result<bool> {
-        if self.eof {
-            return Ok(false);
-        }
-        let mut u_buf = [0u8; 8];
-        match read_exact_or_eof(&mut self.inner, &mut u_buf)? {
-            false => {
-                self.eof = true;
+        loop {
+            if self.eof {
                 return Ok(false);
             }
-            true => {}
+            let mut u_buf = [0u8; 8];
+            match read_exact_or_eof(&mut self.inner, &mut u_buf)? {
+                false => {
+                    self.eof = true;
+                    return Ok(false);
+                }
+                true => {}
+            }
+            let mut c_buf = [0u8; 8];
+            self.inner.read_exact(&mut c_buf)?;
+            let uncompressed_size = u64::from_be_bytes(u_buf);
+            let compressed_size = u64::from_be_bytes(c_buf);
+
+            const MAX_CHUNK: u64 = 256 * 1024 * 1024;
+            if compressed_size > MAX_CHUNK || uncompressed_size > MAX_CHUNK {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "PBZX chunk size exceeds limit: c={compressed_size} u={uncompressed_size}"
+                    ),
+                ));
+            }
+
+            let mut chunk = vec![0u8; compressed_size as usize];
+            self.inner.read_exact(&mut chunk)?;
+
+            const XZ_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
+            let is_xz = compressed_size < uncompressed_size
+                || (chunk.len() >= 6 && chunk[..6] == XZ_MAGIC);
+
+            self.buf.clear();
+            self.pos = 0;
+            if is_xz {
+                let mut cursor = Cursor::new(&chunk);
+                let mut tmp = Vec::new();
+                lzma_rs::xz_decompress(&mut cursor, &mut tmp).map_err(|e| {
+                    io::Error::new(io::ErrorKind::InvalidData, format!("PBZX XZ decode: {e}"))
+                })?;
+                if (tmp.len() as u64) > MAX_CHUNK {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "decompressed PBZX chunk exceeds 256 MiB limit",
+                    ));
+                }
+                self.buf = tmp;
+            } else {
+                self.buf = chunk;
+            }
+            if !self.buf.is_empty() {
+                return Ok(true);
+            }
         }
-        let mut c_buf = [0u8; 8];
-        self.inner.read_exact(&mut c_buf)?;
-        let uncompressed_size = u64::from_be_bytes(u_buf);
-        let compressed_size = u64::from_be_bytes(c_buf);
-
-        const MAX_CHUNK: u64 = 256 * 1024 * 1024;
-        if compressed_size > MAX_CHUNK || uncompressed_size > MAX_CHUNK {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("PBZX chunk size exceeds limit: c={compressed_size} u={uncompressed_size}"),
-            ));
-        }
-
-        let mut chunk = vec![0u8; compressed_size as usize];
-        self.inner.read_exact(&mut chunk)?;
-
-        const XZ_MAGIC: [u8; 6] = [0xfd, b'7', b'z', b'X', b'Z', 0x00];
-        let is_xz = compressed_size < uncompressed_size
-            || (chunk.len() >= 6 && chunk[..6] == XZ_MAGIC);
-
-        self.buf.clear();
-        self.pos = 0;
-        if is_xz {
-            let mut cursor = Cursor::new(&chunk);
-            lzma_rs::xz_decompress(&mut cursor, &mut self.buf).map_err(|e| {
-                io::Error::new(io::ErrorKind::InvalidData, format!("PBZX XZ decode: {e}"))
-            })?;
-        } else {
-            self.buf = chunk;
-        }
-        Ok(!self.buf.is_empty() || self.refill()?)
     }
 }
 
@@ -316,9 +328,11 @@ fn match_slim_sdk(rel: &str) -> Option<(String, bool)> {
         if let Some(fw_idx) = fw_rest.split('/').position(|s| s.ends_with(".framework")) {
             let fw_inner: Vec<&str> = fw_rest.split('/').skip(fw_idx + 1).collect();
             match fw_inner.as_slice() {
-                ["Headers", ..] => true,
-                ["Modules", ..] => true,
+                ["Headers", ..] | ["Modules", ..] => true,
                 [single] if single.ends_with(".tbd") => true,
+                ["Versions", "Current"] => true,
+                ["Versions", _, "Headers", ..] | ["Versions", _, "Modules", ..] => true,
+                ["Versions", _, single] if single.ends_with(".tbd") => true,
                 _ => false,
             }
         } else {
@@ -382,12 +396,51 @@ fn create_symlink(target: &str, dest: &Path) -> Result<(), String> {
         .map_err(|e| format!("write symlink placeholder '{}': {e}", dest.display()))
 }
 
-fn validate_symlink_target(target: &str) -> Result<(), String> {
-    if target.contains('\0') {
-        return Err("NUL byte in symlink target".to_string());
+fn validate_symlink_target(out_dir: &Path, rel: &str, target: &str) -> Result<(), String> {
+    if target.contains('\0') || target.contains('\\') {
+        return Err(format!("unsafe character in symlink target '{target}'"));
     }
     if target.starts_with('/') {
         return Err(format!("absolute symlink target rejected: '{target}'"));
+    }
+    let mut stack: Vec<String> = Vec::new();
+    let rel_parts: Vec<&str> = rel.split('/').collect();
+    for seg in &rel_parts[..rel_parts.len().saturating_sub(1)] {
+        if !seg.is_empty() && *seg != "." {
+            stack.push((*seg).to_string());
+        }
+    }
+    for seg in target.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        if seg == ".." {
+            if stack.pop().is_none() {
+                return Err(format!(
+                    "symlink target '{target}' escapes extraction root '{}'",
+                    out_dir.display()
+                ));
+            }
+        } else {
+            stack.push(seg.to_string());
+        }
+    }
+    Ok(())
+}
+
+fn check_no_symlink_ancestors(out_dir: &Path, rel: &str) -> Result<(), String> {
+    let mut cur = out_dir.to_path_buf();
+    let parts: Vec<&str> = rel.split('/').collect();
+    for seg in &parts[..parts.len().saturating_sub(1)] {
+        cur.push(seg);
+        if let Ok(meta) = fs::symlink_metadata(&cur) {
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "refusing to traverse pre-existing symlink directory '{}' while extracting '{rel}'",
+                    cur.display()
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -487,6 +540,7 @@ fn extract_cpio_stream<R: Read>(
         if should_extract {
             let rel = sanitized.expect("should_extract implies Some(rel)");
             let dest = out_dir.join(&rel);
+            check_no_symlink_ancestors(out_dir, &rel)?;
             if is_dir {
                 fs::create_dir_all(&dest)
                     .map_err(|e| format!("mkdir '{}': {e}", dest.display()))?;
@@ -501,7 +555,7 @@ fn extract_cpio_stream<R: Read>(
                     .map_err(|e| format!("read symlink target: {e}"))?;
                 let target = String::from_utf8(target_buf)
                     .map_err(|e| format!("invalid UTF-8 symlink target: {e}"))?;
-                validate_symlink_target(&target)?;
+                validate_symlink_target(out_dir, &rel, &target)?;
                 ensure_parent_dir(&dest)?;
                 create_symlink(&target, &dest)?;
                 extracted_files += 1;
@@ -572,9 +626,14 @@ fn xip_extract_impl(spec: &XipExtractSpec) -> Result<(usize, Vec<String>), Strin
         .map_err(|e| format!("read XAR TOC: {e}"))?;
 
     let mut toc_xml = Vec::with_capacity(toc_len_uncompressed as usize);
+    const MAX_TOC_UNCOMPRESSED: u64 = 256 * 1024 * 1024;
     ZlibDecoder::new(Cursor::new(&toc_compressed))
+        .take(MAX_TOC_UNCOMPRESSED + 1)
         .read_to_end(&mut toc_xml)
         .map_err(|e| format!("decompress XAR TOC: {e}"))?;
+    if (toc_xml.len() as u64) > MAX_TOC_UNCOMPRESSED {
+        return Err("decompressed XAR TOC exceeds 256 MiB safety limit".to_string());
+    }
 
     let (content_rel_off, content_len, is_gzip) = parse_xar_content_entry(&toc_xml)?;
     let heap_start = (header_size as u64) + toc_len_compressed;
@@ -693,6 +752,12 @@ mod tests {
         );
         push_cpio_odc_entry(
             &mut cpio,
+            "./Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Cocoa.framework/Versions/A/Headers/Cocoa.h",
+            0o100644,
+            b"// Cocoa\n",
+        );
+        push_cpio_odc_entry(
+            &mut cpio,
             "./Xcode.app/Contents/MacOS/Xcode",
             0o100755,
             b"HUGE_IDE_BINARY_SHOULD_BE_SKIPPED",
@@ -710,11 +775,15 @@ mod tests {
         })
         .unwrap();
 
-        assert_eq!(count, 3);
-        assert_eq!(sdks.len(), 1);
-        assert!(sdks[0].ends_with("iPhoneOS.sdk"));
+        assert_eq!(count, 4);
+        assert_eq!(sdks.len(), 2);
+        assert!(sdks.iter().any(|s| s.ends_with("iPhoneOS.sdk")));
+        assert!(sdks.iter().any(|s| s.ends_with("MacOSX.sdk")));
         assert!(out_dir
             .join("Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/SDKSettings.json")
+            .is_file());
+        assert!(out_dir
+            .join("Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk/System/Library/Frameworks/Cocoa.framework/Versions/A/Headers/Cocoa.h")
             .is_file());
         assert!(out_dir
             .join("Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/usr/lib/libSystem.B.tbd")
@@ -734,6 +803,20 @@ mod tests {
         })
         .unwrap_err();
         assert!(err.contains(".."));
+
+        // Relative symlink escaping out_dir must also be rejected
+        let mut bad_sym_cpio = Vec::new();
+        push_cpio_odc_entry(&mut bad_sym_cpio, "sub/escape_link", 0o120777, b"../../outside");
+        push_cpio_odc_entry(&mut bad_sym_cpio, "TRAILER!!!", 0o100644, &[]);
+        let bad_sym_xip = dir.join("bad_sym.xip");
+        fs::write(&bad_sym_xip, build_synthetic_xip(&bad_sym_cpio, false)).unwrap();
+        let sym_err = xip_extract_impl(&XipExtractSpec {
+            xip_path: bad_sym_xip.to_string_lossy().into_owned(),
+            out_dir: dir.join("bad_sym_out").to_string_lossy().into_owned(),
+            slim: false,
+        })
+        .unwrap_err();
+        assert!(sym_err.contains("escapes extraction root"));
 
         let _ = fs::remove_dir_all(&dir);
     }

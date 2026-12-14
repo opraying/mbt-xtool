@@ -54,8 +54,14 @@ fn into_raw_bytes(bytes: Vec<u8>, out_len: *mut usize) -> *mut u8 {
 }
 
 pub(crate) fn return_json<T: Serialize>(value: &T, out_len: *mut usize) -> *mut u8 {
-    let json = serde_json::to_vec(value)
-        .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"json serialize error: {e}"}}"#).into_bytes());
+    let json = serde_json::to_vec(value).unwrap_or_else(|e| {
+        serde_json::json!({
+            "ok": false,
+            "error": format!("json serialize error: {e}")
+        })
+        .to_string()
+        .into_bytes()
+    });
     into_raw_bytes(json, out_len)
 }
 
@@ -67,6 +73,45 @@ struct ErrorResp<'a> {
 
 pub(crate) fn return_err(msg: &str, out_len: *mut usize) -> *mut u8 {
     return_json(&ErrorResp { ok: false, error: msg }, out_len)
+}
+
+fn panic_payload_string(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_string()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        "unknown panic".to_string()
+    }
+}
+
+pub(crate) fn ffi_guard<F: FnOnce() -> *mut u8>(out_len: *mut usize, f: F) -> *mut u8 {
+    if out_len.is_null() {
+        return ptr::null_mut();
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(p) => p,
+        Err(payload) => return_err(
+            &format!("internal panic in xtool_core: {}", panic_payload_string(payload)),
+            out_len,
+        ),
+    }
+}
+
+fn ffi_guard_bin<F: FnOnce() -> *mut u8>(out_len: *mut usize, f: F) -> *mut u8 {
+    if out_len.is_null() {
+        return ptr::null_mut();
+    }
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(p) => p,
+        Err(payload) => {
+            let mut v = vec![0u8];
+            v.extend_from_slice(
+                format!("internal panic in xtool_core: {}", panic_payload_string(payload)).as_bytes(),
+            );
+            into_raw_bytes(v, out_len)
+        }
+    }
 }
 
 /// Returns a null-terminated static C string identifying the crate version.
@@ -81,10 +126,10 @@ pub extern "C" fn xtool_core_free(ptr: *mut u8, len: usize) {
     if ptr.is_null() {
         return;
     }
-    unsafe {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         let slice_ptr = ptr::slice_from_raw_parts_mut(ptr, len);
         drop(Box::from_raw(slice_ptr));
-    }
+    }));
 }
 
 // ---------------------------------------------------------------------------
@@ -104,22 +149,21 @@ pub extern "C" fn xtool_sha256_file(
     path_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(path_ptr, path_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let path_str = match std::str::from_utf8(bytes) {
-        Ok(s) if !s.is_empty() => s,
-        Ok(_) => return return_err("empty path", out_len),
-        Err(e) => return return_err(&format!("invalid UTF-8 path: {e}"), out_len),
-    };
-    match sha256_file_impl(Path::new(path_str)) {
-        Ok(hex) => return_json(&Sha256OkResp { ok: true, sha256: hex }, out_len),
-        Err(e) => return_err(&e, out_len),
-    }
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(path_ptr, path_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let path_str = match std::str::from_utf8(bytes) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return return_err("empty path", out_len),
+            Err(e) => return return_err(&format!("invalid UTF-8 path: {e}"), out_len),
+        };
+        match sha256_file_impl(Path::new(path_str)) {
+            Ok(hex) => return_json(&Sha256OkResp { ok: true, sha256: hex }, out_len),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 fn sha256_file_impl(path: &Path) -> Result<String, String> {
@@ -403,21 +447,20 @@ pub extern "C" fn xtool_zip_pack(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: ZipPackSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid zip spec JSON: {e}"), out_len),
-    };
-    match zip_pack_impl(spec) {
-        Ok(out_path) => return_json(&OutPathOkResp { ok: true, out_path }, out_len),
-        Err(e) => return_err(&e, out_len),
-    }
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: ZipPackSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid zip spec JSON: {e}"), out_len),
+        };
+        match zip_pack_impl(spec) {
+            Ok(out_path) => return_json(&OutPathOkResp { ok: true, out_path }, out_len),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 fn zip_pack_impl(spec: ZipPackSpec) -> Result<String, String> {
@@ -427,11 +470,13 @@ fn zip_pack_impl(spec: ZipPackSpec) -> Result<String, String> {
     let out_path = PathBuf::from(&spec.out_path);
     ensure_parent_dir(&out_path)?;
 
-    let override_names: BTreeSet<String> = spec
-        .entries
-        .iter()
-        .map(|e| e.archive_path.trim_start_matches('/').to_string())
-        .collect();
+    let mut override_names: BTreeSet<String> = BTreeSet::new();
+    let mut validated_entries: Vec<(&ZipEntrySpec, String)> = Vec::with_capacity(spec.entries.len());
+    for entry in &spec.entries {
+        let clean = normalize_rel_path(&entry.archive_path)?;
+        override_names.insert(clean.clone());
+        validated_entries.push((entry, clean));
+    }
 
     let mut buffer = Cursor::new(Vec::new());
     {
@@ -447,8 +492,11 @@ fn zip_pack_impl(spec: ZipPackSpec) -> Result<String, String> {
                 let mut entry = archive
                     .by_index(idx)
                     .map_err(|e| format!("read merge zip entry {idx}: {e}"))?;
-                let name = entry.name().trim_start_matches('/').to_string();
-                if name.is_empty() || entry.is_dir() || override_names.contains(&name) {
+                if entry.is_dir() {
+                    continue;
+                }
+                let name = normalize_rel_path(entry.name())?;
+                if override_names.contains(&name) {
                     continue;
                 }
                 let mut data = Vec::new();
@@ -479,11 +527,7 @@ fn zip_pack_impl(spec: ZipPackSpec) -> Result<String, String> {
             }
         }
 
-        for entry in &spec.entries {
-            let name = entry.archive_path.trim_start_matches('/');
-            if name.is_empty() {
-                return Err("archive_path must not be empty".to_string());
-            }
+        for (entry, name) in validated_entries {
             if entry.align > u16::MAX as u32 {
                 return Err(format!("align {} exceeds u16::MAX (65535)", entry.align));
             }
@@ -506,7 +550,7 @@ fn zip_pack_impl(spec: ZipPackSpec) -> Result<String, String> {
                 opts = opts.with_alignment(entry.align as u16);
             }
             writer
-                .start_file(name, opts)
+                .start_file(&name, opts)
                 .map_err(|e| format!("zip start_file '{name}': {e}"))?;
             writer
                 .write_all(&data)
@@ -570,24 +614,26 @@ pub extern "C" fn xtool_deb_pack(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: DebPackSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid deb spec JSON: {e}"), out_len),
-    };
-    match deb_pack_impl(spec) {
-        Ok(out_path) => return_json(&OutPathOkResp { ok: true, out_path }, out_len),
-        Err(e) => return_err(&e, out_len),
-    }
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: DebPackSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid deb spec JSON: {e}"), out_len),
+        };
+        match deb_pack_impl(spec) {
+            Ok(out_path) => return_json(&OutPathOkResp { ok: true, out_path }, out_len),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 fn normalize_rel_path(p: &str) -> Result<String, String> {
+    if p.contains('\0') || p.contains('\\') {
+        return Err(format!("invalid character in archive entry path '{p}'"));
+    }
     let trimmed = p.trim().trim_start_matches("./").trim_start_matches('/');
     if trimmed.is_empty() {
         return Err("archive entry path must not be empty".to_string());
@@ -598,6 +644,13 @@ fn normalize_rel_path(p: &str) -> Result<String, String> {
         }
     }
     Ok(trimmed.to_string())
+}
+
+fn validate_single_line_control_field(value: &str, field: &str) -> Result<(), String> {
+    if value.contains('\n') || value.contains('\r') || value.contains('\0') {
+        return Err(format!("deb {field} must not contain newlines or NUL"));
+    }
+    Ok(())
 }
 
 fn append_tar_dir(builder: &mut tar::Builder<GzEncoder<Vec<u8>>>, path: &str) -> Result<(), String> {
@@ -664,6 +717,11 @@ fn deb_pack_impl(spec: DebPackSpec) -> Result<String, String> {
     if spec.arch.is_empty() {
         return Err("arch must not be empty".to_string());
     }
+    validate_single_line_control_field(&spec.package, "package")?;
+    validate_single_line_control_field(&spec.version, "version")?;
+    validate_single_line_control_field(&spec.arch, "arch")?;
+    validate_single_line_control_field(&spec.maintainer, "maintainer")?;
+    validate_single_line_control_field(&spec.depends, "depends")?;
 
     let out_path = PathBuf::from(&spec.out_path);
     ensure_parent_dir(&out_path)?;
@@ -809,21 +867,20 @@ pub extern "C" fn xtool_targz_pack(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: TarGzPackSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid targz spec JSON: {e}"), out_len),
-    };
-    match targz_pack_impl(spec) {
-        Ok(out_path) => return_json(&OutPathOkResp { ok: true, out_path }, out_len),
-        Err(e) => return_err(&e, out_len),
-    }
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: TarGzPackSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid targz spec JSON: {e}"), out_len),
+        };
+        match targz_pack_impl(spec) {
+            Ok(out_path) => return_json(&OutPathOkResp { ok: true, out_path }, out_len),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 fn targz_pack_impl(spec: TarGzPackSpec) -> Result<String, String> {
@@ -881,6 +938,7 @@ enum FsOpReq {
     Exists { path: String },
     IsDir { path: String },
     IsFile { path: String },
+    IsSymlink { path: String },
     MkdirAll { path: String },
     RemoveAll { path: String },
     ReadText { path: String },
@@ -929,45 +987,48 @@ pub extern "C" fn xtool_fs_op(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let req: FsOpReq = match serde_json::from_slice(bytes) {
-        Ok(r) => r,
-        Err(e) => return return_err(&format!("invalid fs_op JSON: {e}"), out_len),
-    };
-    match req {
-        FsOpReq::Exists { path } => {
-            return_json(&BoolResp { ok: true, value: Path::new(&path).exists() }, out_len)
-        }
-        FsOpReq::IsDir { path } => {
-            return_json(&BoolResp { ok: true, value: Path::new(&path).is_dir() }, out_len)
-        }
-        FsOpReq::IsFile { path } => {
-            return_json(&BoolResp { ok: true, value: Path::new(&path).is_file() }, out_len)
-        }
-        FsOpReq::MkdirAll { path } => match fs::create_dir_all(&path) {
-            Ok(()) => return_json(&OkResp { ok: true }, out_len),
-            Err(e) => return_err(&format!("mkdir_all '{path}': {e}"), out_len),
-        },
-        FsOpReq::RemoveAll { path } => {
-            let p = Path::new(&path);
-            let res = if !p.exists() {
-                Ok(())
-            } else if p.is_dir() {
-                fs::remove_dir_all(p)
-            } else {
-                fs::remove_file(p)
-            };
-            match res {
-                Ok(()) => return_json(&OkResp { ok: true }, out_len),
-                Err(e) => return_err(&format!("remove_all '{path}': {e}"), out_len),
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let req: FsOpReq = match serde_json::from_slice(bytes) {
+            Ok(r) => r,
+            Err(e) => return return_err(&format!("invalid fs_op JSON: {e}"), out_len),
+        };
+        match req {
+            FsOpReq::Exists { path } => {
+                return_json(&BoolResp { ok: true, value: Path::new(&path).exists() }, out_len)
             }
-        }
+            FsOpReq::IsDir { path } => {
+                return_json(&BoolResp { ok: true, value: Path::new(&path).is_dir() }, out_len)
+            }
+            FsOpReq::IsFile { path } => {
+                return_json(&BoolResp { ok: true, value: Path::new(&path).is_file() }, out_len)
+            }
+            FsOpReq::IsSymlink { path } => {
+                let is_sym = fs::symlink_metadata(&path)
+                    .map(|m| m.file_type().is_symlink())
+                    .unwrap_or(false);
+                return_json(&BoolResp { ok: true, value: is_sym }, out_len)
+            }
+            FsOpReq::MkdirAll { path } => match fs::create_dir_all(&path) {
+                Ok(()) => return_json(&OkResp { ok: true }, out_len),
+                Err(e) => return_err(&format!("mkdir_all '{path}': {e}"), out_len),
+            },
+            FsOpReq::RemoveAll { path } => {
+                let p = Path::new(&path);
+                let res = match fs::symlink_metadata(p) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+                    Err(e) => Err(e),
+                    Ok(meta) if meta.file_type().is_dir() => fs::remove_dir_all(p),
+                    Ok(_) => fs::remove_file(p),
+                };
+                match res {
+                    Ok(()) => return_json(&OkResp { ok: true }, out_len),
+                    Err(e) => return_err(&format!("remove_all '{path}': {e}"), out_len),
+                }
+            }
         FsOpReq::ReadText { path } => match fs::read_to_string(&path) {
             Ok(text) => return_json(&TextResp { ok: true, text }, out_len),
             Err(e) => return_err(&format!("read_text '{path}': {e}"), out_len),
@@ -988,11 +1049,22 @@ pub extern "C" fn xtool_fs_op(
             return_json(&OkResp { ok: true }, out_len)
         }
         FsOpReq::CopyFile { src, dst, mode } => {
+            let src_p = Path::new(&src);
             let dst_p = Path::new(&dst);
+            if let Ok(meta) = fs::symlink_metadata(dst_p) {
+                if meta.file_type().is_symlink() {
+                    let _ = fs::remove_file(dst_p);
+                }
+            }
+            if let (Ok(cs), Ok(cd)) = (fs::canonicalize(src_p), fs::canonicalize(dst_p)) {
+                if cs == cd {
+                    return return_json(&OkResp { ok: true }, out_len);
+                }
+            }
             if let Err(e) = ensure_parent_dir(dst_p) {
                 return return_err(&e, out_len);
             }
-            if let Err(e) = fs::copy(&src, dst_p) {
+            if let Err(e) = fs::copy(src_p, dst_p) {
                 return return_err(&format!("copy_file '{src}' -> '{dst}': {e}"), out_len);
             }
             if let Some(m) = mode {
@@ -1020,6 +1092,7 @@ pub extern "C" fn xtool_fs_op(
             Err(e) => return_err(&format!("list_dir '{path}': {e}"), out_len),
         },
     }
+    })
 }
 
 #[cfg(unix)]
@@ -1041,43 +1114,42 @@ pub extern "C" fn xtool_read_bytes(
     path_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(path_ptr, path_len) } {
-        Ok(b) => b,
-        Err(e) => {
-            let mut v = vec![0u8];
-            v.extend_from_slice(e.as_bytes());
-            return into_raw_bytes(v, out_len);
+    ffi_guard_bin(out_len, || {
+        let bytes = match unsafe { slice_from_raw(path_ptr, path_len) } {
+            Ok(b) => b,
+            Err(e) => {
+                let mut v = vec![0u8];
+                v.extend_from_slice(e.as_bytes());
+                return into_raw_bytes(v, out_len);
+            }
+        };
+        let path_str = match std::str::from_utf8(bytes) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => {
+                let mut v = vec![0u8];
+                v.extend_from_slice(b"empty path");
+                return into_raw_bytes(v, out_len);
+            }
+            Err(e) => {
+                let mut v = vec![0u8];
+                v.extend_from_slice(format!("invalid UTF-8 path: {e}").as_bytes());
+                return into_raw_bytes(v, out_len);
+            }
+        };
+        match fs::read(path_str) {
+            Ok(data) => {
+                let mut v = Vec::with_capacity(1 + data.len());
+                v.push(1u8);
+                v.extend_from_slice(&data);
+                into_raw_bytes(v, out_len)
+            }
+            Err(e) => {
+                let mut v = vec![0u8];
+                v.extend_from_slice(format!("read '{path_str}': {e}").as_bytes());
+                into_raw_bytes(v, out_len)
+            }
         }
-    };
-    let path_str = match std::str::from_utf8(bytes) {
-        Ok(s) if !s.is_empty() => s,
-        Ok(_) => {
-            let mut v = vec![0u8];
-            v.extend_from_slice(b"empty path");
-            return into_raw_bytes(v, out_len);
-        }
-        Err(e) => {
-            let mut v = vec![0u8];
-            v.extend_from_slice(format!("invalid UTF-8 path: {e}").as_bytes());
-            return into_raw_bytes(v, out_len);
-        }
-    };
-    match fs::read(path_str) {
-        Ok(data) => {
-            let mut v = Vec::with_capacity(1 + data.len());
-            v.push(1u8);
-            v.extend_from_slice(&data);
-            into_raw_bytes(v, out_len)
-        }
-        Err(e) => {
-            let mut v = vec![0u8];
-            v.extend_from_slice(format!("read '{path_str}': {e}").as_bytes());
-            into_raw_bytes(v, out_len)
-        }
-    }
+    })
 }
 
 /// Writes raw file bytes; returns JSON `{"ok":true}` or `{"ok":false,"error":"..."}`.
@@ -1089,30 +1161,29 @@ pub extern "C" fn xtool_write_bytes(
     data_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let path_bytes = match unsafe { slice_from_raw(path_ptr, path_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let data = match unsafe { slice_from_raw(data_ptr, data_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let path_str = match std::str::from_utf8(path_bytes) {
-        Ok(s) if !s.is_empty() => s,
-        Ok(_) => return return_err("empty path", out_len),
-        Err(e) => return return_err(&format!("invalid UTF-8 path: {e}"), out_len),
-    };
-    let p = Path::new(path_str);
-    if let Err(e) = ensure_parent_dir(p) {
-        return return_err(&e, out_len);
-    }
-    match fs::write(p, data) {
-        Ok(()) => return_json(&OkResp { ok: true }, out_len),
-        Err(e) => return_err(&format!("write '{path_str}': {e}"), out_len),
-    }
+    ffi_guard(out_len, || {
+        let path_bytes = match unsafe { slice_from_raw(path_ptr, path_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let data = match unsafe { slice_from_raw(data_ptr, data_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let path_str = match std::str::from_utf8(path_bytes) {
+            Ok(s) if !s.is_empty() => s,
+            Ok(_) => return return_err("empty path", out_len),
+            Err(e) => return return_err(&format!("invalid UTF-8 path: {e}"), out_len),
+        };
+        let p = Path::new(path_str);
+        if let Err(e) = ensure_parent_dir(p) {
+            return return_err(&e, out_len);
+        }
+        match fs::write(p, data) {
+            Ok(()) => return_json(&OkResp { ok: true }, out_len),
+            Err(e) => return_err(&format!("write '{path_str}': {e}"), out_len),
+        }
+    })
 }
 
 #[derive(Deserialize)]
@@ -1140,49 +1211,48 @@ pub extern "C" fn xtool_exec(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let req: ExecReq = match serde_json::from_slice(bytes) {
-        Ok(r) => r,
-        Err(e) => return return_err(&format!("invalid exec JSON: {e}"), out_len),
-    };
-    if req.program.is_empty() {
-        return return_err("program must not be empty", out_len);
-    }
-    let mut cmd = Command::new(&req.program);
-    cmd.args(&req.args);
-    if let Some(cwd) = &req.cwd {
-        if !cwd.is_empty() {
-            cmd.current_dir(cwd);
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let req: ExecReq = match serde_json::from_slice(bytes) {
+            Ok(r) => r,
+            Err(e) => return return_err(&format!("invalid exec JSON: {e}"), out_len),
+        };
+        if req.program.is_empty() {
+            return return_err("program must not be empty", out_len);
         }
-    }
-    if let Some(env_map) = &req.env {
-        for (k, v) in env_map {
-            cmd.env(k, v);
+        let mut cmd = Command::new(&req.program);
+        cmd.args(&req.args);
+        if let Some(cwd) = &req.cwd {
+            if !cwd.is_empty() {
+                cmd.current_dir(cwd);
+            }
         }
-    }
-    match cmd.output() {
-        Ok(out) => {
-            let exit_code = out.status.code().unwrap_or(-1);
-            let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
-            let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-            return_json(
-                &ExecResp {
-                    ok: true,
-                    exit_code,
-                    stdout,
-                    stderr,
-                },
-                out_len,
-            )
+        if let Some(env_map) = &req.env {
+            for (k, v) in env_map {
+                cmd.env(k, v);
+            }
         }
-        Err(e) => return_err(&format!("spawn '{}': {e}", req.program), out_len),
-    }
+        match cmd.output() {
+            Ok(out) => {
+                let exit_code = out.status.code().unwrap_or(-1);
+                let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+                let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+                return_json(
+                    &ExecResp {
+                        ok: true,
+                        exit_code,
+                        stdout,
+                        stderr,
+                    },
+                    out_len,
+                )
+            }
+            Err(e) => return_err(&format!("spawn '{}': {e}", req.program), out_len),
+        }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1202,6 +1272,8 @@ struct IconGenerateSpec {
     web_dir: Option<String>,
     #[serde(default)]
     ios_icon_dir: Option<String>,
+    #[serde(default)]
+    msix_icon_dir: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1216,21 +1288,20 @@ pub extern "C" fn xtool_icon_generate(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: IconGenerateSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid icon spec JSON: {e}"), out_len),
-    };
-    match icon_generate_impl(spec) {
-        Ok(files) => return_json(&IconGenerateResp { ok: true, files }, out_len),
-        Err(e) => return_err(&e, out_len),
-    }
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: IconGenerateSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid icon spec JSON: {e}"), out_len),
+        };
+        match icon_generate_impl(spec) {
+            Ok(files) => return_json(&IconGenerateResp { ok: true, files }, out_len),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 fn render_png_size(
@@ -1377,10 +1448,24 @@ fn icon_generate_impl(spec: IconGenerateSpec) -> Result<Vec<String>, String> {
             ("AppIcon-60x60@2x.png", 120),
             ("AppIcon-60x60@3x.png", 180),
             ("AppIcon-76x76@2x.png", 152),
+            ("AppIcon-83.5x83.5@2x.png", 167),
             ("AppIcon-1024x1024.png", 1024),
         ];
         let base = Path::new(ios_dir);
         for &(name, sz) in IOS_SIZES {
+            let png = render_png_size(&src_rgba, sz, &mut cache)?;
+            write_icon_file(&base.join(name), &png, &mut files)?;
+        }
+    }
+
+    if let Some(msix_dir) = spec.msix_icon_dir.as_deref().filter(|s| !s.is_empty()) {
+        const MSIX_SIZES: &[(&str, u32)] = &[
+            ("StoreLogo.png", 50),
+            ("Square44x44Logo.png", 44),
+            ("Square150x150Logo.png", 150),
+        ];
+        let base = Path::new(msix_dir);
+        for &(name, sz) in MSIX_SIZES {
             let png = render_png_size(&src_rgba, sz, &mut cache)?;
             write_icon_file(&base.join(name), &png, &mut files)?;
         }
@@ -1430,23 +1515,22 @@ pub extern "C" fn xtool_msix_pack(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: MsixPackSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid msix spec JSON: {e}"), out_len),
-    };
-    match msix_pack_impl(spec) {
-        Ok((out_path, sha256)) => {
-            return_json(&OutPathShaResp { ok: true, out_path, sha256 }, out_len)
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: MsixPackSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid msix spec JSON: {e}"), out_len),
+        };
+        match msix_pack_impl(spec) {
+            Ok((out_path, sha256)) => {
+                return_json(&OutPathShaResp { ok: true, out_path, sha256 }, out_len)
+            }
+            Err(e) => return_err(&e, out_len),
         }
-        Err(e) => return_err(&e, out_len),
-    }
+    })
 }
 
 fn normalize_msix_version(version: &str) -> Result<String, String> {
@@ -1620,10 +1704,7 @@ fn build_appx_blockmap(files: &BTreeMap<String, Vec<u8>>) -> String {
         for chunk in data.chunks(BLOCK_SIZE) {
             let digest = Sha256::digest(chunk);
             let hash_b64 = encode_base64(&digest);
-            xml.push_str(&format!(
-                "    <Block Hash=\"{hash_b64}\" Size=\"{}\" />\n",
-                chunk.len()
-            ));
+            xml.push_str(&format!("    <Block Hash=\"{hash_b64}\" />\n"));
         }
         xml.push_str("  </File>\n");
     }
@@ -1709,6 +1790,22 @@ fn msix_pack_impl(spec: MsixPackSpec) -> Result<(String, String), String> {
         payload_and_manifest.insert(rel, data);
     }
 
+    let placeholder_logos = [
+        ("Assets/StoreLogo.png", 50u32),
+        ("Assets/Square44x44Logo.png", 44u32),
+        ("Assets/Square150x150Logo.png", 150u32),
+    ];
+    for &(asset_path, sz) in &placeholder_logos {
+        if !payload_and_manifest.contains_key(asset_path) {
+            let img = image::RgbaImage::from_pixel(sz, sz, image::Rgba([32, 80, 160, 255]));
+            let mut png_bytes = Vec::new();
+            DynamicImage::ImageRgba8(img)
+                .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+                .map_err(|e| format!("encode default {asset_path}: {e}"))?;
+            payload_and_manifest.insert(asset_path.to_string(), png_bytes);
+        }
+    }
+
     let manifest_xml = build_appx_manifest(&spec, &version_4part, arch);
     payload_and_manifest.insert("AppxManifest.xml".to_string(), manifest_xml.into_bytes());
 
@@ -1725,7 +1822,7 @@ fn msix_pack_impl(spec: MsixPackSpec) -> Result<(String, String), String> {
         let fixed_dt = fixed_zip_datetime();
         for (name, data) in &all_zip_files {
             let opts = SimpleFileOptions::default()
-                .compression_method(CompressionMethod::Deflated)
+                .compression_method(CompressionMethod::Stored)
                 .last_modified_time(fixed_dt)
                 .unix_permissions(0o644);
             writer
@@ -1795,23 +1892,22 @@ pub extern "C" fn xtool_rpm_pack(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: RpmPackSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid rpm spec JSON: {e}"), out_len),
-    };
-    match rpm_pack_impl(spec) {
-        Ok((out_path, sha256)) => {
-            return_json(&OutPathShaResp { ok: true, out_path, sha256 }, out_len)
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: RpmPackSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid rpm spec JSON: {e}"), out_len),
+        };
+        match rpm_pack_impl(spec) {
+            Ok((out_path, sha256)) => {
+                return_json(&OutPathShaResp { ok: true, out_path, sha256 }, out_len)
+            }
+            Err(e) => return_err(&e, out_len),
         }
-        Err(e) => return_err(&e, out_len),
-    }
+    })
 }
 
 fn rpm_pack_impl(spec: RpmPackSpec) -> Result<(String, String), String> {
@@ -1925,29 +2021,28 @@ pub extern "C" fn xtool_appimage_pack(
     spec_len: usize,
     out_len: *mut usize,
 ) -> *mut u8 {
-    if out_len.is_null() {
-        return ptr::null_mut();
-    }
-    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
-        Ok(b) => b,
-        Err(e) => return return_err(e, out_len),
-    };
-    let spec: AppImagePackSpec = match serde_json::from_slice(bytes) {
-        Ok(s) => s,
-        Err(e) => return return_err(&format!("invalid appimage spec JSON: {e}"), out_len),
-    };
-    match appimage_pack_impl(spec) {
-        Ok((out_path, sha256, has_runtime)) => return_json(
-            &AppImageOkResp {
-                ok: true,
-                out_path,
-                sha256,
-                has_runtime,
-            },
-            out_len,
-        ),
-        Err(e) => return_err(&e, out_len),
-    }
+    ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: AppImagePackSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid appimage spec JSON: {e}"), out_len),
+        };
+        match appimage_pack_impl(spec) {
+            Ok((out_path, sha256, has_runtime)) => return_json(
+                &AppImageOkResp {
+                    ok: true,
+                    out_path,
+                    sha256,
+                    has_runtime,
+                },
+                out_len,
+            ),
+            Err(e) => return_err(&e, out_len),
+        }
+    })
 }
 
 enum AppImageNodeData {
@@ -2132,6 +2227,7 @@ mod tests {
         let android_dir = dir.join("android_res");
         let web_dir = dir.join("web");
         let ios_dir = dir.join("ios");
+        let msix_dir = dir.join("msix");
 
         let files = icon_generate_impl(IconGenerateSpec {
             src_png: src_png.to_string_lossy().into_owned(),
@@ -2140,10 +2236,11 @@ mod tests {
             android_res_dir: Some(android_dir.to_string_lossy().into_owned()),
             web_dir: Some(web_dir.to_string_lossy().into_owned()),
             ios_icon_dir: Some(ios_dir.to_string_lossy().into_owned()),
+            msix_icon_dir: Some(msix_dir.to_string_lossy().into_owned()),
         })
         .unwrap();
 
-        assert_eq!(files.len(), 1 + 1 + 5 + 4 + 4);
+        assert_eq!(files.len(), 1 + 1 + 5 + 4 + 5 + 3);
         let ico_bytes = fs::read(&ico_path).unwrap();
         assert_eq!(&ico_bytes[0..4], &[0, 0, 1, 0]);
         assert_eq!(u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]), 7);
@@ -2160,7 +2257,11 @@ mod tests {
 
         assert!(android_dir.join("mipmap-xxxhdpi/ic_launcher.png").is_file());
         assert!(web_dir.join("favicon.ico").is_file());
+        assert!(ios_dir.join("AppIcon-83.5x83.5@2x.png").is_file());
         assert!(ios_dir.join("AppIcon-1024x1024.png").is_file());
+        assert!(msix_dir.join("StoreLogo.png").is_file());
+        assert!(msix_dir.join("Square44x44Logo.png").is_file());
+        assert!(msix_dir.join("Square150x150Logo.png").is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2232,8 +2333,15 @@ mod tests {
             .unwrap();
         let expected_b1 = encode_base64(&Sha256::digest(&payload_70kb[..65536]));
         let expected_b2 = encode_base64(&Sha256::digest(&payload_70kb[65536..]));
-        assert!(blockmap.contains(&format!("Hash=\"{expected_b1}\" Size=\"65536\"")));
-        assert!(blockmap.contains(&format!("Hash=\"{expected_b2}\" Size=\"4464\"")));
+        assert!(blockmap.contains(&format!("Hash=\"{expected_b1}\" />")));
+        assert!(blockmap.contains(&format!("Hash=\"{expected_b2}\" />")));
+        assert!(archive.by_name("Assets/StoreLogo.png").is_ok());
+        assert!(archive.by_name("Assets/Square44x44Logo.png").is_ok());
+        assert!(archive.by_name("Assets/Square150x150Logo.png").is_ok());
+        {
+            let demo_entry = archive.by_name("bin/demo.exe").unwrap();
+            assert_eq!(demo_entry.compression(), CompressionMethod::Stored);
+        }
 
         let mut ctypes = String::new();
         archive

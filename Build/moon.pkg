@@ -1,8 +1,10 @@
 import {
-  "opraying/mbt-xtool/Shim",
+  "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
   "moonbitlang/core/env",
+  "opraying/mbt-xtool/CoreFfi",
+  "opraying/mbt-xtool/Shim",
 }
 
 import {

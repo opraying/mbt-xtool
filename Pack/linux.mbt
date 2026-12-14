@@ -74,22 +74,27 @@ pub fn LinuxPackSpec::new(
 ///|
 fn normalize_deb_pkg_name(raw : String) -> String {
   let buf = StringBuilder()
+  let mut started = false
   for ch in raw {
-    if (ch >= 'a' && ch <= 'z') ||
-      (ch >= '0' && ch <= '9') ||
-      ch == '+' ||
-      ch == '.' ||
-      ch == '-' {
+    if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
       buf.write_char(ch)
+      started = true
     } else if ch >= 'A' && ch <= 'Z' {
       buf.write_char(Int32::unsafe_to_char(ch.to_int() + 32))
-    } else if ch == '_' || ch == ' ' {
+      started = true
+    } else if started && (ch == '+' || ch == '.' || ch == '-') {
+      buf.write_char(ch)
+    } else if started && (ch == '_' || ch == ' ') {
       buf.write_char('-')
     }
   }
   let res = buf.to_string()
-  if res.is_empty() {
-    "mbt-app"
+  if res.length() < 2 {
+    if res.is_empty() {
+      "mbt-app"
+    } else {
+      "\{res}-app"
+    }
   } else {
     res
   }
@@ -125,29 +130,65 @@ fn resolve_linux_icon(spec : LinuxPackSpec) -> String? {
 }
 
 ///|
+fn sanitize_desktop_line(s : String) -> String {
+  let buf = StringBuilder()
+  for ch in s {
+    if ch == '\n' || ch == '\r' || ch == '\u{0000}' {
+      buf.write_char(' ')
+    } else {
+      buf.write_char(ch)
+    }
+  }
+  buf.to_string().trim().to_owned()
+}
+
+///|
+fn sh_single_quote(s : String) -> String {
+  let buf = StringBuilder()
+  buf.write_char('\'')
+  for ch in s {
+    if ch == '\'' {
+      buf.write_string("'\"'\"'")
+    } else {
+      buf.write_char(ch)
+    }
+  }
+  buf.write_char('\'')
+  buf.to_string()
+}
+
+///|
 pub fn render_linux_desktop(spec : LinuxPackSpec) -> String {
-  let exec_name = if spec.exec_name.is_empty() {
-    sanitize_slug(spec.package_name)
-  } else {
-    spec.exec_name
-  }
-  let icon_name = if spec.desktop_id.is_empty() {
-    sanitize_slug(spec.package_name)
-  } else {
-    spec.desktop_id
-  }
-  let cats = if spec.categories.is_empty() {
-    "Utility;"
-  } else {
-    spec.categories
-  }
+  let exec_name = sanitize_desktop_line(
+    if spec.exec_name.is_empty() {
+      sanitize_slug(spec.package_name)
+    } else {
+      spec.exec_name
+    },
+  )
+  let icon_name = sanitize_desktop_line(
+    if spec.desktop_id.is_empty() {
+      sanitize_slug(spec.package_name)
+    } else {
+      spec.desktop_id
+    },
+  )
+  let cats = sanitize_desktop_line(
+    if spec.categories.is_empty() {
+      "Utility;"
+    } else {
+      spec.categories
+    },
+  )
+  let app_name = sanitize_desktop_line(spec.app_name)
+  let desc = sanitize_desktop_line(spec.description)
   let term_str = if spec.terminal { "true" } else { "false" }
   let buf = StringBuilder()
   buf.write_string("[Desktop Entry]\n")
   buf.write_string("Type=Application\n")
   buf.write_string("Version=1.0\n")
-  buf.write_string("Name=\{spec.app_name}\n")
-  buf.write_string("Comment=\{spec.description}\n")
+  buf.write_string("Name=\{app_name}\n")
+  buf.write_string("Comment=\{desc}\n")
   buf.write_string("Exec=\{exec_name}\n")
   if resolve_linux_icon(spec) is Some(_) {
     buf.write_string("Icon=\{icon_name}\n")
@@ -214,16 +255,22 @@ pub fn pack_linux_deb(spec : LinuxPackSpec) -> PackOutput raise PackError {
 
   let pkg_name = normalize_deb_pkg_name(spec.package_name)
   let deb_arch = normalize_deb_arch(spec.arch)
-  let exec_name = if spec.exec_name.is_empty() {
-    pkg_name
-  } else {
-    spec.exec_name
-  }
-  let desktop_id = if spec.desktop_id.is_empty() {
-    pkg_name
-  } else {
-    spec.desktop_id
-  }
+  let exec_name = validate_filename_segment(
+    if spec.exec_name.is_empty() {
+      pkg_name
+    } else {
+      spec.exec_name
+    },
+    "Linux exec_name",
+  )
+  let desktop_id = validate_filename_segment(
+    if spec.desktop_id.is_empty() {
+      pkg_name
+    } else {
+      spec.desktop_id
+    },
+    "Linux desktop_id",
+  )
 
   let entries : Array[Json] = [
     Json::object({
@@ -318,16 +365,22 @@ pub fn pack_linux_targz(spec : LinuxPackSpec) -> PackOutput raise PackError {
 
   let pkg_name = normalize_deb_pkg_name(spec.package_name)
   let arch_label = if spec.arch.is_empty() { "x86_64" } else { spec.arch }
-  let exec_name = if spec.exec_name.is_empty() {
-    pkg_name
-  } else {
-    spec.exec_name
-  }
-  let desktop_id = if spec.desktop_id.is_empty() {
-    pkg_name
-  } else {
-    spec.desktop_id
-  }
+  let exec_name = validate_filename_segment(
+    if spec.exec_name.is_empty() {
+      pkg_name
+    } else {
+      spec.exec_name
+    },
+    "Linux exec_name",
+  )
+  let desktop_id = validate_filename_segment(
+    if spec.desktop_id.is_empty() {
+      pkg_name
+    } else {
+      spec.desktop_id
+    },
+    "Linux desktop_id",
+  )
   let root_prefix = "\{pkg_name}-\{spec.version}-\{arch_label}"
 
   let entries : Array[Json] = [
@@ -422,16 +475,22 @@ pub fn pack_linux_rpm(spec : LinuxPackSpec) -> PackOutput raise PackError {
 
   let pkg_name = normalize_deb_pkg_name(spec.package_name)
   let rpm_arch = normalize_rpm_arch(spec.arch)
-  let exec_name = if spec.exec_name.is_empty() {
-    pkg_name
-  } else {
-    spec.exec_name
-  }
-  let desktop_id = if spec.desktop_id.is_empty() {
-    pkg_name
-  } else {
-    spec.desktop_id
-  }
+  let exec_name = validate_filename_segment(
+    if spec.exec_name.is_empty() {
+      pkg_name
+    } else {
+      spec.exec_name
+    },
+    "Linux exec_name",
+  )
+  let desktop_id = validate_filename_segment(
+    if spec.desktop_id.is_empty() {
+      pkg_name
+    } else {
+      spec.desktop_id
+    },
+    "Linux desktop_id",
+  )
   let summary = if spec.description.trim().is_empty() {
     spec.app_name
   } else {
@@ -538,22 +597,29 @@ pub fn pack_linux_appimage(spec : LinuxPackSpec) -> PackOutput raise PackError {
 
   let pkg_name = normalize_deb_pkg_name(spec.package_name)
   let arch_label = normalize_rpm_arch(spec.arch)
-  let exec_name = if spec.exec_name.is_empty() {
-    pkg_name
-  } else {
-    spec.exec_name
-  }
-  let desktop_id = if spec.desktop_id.is_empty() {
-    pkg_name
-  } else {
-    spec.desktop_id
-  }
+  let exec_name = validate_filename_segment(
+    if spec.exec_name.is_empty() {
+      pkg_name
+    } else {
+      spec.exec_name
+    },
+    "Linux exec_name",
+  )
+  let desktop_id = validate_filename_segment(
+    if spec.desktop_id.is_empty() {
+      pkg_name
+    } else {
+      spec.desktop_id
+    },
+    "Linux desktop_id",
+  )
 
+  let quoted_exec = sh_single_quote(exec_name)
   let app_run =
     $|#!/bin/sh
     $|HERE="$(dirname "$(readlink -f "$0")")"
     $|export LD_LIBRARY_PATH="$HERE/usr/lib:$LD_LIBRARY_PATH"
-    $|exec "$HERE/usr/bin/\{exec_name}" "$@"
+    $|exec "$HERE/usr/bin/"\{quoted_exec} "$@"
     $|
   let desktop_content = render_linux_desktop(spec)
 

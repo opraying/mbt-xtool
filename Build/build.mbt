@@ -7,6 +7,7 @@ pub(all) struct BuildPlan {
   target : @Shim.TargetTriple
   release : Bool
   min_os : String
+  min_glibc : String
   android_min_sdk : Int32
   stub_libs : Array[String]
   use_ccache : Bool
@@ -20,6 +21,7 @@ pub fn BuildPlan::new(
   target~ : @Shim.TargetTriple,
   release~ : Bool = false,
   min_os~ : String = "",
+  min_glibc~ : String = "2.28",
   android_min_sdk~ : Int32 = 26,
   stub_libs~ : Array[String] = [],
   use_ccache~ : Bool = true,
@@ -30,6 +32,7 @@ pub fn BuildPlan::new(
     target,
     release,
     min_os,
+    min_glibc,
     android_min_sdk,
     stub_libs,
     use_ccache,
@@ -126,7 +129,7 @@ let android26_compat_header : String =
   #|
 
 ///|
-/// Returns the xtool cache root under `$XDG_CACHE_HOME/mbt/xtool` or `$HOME/.cache/mbt/xtool`.
+/// Returns the xtool cache root under `$XDG_CACHE_HOME/mbt/xtool`, `$HOME/.cache/mbt/xtool`, or `$LOCALAPPDATA/mbt/xtool`.
 pub fn cache_root_dir() -> String {
   match @env.get_env_var("XDG_CACHE_HOME") {
     Some(xdg) if xdg.length() > 0 => return join_path(xdg, "mbt/xtool")
@@ -135,6 +138,14 @@ pub fn cache_root_dir() -> String {
   match @env.get_env_var("HOME") {
     Some(home) if home.length() > 0 =>
       return join_path(home, ".cache/mbt/xtool")
+    _ => ()
+  }
+  match @env.get_env_var("LOCALAPPDATA") {
+    Some(lad) if lad.length() > 0 => return join_path(lad, "mbt/xtool")
+    _ => ()
+  }
+  match @env.get_env_var("USERPROFILE") {
+    Some(up) if up.length() > 0 => return join_path(up, ".cache/mbt/xtool")
     _ => ()
   }
   ".cache/mbt/xtool"
@@ -152,7 +163,9 @@ pub fn compute_target_dir(
   let triple_id = @Shim.target_id(target)
   let base_root = match moon_work {
     Some(mw) if mw.length() > 0 =>
-      if mw.has_suffix("/moon.work") || mw == "moon.work" {
+      if mw.has_suffix("/moon.work") ||
+        mw.has_suffix("\\moon.work") ||
+        mw == "moon.work" {
         parent_dir(mw).unwrap_or(project_dir)
       } else {
         mw
@@ -206,6 +219,11 @@ pub fn build_shim_manifest(
         common.push("-isysroot")
         common.push(sdk_or_ndk_path)
       }
+      let link_flags : Array[String] = if ar_bin != "/usr/bin/ar" {
+        ["-fuse-ld=lld"]
+      } else {
+        []
+      }
       {
         target_id: triple_id,
         dumpmachine: dm,
@@ -215,7 +233,7 @@ pub fn build_shim_manifest(
         common_flags: common,
         compile_flags: [],
         runtime_c_flags: [],
-        link_flags: [],
+        link_flags,
         strip_flags: [],
         strip_flag_pairs: [],
         stub_libs: [],
@@ -241,6 +259,11 @@ pub fn build_shim_manifest(
         compile_flags.push("-isystem")
         compile_flags.push(compat_header_path)
       }
+      let link_flags : Array[String] = if ar_bin != "/usr/bin/ar" {
+        ["-fuse-ld=lld"]
+      } else {
+        []
+      }
       {
         target_id: triple_id,
         dumpmachine: dm,
@@ -250,7 +273,7 @@ pub fn build_shim_manifest(
         common_flags: common,
         compile_flags,
         runtime_c_flags: [],
-        link_flags: [],
+        link_flags,
         strip_flags: ["libbacktrace.a"],
         strip_flag_pairs: [],
         stub_libs: [],
@@ -294,17 +317,27 @@ pub fn build_shim_manifest(
       }
     }
     LinuxX86_64 | LinuxArm64 => {
-      let zig_triple = if plan.target == LinuxX86_64 {
-        "x86_64-linux-gnu.2.28"
+      let glibc = if plan.min_glibc.trim().length() > 0 {
+        plan.min_glibc.trim().to_owned()
       } else {
-        "aarch64-linux-gnu.2.28"
+        "2.28"
+      }
+      let cc_prefix_args : Array[String] = if is_zig_path(cc_bin) {
+        let zig_triple = if plan.target == LinuxX86_64 {
+          "x86_64-linux-gnu.\{glibc}"
+        } else {
+          "aarch64-linux-gnu.\{glibc}"
+        }
+        ["cc", "-target", zig_triple]
+      } else {
+        []
       }
       {
         target_id: triple_id,
         dumpmachine: @Shim.target_dumpmachine(plan.target),
         cc_bin,
         ar_bin,
-        cc_prefix_args: ["cc", "-target", zig_triple],
+        cc_prefix_args,
         common_flags: [],
         compile_flags: [
           "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
@@ -423,15 +456,24 @@ pub fn build_shim_manifest(
 
 ///|
 fn is_zig_path(bin : String) -> Bool {
-  bin == "zig" || bin.has_suffix("/zig") || bin.has_suffix("\\zig")
+  let lower = bin.to_lower()
+  lower == "zig" ||
+  lower == "zig.exe" ||
+  lower.has_suffix("/zig") ||
+  lower.has_suffix("\\zig") ||
+  lower.has_suffix("/zig.exe") ||
+  lower.has_suffix("\\zig.exe")
 }
 
 ///|
-/// Creates `<cache>/shims/<triple_id>/{cc,ar,ranlib}` symlinks pointing to `xtool_exe`.
-pub async fn prepare_shim_dir(xtool_exe : String, triple_id : String) -> String {
+/// Creates `<cache>/shims/<triple_id>/{cc,ar,ranlib}` symlinks (or `.exe` copies on Windows) pointing to `xtool_exe`.
+pub async fn prepare_shim_dir(
+  xtool_exe : String,
+  triple_id : String,
+) -> String raise Failure {
   let shim_dir = join_path(join_path(cache_root_dir(), "shims"), triple_id)
   @fs.mkdir(shim_dir, recursive=true, allow_existing=true) catch {
-    _ => ()
+    err => raise Failure::Failure("mkdir '\{shim_dir}': \{err}")
   }
   let resolved_exe = if (@fs.exists(xtool_exe) catch { _ => false }) {
     @fs.realpath(xtool_exe) catch {
@@ -440,10 +482,22 @@ pub async fn prepare_shim_dir(xtool_exe : String, triple_id : String) -> String 
   } else {
     xtool_exe
   }
+  let suffix = if @async.platform is Windows { ".exe" } else { "" }
   for name in ["cc", "ar", "ranlib"] {
-    let link_path = join_path(shim_dir, name)
-    @fs.symlink(target=resolved_exe, link_path, force_symlink=true) catch {
+    let link_path = join_path(shim_dir, "\{name}\{suffix}")
+    @CoreFfi.fs_remove_all(link_path) catch {
       _ => ()
+    }
+    let linked = try {
+      @fs.symlink(target=resolved_exe, link_path, force_symlink=true)
+      true
+    } catch {
+      _ => false
+    }
+    if !linked {
+      @CoreFfi.fs_copy_file(resolved_exe, link_path, mode=493) catch {
+        err => raise Failure::Failure("copy shim '\{link_path}': \{err}")
+      }
     }
   }
   shim_dir
@@ -551,16 +605,37 @@ async fn resolve_moon_bin() -> String {
   if find_in_path("moon") is Some(p) {
     return p
   }
-  match @env.get_env_var("HOME") {
+  let home_opt = match @env.get_env_var("HOME") {
+    Some(h) if h.length() > 0 => Some(h)
+    _ => @env.get_env_var("USERPROFILE")
+  }
+  let exe_name = if @async.platform is Windows { "moon.exe" } else { "moon" }
+  match home_opt {
     Some(home) if home.length() > 0 => {
-      let cand = join_path(home, ".moon/bin/moon")
+      let cand = join_path(home, ".moon/bin/\{exe_name}")
       if is_executable_file(cand) {
         return cand
       }
     }
     _ => ()
   }
-  "moon"
+  exe_name
+}
+
+///|
+fn stable_short_hash(s : String) -> String {
+  let mut h : UInt64 = 14695981039346656037UL
+  for ch in s {
+    h = h ^ ch.to_int().to_uint64()
+    h = h * 1099511628211UL
+  }
+  let digits = "0123456789abcdef"
+  let buf = StringBuilder()
+  for i in 0..<8 {
+    let nibble = ((h >> (i * 4)) & 15UL).to_int()
+    buf.write_char(Int32::unsafe_to_char(digits[nibble].to_int()))
+  }
+  buf.to_string()
 }
 
 ///|
@@ -683,17 +758,35 @@ pub async fn execute_build(
     } else {
       ""
     }
+    let ok = res.exit_code == 0 && !artifact_path.is_empty()
+    let error_msg = if ok {
+      ""
+    } else if res.exit_code == 0 {
+      "moon build exited 0 but produced no artifact in '\{target_dir}'"
+    } else if quiet {
+      let detail = res.stdout_text() catch { _ => "" }
+      let t = detail.trim().to_owned()
+      if t.is_empty() {
+        "moon build failed with exit code \{res.exit_code}"
+      } else {
+        "moon build failed with exit code \{res.exit_code}: \{t}"
+      }
+    } else {
+      "moon build failed with exit code \{res.exit_code}"
+    }
     return {
       target: plan.target,
-      ok: res.exit_code == 0,
-      exit_code: res.exit_code,
+      ok,
+      exit_code: if res.exit_code != 0 {
+        res.exit_code
+      } else if !ok {
+        1
+      } else {
+        0
+      },
       target_dir,
       artifact_path,
-      error_msg: if res.exit_code == 0 {
-        ""
-      } else {
-        "moon build failed with exit code \{res.exit_code}"
-      },
+      error_msg,
     }
   }
 
@@ -710,11 +803,11 @@ pub async fn execute_build(
           plan.target,
           target_dir,
           2,
-          "failed to discover macOS clang/SDK",
+          "failed to discover macOS clang/SDK (set DARWIN_SYSROOT or install Xcode CommandLineTools)",
         )
       }
       extra_env["OBJC2_TARGET"] = "macos"
-      (cc, "/usr/bin/ar", sdk, "")
+      (cc, discover_apple_ar(cc), sdk, "")
     }
     IosArm64 => {
       guard discover_apple_sdk("iphoneos") is Some((cc, sdk)) else {
@@ -722,12 +815,12 @@ pub async fn execute_build(
           plan.target,
           target_dir,
           2,
-          "failed to discover iphoneos clang/SDK",
+          "failed to discover iphoneos clang/SDK (run `sdk extract-xcode` or install Xcode)",
         )
       }
       extra_env["OBJC2_TARGET"] = "ios"
       let ios_shims = ensure_ios_shims_dir()
-      (cc, "/usr/bin/ar", sdk, ios_shims)
+      (cc, discover_apple_ar(cc), sdk, ios_shims)
     }
     IosSimArm64 => {
       guard discover_apple_sdk("iphonesimulator") is Some((cc, sdk)) else {
@@ -735,12 +828,12 @@ pub async fn execute_build(
           plan.target,
           target_dir,
           2,
-          "failed to discover iphonesimulator clang/SDK",
+          "failed to discover iphonesimulator clang/SDK (run `sdk extract-xcode` or install Xcode)",
         )
       }
       extra_env["OBJC2_TARGET"] = "ios-sim"
       let ios_shims = ensure_ios_shims_dir()
-      (cc, "/usr/bin/ar", sdk, ios_shims)
+      (cc, discover_apple_ar(cc), sdk, ios_shims)
     }
     AndroidArm64 | AndroidX86_64 => {
       let api = if plan.android_min_sdk > 0 { plan.android_min_sdk } else { 26 }
@@ -759,27 +852,36 @@ pub async fn execute_build(
       (cc, ar, ndk, hdr)
     }
     LinuxX86_64 | LinuxArm64 => {
-      guard discover_zig() is Some(zig) else {
-        return failed_result(
-          plan.target,
-          target_dir,
-          2,
-          "failed to discover zig for Linux cross-compilation",
-        )
+      let (cc, ar) = match discover_zig() {
+        Some(zig) => (zig, zig)
+        None =>
+          if @async.platform is Linux {
+            match discover_host_linux_cc() {
+              Some(host_cc) =>
+                (host_cc, find_in_path("ar").unwrap_or("/usr/bin/ar"))
+              None =>
+                return failed_result(
+                  plan.target,
+                  target_dir,
+                  2,
+                  "failed to discover zig or host C compiler for Linux build",
+                )
+            }
+          } else {
+            return failed_result(
+              plan.target,
+              target_dir,
+              2,
+              "failed to discover zig for Linux cross-compilation",
+            )
+          }
       }
       extra_env["LINUX_TARGET"] = triple_id
-      (zig, zig, "", "")
+      (cc, ar, "", "")
     }
     WindowsX86_64 | WindowsArm64 => {
       extra_env["WIN32_ARCH"] = @Shim.target_arch(plan.target)
-      let xwin_dir = match @env.get_env_var("XWIN_DIR") {
-        Some(d) if d.length() > 0 => Some(d)
-        _ =>
-          match @env.get_env_var("XWIN_SDK_DIR") {
-            Some(d) if d.length() > 0 => Some(d)
-            _ => None
-          }
-      }
+      let xwin_dir = discover_xwin_dir()
       match xwin_dir {
         Some(xwin) => {
           guard discover_llvm_bin("clang") is Some(clang) else {
@@ -787,7 +889,7 @@ pub async fn execute_build(
               plan.target,
               target_dir,
               2,
-              "XWIN_DIR is set but clang was not found",
+              "xwin sysroot is present at '\{xwin}' but clang was not found",
             )
           }
           let llvm_ar = discover_llvm_bin("llvm-ar").unwrap_or("llvm-ar")
@@ -799,7 +901,7 @@ pub async fn execute_build(
               plan.target,
               target_dir,
               2,
-              "failed to discover zig or XWIN_DIR for Windows cross-compilation",
+              "failed to discover zig or xwin sysroot for Windows cross-compilation",
             )
           }
           (zig, zig, "", "")
@@ -822,7 +924,10 @@ pub async fn execute_build(
         "failed to create runs dir '\{runs_dir}': \{err}",
       )
   }
-  let manifest_path = join_path(runs_dir, "\{triple_id}.json")
+  let manifest_key = stable_short_hash(
+    "\{plan.project_dir}:\{plan.entry_pkg}:\{target_dir}",
+  )
+  let manifest_path = join_path(runs_dir, "\{triple_id}-\{manifest_key}.json")
   @fs.write_text(
     manifest_path,
     @Shim.shim_manifest_to_json(manifest),
@@ -837,9 +942,25 @@ pub async fn execute_build(
       )
   }
 
-  let shim_dir = prepare_shim_dir(xtool_exe, triple_id)
+  let shim_dir = prepare_shim_dir(xtool_exe, triple_id) catch {
+    err =>
+      return failed_result(
+        plan.target,
+        target_dir,
+        2,
+        "failed to prepare shim dir: \{err}",
+      )
+  }
+  let cc_name = if @async.platform is Windows { "cc.exe" } else { "cc" }
   extra_env["MBT_XTOOL_SHIM_MANIFEST"] = manifest_path
-  extra_env["MOON_CC"] = join_path(shim_dir, "cc")
+  extra_env["MOON_CC"] = join_path(shim_dir, cc_name)
+  let path_sep = if @async.platform is Windows { ";" } else { ":" }
+  let existing_path = @env.get_env_var("PATH").unwrap_or("")
+  extra_env["PATH"] = if existing_path.length() > 0 {
+    "\{shim_dir}\{path_sep}\{existing_path}"
+  } else {
+    shim_dir
+  }
   // Prevent external ccache wrapping the shim; the shim wraps ccache internally after target flag expansion.
   extra_env["MOON_CC_WRAPPER"] = ""
 
@@ -878,16 +999,34 @@ pub async fn execute_build(
   } else {
     ""
   }
+  let ok = res.exit_code == 0 && !artifact_path.is_empty()
+  let error_msg = if ok {
+    ""
+  } else if res.exit_code == 0 {
+    "moon build exited 0 but produced no artifact in '\{target_dir}'"
+  } else if quiet {
+    let detail = res.stdout_text() catch { _ => "" }
+    let t = detail.trim().to_owned()
+    if t.is_empty() {
+      "moon build failed with exit code \{res.exit_code}"
+    } else {
+      "moon build failed with exit code \{res.exit_code}: \{t}"
+    }
+  } else {
+    "moon build failed with exit code \{res.exit_code}"
+  }
   {
     target: plan.target,
-    ok: res.exit_code == 0,
-    exit_code: res.exit_code,
+    ok,
+    exit_code: if res.exit_code != 0 {
+      res.exit_code
+    } else if !ok {
+      1
+    } else {
+      0
+    },
     target_dir,
     artifact_path,
-    error_msg: if res.exit_code == 0 {
-      ""
-    } else {
-      "moon build failed with exit code \{res.exit_code}"
-    },
+    error_msg,
   }
 }

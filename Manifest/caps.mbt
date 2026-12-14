@@ -95,8 +95,11 @@ pub fn map_capabilities(
       }
       "fs.user_selected" => {
         apple_entitlements["com.apple.security.files.user-selected.read-write"] = true
-        if reasons.get("fs.user_selected") is Some(desc) {
+        if reasons.get("fs.user_selected") is Some(desc) &&
+          !desc.trim().is_empty() {
           apple_plist_keys["NSDocumentsFolderUsageDescription"] = desc
+            .trim()
+            .to_owned()
         }
         push_unique(windows_capabilities, "documentsLibrary")
         push_unique(
@@ -179,8 +182,10 @@ pub fn map_capabilities(
       "secrets" =>
         push_unique(flatpak_args, "--talk-name=org.freedesktop.portal.Secret")
       "clipboard" =>
-        if reasons.get("clipboard") is Some(desc) {
+        if reasons.get("clipboard") is Some(desc) && !desc.trim().is_empty() {
           apple_plist_keys["NSPasteboardUsageDescription"] = desc
+            .trim()
+            .to_owned()
         }
       _ => ()
     }

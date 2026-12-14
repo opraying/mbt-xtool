@@ -122,6 +122,7 @@ async fn run_cmd(cmd : String, args : Array[String]) -> (Int32, String, String) 
     args,
     stdout=@process.Collect,
     stderr=@process.Collect,
+    accepted_exit_code=_ => true,
   ) catch {
     _ => return (-1, "", "")
   }
@@ -316,7 +317,7 @@ async fn detect_host_arch() -> String {
   if code == 0 {
     let arch = first_line(out)
     if arch.length() > 0 {
-      return arch
+      return if arch == "aarch64" { "arm64" } else { arch }
     }
   }
   "unknown"
@@ -522,7 +523,7 @@ async fn probe_apple_tools(host_os : String) -> Array[ProbeItem] {
       ok: false,
       path: "",
       version: "",
-      detail: "Apple Xcode/xcrun probes require macOS host (cross-host Xcode.xip extraction is Phase 2)",
+      detail: "Xcode/xcrun probes require macOS; use `mbt-xtool sdk extract-xcode` + DARWIN_SYSROOT for cross-host builds",
     })
     return items
   }
@@ -897,13 +898,21 @@ async fn probe_llvm_tools() -> Array[ProbeItem] {
 ///|
 async fn probe_windows_tools(home : String) -> Array[ProbeItem] {
   let items : Array[ProbeItem] = []
-  let xwin_path = match non_empty_env("XWIN_CACHE_DIR") {
+  let xwin_path = match non_empty_env("XWIN_DIR") {
     Some(p) => p
     None =>
-      if home.length() > 0 {
-        join_path(home, ".cache/mbt/sdk/xwin")
-      } else {
-        ""
+      match non_empty_env("XWIN_SDK_DIR") {
+        Some(p) => p
+        None =>
+          match non_empty_env("XWIN_CACHE_DIR") {
+            Some(p) => p
+            None =>
+              if home.length() > 0 {
+                join_path(home, ".cache/mbt/sdk/xwin")
+              } else {
+                ""
+              }
+          }
       }
   }
   let xwin_ok = xwin_path.length() > 0 && is_dir(xwin_path)

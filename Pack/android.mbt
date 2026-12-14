@@ -38,7 +38,7 @@ pub(all) struct AndroidPackSpec {
 #derive(Debug)
 pub(all) struct AndroidToolchain {
   aapt2 : String
-  d8 : String
+  d8 : String?
   apksigner : String
   android_jar : String
   keytool : String
@@ -173,6 +173,12 @@ fn candidate_sdk_roots(spec : AndroidPackSpec) -> Array[String] {
   roots.push("/opt/homebrew/share/android-commandlinetools")
   roots.push("/usr/local/share/android-commandlinetools")
   roots.push("/usr/lib/android-sdk")
+  if @env.get_env_var("LOCALAPPDATA") is Some(lad) && !lad.is_empty() {
+    roots.push(join_path(lad, "Android/Sdk"))
+  }
+  if @env.get_env_var("USERPROFILE") is Some(up) && !up.is_empty() {
+    roots.push(join_path(up, "Android/Sdk"))
+  }
   if @env.get_env_var("HOME") is Some(h) && !h.is_empty() {
     roots.push(join_path(h, "Library/Android/sdk"))
     roots.push(join_path(h, "Android/Sdk"))
@@ -205,8 +211,7 @@ fn find_build_tools_dir(
     versions.sort_by(compare_version_desc)
     for ver in versions {
       let cand = join_path(bt_parent, ver)
-      let aapt2 = join_path(cand, "aapt2")
-      if (@CoreFfi.fs_is_file(aapt2) catch { _ => false }) {
+      if probe_exec_in_dir(cand, "aapt2") is Some(_) {
         return Some(cand)
       }
     }
@@ -258,9 +263,8 @@ fn resolve_tool_path(
     }
   }
   if bt_dir is Some(d) {
-    let cand = join_path(d, name)
-    if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
-      return Some(cand)
+    if probe_exec_in_dir(d, name) is Some(found) {
+      return Some(found)
     }
   }
   find_in_path(name)
@@ -279,12 +283,11 @@ pub fn discover_android_tools(
         "Android 'aapt2' not found (set ANDROID_HOME / sdk_root / aapt2_path)",
       )
   }
-  let d8 = match resolve_tool_path(spec.d8_path, bt_dir, "d8") {
-    Some(p) => p
-    None =>
-      raise PackError(
-        "Android 'd8' not found (set ANDROID_HOME / sdk_root / d8_path)",
-      )
+  let d8 = resolve_tool_path(spec.d8_path, bt_dir, "d8")
+  if !spec.java_inputs.is_empty() && d8 is None {
+    raise PackError(
+      "Android 'd8' not found (required for Java/Kotlin inputs; set ANDROID_HOME / sdk_root / d8_path)",
+    )
   }
   let apksigner = match
     resolve_tool_path(spec.apksigner_path, bt_dir, "apksigner") {
@@ -305,14 +308,24 @@ pub fn discover_android_tools(
     Some(p) if !p.is_empty() => p
     _ =>
       match @env.get_env_var("JAVA_HOME") {
-        Some(jh) if !jh.is_empty() &&
-          (@CoreFfi.fs_is_file(join_path(jh, "bin/keytool")) catch {
-            _ => false
-          }) => join_path(jh, "bin/keytool")
+        Some(jh) if !jh.is_empty() =>
+          match probe_exec_in_dir(join_path(jh, "bin"), "keytool") {
+            Some(kt) => kt
+            None =>
+              match find_in_path("keytool") {
+                Some(p) => p
+                None => "keytool"
+              }
+          }
         _ =>
           match find_in_path("keytool") {
             Some(p) => p
-            None => "/usr/bin/keytool"
+            None =>
+              if is_windows_host() {
+                "keytool.exe"
+              } else {
+                "/usr/bin/keytool"
+              }
           }
       }
   }
@@ -402,7 +415,16 @@ fn resolve_keystore(
           match @env.get_env_var("HOME") {
             Some(home) if !home.is_empty() =>
               join_path(home, ".cache/mbt/xtool")
-            _ => join_path(spec.out_dir, ".xtool-cache")
+            _ =>
+              match @env.get_env_var("LOCALAPPDATA") {
+                Some(lad) if !lad.is_empty() => join_path(lad, "mbt/xtool")
+                _ =>
+                  match @env.get_env_var("USERPROFILE") {
+                    Some(up) if !up.is_empty() =>
+                      join_path(up, ".cache/mbt/xtool")
+                    _ => join_path(spec.out_dir, ".xtool-cache")
+                  }
+              }
           }
       }
   }
@@ -411,28 +433,62 @@ fn resolve_keystore(
   }
   let ks_path = join_path(cache_dir, "debug.keystore")
   if !(@CoreFfi.fs_is_file(ks_path) catch { _ => false }) {
-    run_checked(keytool, [
-      "-genkeypair",
-      "-keystore",
-      ks_path,
-      "-alias",
-      spec.key_alias,
-      "-keyalg",
-      "RSA",
-      "-keysize",
-      "2048",
-      "-validity",
-      "10000",
-      "-storepass",
-      spec.keystore_pass,
-      "-keypass",
-      spec.key_pass,
-      "-dname",
-      "CN=Android Debug,O=Android,C=US",
-    ])
+    let kt_env : Map[String, String] = {
+      "XTOOL_KS_PASS": spec.keystore_pass,
+      "XTOOL_KEY_PASS": spec.key_pass,
+    }
+    run_checked(
+      keytool,
+      [
+        "-genkeypair",
+        "-keystore",
+        ks_path,
+        "-alias",
+        spec.key_alias,
+        "-keyalg",
+        "RSA",
+        "-keysize",
+        "2048",
+        "-validity",
+        "10000",
+        "-storepass:env",
+        "XTOOL_KS_PASS",
+        "-keypass:env",
+        "XTOOL_KEY_PASS",
+        "-dname",
+        "CN=Android Debug,O=Android,C=US",
+      ],
+      env=kt_env,
+    )
     |> ignore
   }
   ks_path
+}
+
+///|
+fn parse_dex_order(name : String) -> Int32 {
+  if name == "classes.dex" {
+    return 1
+  }
+  if name.has_prefix("classes") && name.has_suffix(".dex") {
+    let mid = name[7:name.length() - 4].to_owned()
+    if !mid.is_empty() {
+      let mut n = 0
+      let mut ok = true
+      for ch in mid {
+        if ch >= '0' && ch <= '9' {
+          n = n * 10 + (ch.to_int() - '0'.to_int())
+        } else {
+          ok = false
+          break
+        }
+      }
+      if ok {
+        return n
+      }
+    }
+  }
+  2_000_000_000
 }
 
 ///|
@@ -440,9 +496,9 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
   if spec.package_id.is_empty() {
     raise PackError("Android package_id must not be empty")
   }
-  if spec.lib_slug.is_empty() {
-    raise PackError("Android lib_slug must not be empty")
-  }
+  let lib_slug = validate_filename_segment(spec.lib_slug, "Android lib_slug")
+  let abi = validate_filename_segment(spec.abi, "Android abi")
+  let apk_name = validate_filename_segment(spec.apk_name, "Android apk_name")
   let so_exists = @CoreFfi.fs_is_file(spec.native_lib_path) catch { _ => false }
   if !so_exists {
     raise PackError(
@@ -455,7 +511,7 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
     err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
   }
 
-  let stage_dir = join_path(spec.out_dir, ".apk_stage_\{spec.lib_slug}")
+  let stage_dir = join_path(spec.out_dir, ".apk_stage_\{lib_slug}")
   @CoreFfi.fs_remove_all(stage_dir) catch {
     err => raise PackError("clean '\{stage_dir}': \{err}")
   }
@@ -529,10 +585,23 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
     for inp in spec.java_inputs {
       d8_args.push(inp)
     }
-    run_checked(tools.d8, d8_args) |> ignore
+    let d8_bin = match tools.d8 {
+      Some(b) => b
+      None => raise PackError("Android 'd8' not found for Java/Kotlin inputs")
+    }
+    run_checked(d8_bin, d8_args) |> ignore
     let dex_names = @CoreFfi.fs_list_dir(dex_dir) catch {
       err => raise PackError("list_dir '\{dex_dir}': \{err}")
     }
+    dex_names.sort_by(fn(a, b) {
+      let da = parse_dex_order(a)
+      let db = parse_dex_order(b)
+      if da != db {
+        da - db
+      } else {
+        lex_compare(a, b)
+      }
+    })
     for name in dex_names {
       if name.has_suffix(".dex") {
         dex_files.push(join_path(dex_dir, name))
@@ -561,7 +630,7 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
     )
   }
 
-  let main_so_name = "lib/\{spec.abi}/lib\{spec.lib_slug}.so"
+  let main_so_name = "lib/\{abi}/lib\{lib_slug}.so"
   zip_entries.push(
     Json::object({
       "archive_path": Json::string(main_so_name),
@@ -577,7 +646,7 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
     let lib_name = validate_rel_path(raw_name)
     zip_entries.push(
       Json::object({
-        "archive_path": Json::string("lib/\{spec.abi}/\{lib_name}"),
+        "archive_path": Json::string("lib/\{abi}/\{lib_name}"),
         "src_path": Json::string(src),
         "mode": Json::number(493.0),
         "store": Json::boolean(true),
@@ -597,21 +666,31 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
   }
 
   let ks_path = resolve_keystore(spec, tools.keytool)
-  let final_apk = join_path(spec.out_dir, spec.apk_name)
-  run_checked(tools.apksigner, [
-    "sign",
-    "--ks",
-    ks_path,
-    "--ks-key-alias",
-    spec.key_alias,
-    "--ks-pass",
-    "pass:\{spec.keystore_pass}",
-    "--key-pass",
-    "pass:\{spec.key_pass}",
-    "--out",
-    final_apk,
-    aligned_apk,
-  ])
+  let final_apk = join_path(spec.out_dir, apk_name)
+  let sign_env : Map[String, String] = {
+    "XTOOL_KS_PASS": spec.keystore_pass,
+    "XTOOL_KEY_PASS": spec.key_pass,
+  }
+  run_checked(
+    tools.apksigner,
+    [
+      "sign",
+      "--min-sdk-version",
+      "\{spec.min_sdk}",
+      "--ks",
+      ks_path,
+      "--ks-key-alias",
+      spec.key_alias,
+      "--ks-pass",
+      "env:XTOOL_KS_PASS",
+      "--key-pass",
+      "env:XTOOL_KEY_PASS",
+      "--out",
+      final_apk,
+      aligned_apk,
+    ],
+    env=sign_env,
+  )
   |> ignore
 
   @CoreFfi.fs_remove_all(stage_dir) catch {

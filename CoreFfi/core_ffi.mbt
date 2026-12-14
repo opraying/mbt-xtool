@@ -334,6 +334,16 @@ pub fn fs_is_file(path : String) -> Bool raise CoreError {
 }
 
 ///|
+pub fn fs_is_symlink(path : String) -> Bool raise CoreError {
+  let req = Json::object({
+    "op": Json::string("is_symlink"),
+    "path": Json::string(path),
+  })
+  let obj = call_json_ffi(c_xtool_fs_op, req.stringify())
+  get_bool_field(obj, "value")
+}
+
+///|
 pub fn fs_mkdir_all(path : String) -> Unit raise CoreError {
   let req = Json::object({
     "op": Json::string("mkdir_all"),
