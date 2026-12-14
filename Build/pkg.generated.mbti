@@ -27,7 +27,7 @@ pub async fn discover_llvm_bin(String) -> String?
 
 pub async fn discover_zig() -> String?
 
-pub async fn execute_build(BuildPlan, String) -> BuildResult
+pub async fn execute_build(BuildPlan, String, quiet? : Bool) -> BuildResult
 
 pub async fn prepare_shim_dir(String, String) -> String
 

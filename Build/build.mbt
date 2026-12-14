@@ -628,7 +628,11 @@ fn failed_result(
 ///|
 /// Orchestrates toolchain discovery, shim manifest generation, `MOON_WORK` resolution,
 /// isolated `--target-dir` execution, and artifact lookup for `plan`.
-pub async fn execute_build(plan : BuildPlan, xtool_exe : String) -> BuildResult {
+pub async fn execute_build(
+  plan : BuildPlan,
+  xtool_exe : String,
+  quiet~ : Bool = false,
+) -> BuildResult {
   if validate_build_plan(plan) is Some(err) {
     return failed_result(plan.target, "", 2, err)
   }
@@ -655,13 +659,14 @@ pub async fn execute_build(plan : BuildPlan, xtool_exe : String) -> BuildResult 
     args.push("--target-dir")
     args.push(target_dir)
 
+    let out_stream = if quiet { @process.Collect } else { @process.Inherit }
     let res = @process.run(
       moon_bin,
       args[:],
       extra_env~,
       cwd=plan.project_dir,
       stdin=Inherit,
-      stdout=Inherit,
+      stdout=out_stream,
       stderr=Inherit,
       accepted_exit_code=_ => true,
     ) catch {
@@ -848,13 +853,14 @@ pub async fn execute_build(plan : BuildPlan, xtool_exe : String) -> BuildResult 
   args.push("--target-dir")
   args.push(target_dir)
 
+  let out_stream = if quiet { @process.Collect } else { @process.Inherit }
   let res = @process.run(
     moon_bin,
     args[:],
     extra_env~,
     cwd=plan.project_dir,
     stdin=Inherit,
-    stdout=Inherit,
+    stdout=out_stream,
     stderr=Inherit,
     accepted_exit_code=_ => true,
   ) catch {

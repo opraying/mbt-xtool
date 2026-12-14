@@ -1,0 +1,85 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Holt"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub let holt_hbc_page_size : Int32
+
+pub let holt_trailer_footer_size : Int32
+
+pub let holt_trailer_version : UInt64
+
+pub fn inject_shell(ShellInjectSpec) -> ShellInjectResult raise HoltError
+
+pub fn inspect_trailer_bytes(Bytes, require_page_aligned? : Bool) -> (TrailerFooter, Bytes, Bytes) raise TrailerError
+
+pub fn inspect_trailer_file(String, require_page_aligned? : Bool) -> TrailerFooter raise HoltError
+
+pub fn pack_trailer_bytes(runner~ : Bytes, manifest_json~ : Bytes, hbc~ : Bytes) -> Bytes
+
+pub fn pack_trailer_file(runner_path~ : String, manifest_json~ : String, hbc_path~ : String, out_path~ : String) -> TrailerFooter raise HoltError
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror HoltError {
+  HoltError(String)
+}
+pub impl Show for HoltError
+
+#derive(Eq, @debug.Debug)
+pub(all) suberror TrailerError {
+  InvalidSize(actual~ : Int32)
+  InvalidMagic
+  UnsupportedVersion(version~ : UInt64)
+  SliceOutOfBounds(section~ : String)
+  OverlappingSlices
+  UnalignedHbc(offset~ : UInt64)
+}
+pub impl Show for TrailerError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ShellInjectResult {
+  artifact_path : String
+  format : String
+  sha256 : String
+  addon_sha256s : Map[String, String]
+  trailer_embedded : Bool
+}
+pub fn ShellInjectResult::to_json(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ShellInjectSpec {
+  shell_binary : String
+  target : String
+  app_name : String
+  slug : String
+  bundle_id : String
+  version : String
+  boot_json : String
+  jsbundle_path : String?
+  hbc_map_path : String?
+  embed_trailer : Bool
+  addon_files : Array[(String, String)]
+  out_dir : String
+  icon_png : String?
+  format : String
+  skip_codesign : Bool
+}
+pub fn ShellInjectSpec::new(shell_binary~ : String, target~ : String, app_name~ : String, bundle_id~ : String, boot_json~ : String, out_dir~ : String, slug? : String, version? : String, jsbundle_path? : String?, hbc_map_path? : String?, embed_trailer? : Bool, addon_files? : Array[(String, String)], icon_png? : String?, format? : String, skip_codesign? : Bool) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TrailerFooter {
+  version : UInt64
+  manifest_offset : UInt64
+  manifest_size : UInt64
+  hbc_offset : UInt64
+  hbc_size : UInt64
+}
+
+// Type aliases
+
+// Traits

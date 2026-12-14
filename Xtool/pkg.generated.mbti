@@ -1,0 +1,62 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Xtool"
+
+import {
+  "moonbitlang/core/debug",
+  "opraying/mbt-xtool/Build",
+  "opraying/mbt-xtool/Devices",
+  "opraying/mbt-xtool/Doctor",
+  "opraying/mbt-xtool/Manifest",
+  "opraying/mbt-xtool/Sdk",
+  "opraying/mbt-xtool/Shim",
+  "opraying/mbt-xtool/Sign",
+  "opraying/mbt-xtool/Symbolize",
+}
+
+// Values
+pub fn format_build_results_json(Array[@Build.BuildResult]) -> String
+
+pub fn format_pack_summaries_json(Array[PackSummary]) -> String
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror XtoolError {
+  XtoolError(String)
+}
+pub impl Show for XtoolError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct PackSummary {
+  target : String
+  format : String
+  artifact_path : String
+  target_dir : String
+  sha256 : String
+  slug : String
+  bundle_id : String
+}
+pub fn PackSummary::to_json(Self) -> String
+
+#derive(Eq, @debug.Debug)
+pub(all) struct XtoolContext {
+  project_dir : String
+  manifest_path : String
+  manifest : @Manifest.AppManifest
+  xtool_exe : String
+  out_dir : String
+  use_ccache : Bool
+}
+pub async fn XtoolContext::build(Self, @Shim.TargetTriple, release? : Bool, stub_libs? : Array[String], quiet? : Bool) -> @Build.BuildResult raise XtoolError
+pub async fn XtoolContext::devices() -> Array[@Devices.DeviceInfo]
+pub async fn XtoolContext::doctor(target_filter? : String?) -> @Doctor.DoctorReport
+pub fn XtoolContext::generate_cap_scope(Self) -> String raise XtoolError
+pub async fn XtoolContext::load(project_dir~ : String, manifest_path? : String, out_dir? : String, xtool_exe? : String, use_ccache? : Bool) -> Self raise XtoolError
+pub async fn XtoolContext::pack(Self, @Shim.TargetTriple, format? : String, release? : Bool, skip_codesign? : Bool, stub_libs? : Array[String], quiet? : Bool) -> PackSummary raise XtoolError
+pub async fn XtoolContext::sdks() -> Array[@Sdk.SdkEntry]
+pub fn XtoolContext::sign_apple(String, identifier? : String?, hardened_runtime? : Bool) -> @Sign.AppleVerifyReport raise XtoolError
+pub async fn XtoolContext::symbolize(String, String, symbolizer_bin? : String?) -> Array[@Symbolize.CrashFrame] raise XtoolError
+
+// Type aliases
+
+// Traits

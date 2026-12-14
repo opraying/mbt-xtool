@@ -27,8 +27,12 @@ fn print_usage() -> Unit {
     #|  sdk install <linux-stubs|windows> ... Install Linux ELF micro-stubs or Windows MSVC SDK (xwin)
     #|  sdk extract-xcode <Xcode.xip>         Extract Darwin .tbd sysroot locally from Xcode.xip
     #|  new <dir> [--name N] [--id ID]        Scaffold a MoonBit app with mbt-app.toml
-    #|  build [-t <t1,t2>] [--release]        Cross-compile targets into isolated _build/xtool/<triple>
-    #|  pack  [-t <t1,t2>] [--format <fmt>]   Build & pack (.app/.ipa, .apk, .deb/.rpm/.AppImage, .zip/.msix, web)
+    #|  build [-t <t1,t2>] [--release] [--json]
+    #|                                        Cross-compile targets into isolated _build/xtool/<triple>
+    #|  pack  [-t <t1,t2>] [--format <fmt>] [--json]
+    #|                                        Build & pack (.app/.ipa, .apk, .deb/.rpm/.AppImage, .zip/.msix, web)
+    #|  inject --shell <bin> --target <os> ... Assemble Holt Model-B shell + boot.json/.jsbundle/addons
+    #|  dev   [-t <target>] [--once]          Watch sources and rebuild/repack incrementally
     #|  sign  <artifact> [--verify]           Cross-platform Apple Mach-O/.app signing & inspection
     #|  run   [-t <target>] [-d <device>]     Build, pack, and launch on desktop / iOS Sim / Android
     #|  symbolize <crash.log> --binary <path> Symbolize Android/Linux/Apple crash backtraces
@@ -344,44 +348,13 @@ async fn cmd_new(args : Array[String]) -> Unit {
 }
 
 ///|
-fn make_build_plan(
-  manifest : @Manifest.AppManifest,
-  project_dir : String,
-  target : @Shim.TargetTriple,
-  release : Bool,
-  use_ccache : Bool,
-  stub_libs : Array[String],
-) -> @Build.BuildPlan {
-  let family = @Shim.target_family(target)
-  let entry_pkg = match @Manifest.resolve_entry_pkg(manifest, family) {
-    Some(p) => p
-    None =>
-      die("No [entry] package configured for target family '\{family}'", code=2)
-  }
-  let min_os = match target {
-    MacosArm64 | MacosX86_64 => manifest.apple.macos.min_os
-    IosArm64 | IosSimArm64 => manifest.apple.ios.min_os
-    _ => ""
-  }
-  {
-    project_dir,
-    entry_pkg,
-    target,
-    release,
-    min_os,
-    android_min_sdk: manifest.android.min_sdk,
-    stub_libs,
-    use_ccache,
-  }
-}
-
-///|
 async fn cmd_build(args : Array[String], self_exe : String) -> Unit {
   let mut targets_raw = "macos-arm64"
   let mut release = false
   let mut project_arg = ""
   let mut manifest_arg = ""
   let mut use_ccache = true
+  let mut json_mode = false
   let stub_libs : Array[String] = []
   let mut i = 0
   while i < args.length() {
@@ -415,6 +388,10 @@ async fn cmd_build(args : Array[String], self_exe : String) -> Unit {
         use_ccache = false
         i += 1
       }
+      "--json" => {
+        json_mode = true
+        i += 1
+      }
       "--stub-lib" => {
         if i + 1 >= args.length() {
           die("Missing value for --stub-lib", code=2)
@@ -429,24 +406,29 @@ async fn cmd_build(args : Array[String], self_exe : String) -> Unit {
   let (project_dir, manifest_path) = resolve_project_and_manifest(
     project_arg, manifest_arg,
   )
-  let manifest = @Manifest.load_manifest(manifest_path) catch {
-    err => die("Manifest error: \{err}", code=2)
+  let ctx = @Xtool.XtoolContext::load(
+    project_dir~,
+    manifest_path~,
+    xtool_exe=self_exe,
+    use_ccache~,
+  ) catch {
+    err => die("Load context failed: \{err}", code=2)
   }
   let targets = parse_targets_csv(targets_raw)
+  let results : Array[@Build.BuildResult] = []
   for target in targets {
-    let plan = make_build_plan(
-      manifest, project_dir, target, release, use_ccache, stub_libs,
-    )
-    let res = @Build.execute_build(plan, self_exe)
-    if !res.ok {
-      die(
-        "Build failed for \{@Shim.target_id(target)}: \{res.error_msg}",
-        code=res.exit_code,
+    let res = ctx.build(target, release~, stub_libs~, quiet=json_mode) catch {
+      err => die("\{err}")
+    }
+    results.push(res)
+    if !json_mode {
+      println(
+        "[mbt-xtool] built \{@Shim.target_id(target)} -> \{res.artifact_path} (target-dir: \{res.target_dir})",
       )
     }
-    println(
-      "[mbt-xtool] built \{@Shim.target_id(target)} -> \{res.artifact_path} (target-dir: \{res.target_dir})",
-    )
+  }
+  if json_mode {
+    println(@Xtool.format_build_results_json(results))
   }
 }
 
@@ -463,6 +445,7 @@ async fn cmd_pack(
   let mut out_dir_arg = ""
   let mut skip_codesign = false
   let mut use_ccache = true
+  let mut json_mode = false
   let stub_libs : Array[String] = []
   let mut i = 0
   while i < args.length() {
@@ -514,6 +497,10 @@ async fn cmd_pack(
         use_ccache = false
         i += 1
       }
+      "--json" => {
+        json_mode = true
+        i += 1
+      }
       "--stub-lib" => {
         if i + 1 >= args.length() {
           die("Missing value for --stub-lib", code=2)
@@ -528,270 +515,362 @@ async fn cmd_pack(
   let (project_dir, manifest_path) = resolve_project_and_manifest(
     project_arg, manifest_arg,
   )
-  let manifest = @Manifest.load_manifest(manifest_path) catch {
-    err => die("Manifest error: \{err}", code=2)
-  }
-  let caps = @Manifest.map_capabilities(
-    manifest.capabilities.allow,
-    manifest.capabilities.reasons,
+  let ctx = @Xtool.XtoolContext::load(
+    project_dir~,
+    manifest_path~,
+    out_dir=out_dir_arg,
+    xtool_exe=self_exe,
+    use_ccache~,
   ) catch {
-    err => die("Capability mapping error: \{err}", code=2)
-  }
-
-  let out_base = if out_dir_arg.is_empty() {
-    join_path(project_dir, "dist")
-  } else {
-    out_dir_arg
-  }
-  let icon_png : String? = if manifest.app.icon.is_empty() {
-    None
-  } else {
-    let abs_icon = join_path(project_dir, manifest.app.icon)
-    if (@fs.exists(abs_icon) catch { _ => false }) {
-      Some(abs_icon)
-    } else {
-      None
-    }
+    err => die("Load context failed: \{err}", code=2)
   }
   let targets = parse_targets_csv(targets_raw)
+  let summaries : Array[@Xtool.PackSummary] = []
   let outputs : Array[(String, String, String, String)] = []
 
   for target in targets {
-    let plan = make_build_plan(
-      manifest, project_dir, target, release, use_ccache, stub_libs,
+    let summary = ctx.pack(
+      target,
+      format=format_override,
+      release~,
+      skip_codesign~,
+      stub_libs~,
+      quiet=json_mode,
+    ) catch {
+      err => die("\{err}")
+    }
+    summaries.push(summary)
+    if !json_mode {
+      if summary.sha256.is_empty() {
+        println(
+          "[mbt-xtool] packed \{summary.target} (\{summary.format}) -> \{summary.artifact_path}",
+        )
+      } else {
+        println(
+          "[mbt-xtool] packed \{summary.target} (\{summary.format}) -> \{summary.artifact_path} (sha256=\{summary.sha256})",
+        )
+      }
+    }
+    outputs.push(
+      (summary.target, summary.artifact_path, summary.slug, summary.bundle_id),
     )
-    let bres = @Build.execute_build(plan, self_exe)
-    if !bres.ok {
-      die(
-        "Build failed for \{@Shim.target_id(target)}: \{bres.error_msg}",
-        code=bres.exit_code,
-      )
-    }
-    let tid = @Shim.target_id(target)
-    match target {
-      MacosArm64 | MacosX86_64 => {
-        let spec = @Pack.MacosPackSpec::new(
-          app_name=manifest.app.name,
-          exec_name=manifest.app.slug,
-          bundle_id=manifest.app.id,
-          version=manifest.app.version,
-          build_number="\{manifest.app.build_number}",
-          min_macos_version=manifest.apple.macos.min_os,
-          binary_path=bres.artifact_path,
-          out_dir=join_path(out_base, "macos"),
-          extra_plist_keys=caps.apple_plist_keys,
-          icon_png~,
-          skip_codesign~,
-        )
-        let pout = @Pack.pack_macos_app(spec) catch {
-          err => die("Pack macos failed: \{err}")
-        }
-        println(
-          "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path}",
-        )
-        outputs.push(
-          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
-        )
-      }
-      IosArm64 | IosSimArm64 => {
-        let assets_car : String? = if manifest.apple.prebuilt_assets_car.is_empty() {
-          None
-        } else {
-          let p = join_path(project_dir, manifest.apple.prebuilt_assets_car)
-          if (@fs.exists(p) catch { _ => false }) {
-            Some(p)
-          } else {
-            None
-          }
-        }
-        let spec = @Pack.IosPackSpec::new(
-          app_name=manifest.app.name,
-          exec_name=manifest.app.slug,
-          bundle_id=manifest.app.id,
-          version=manifest.app.version,
-          build_number="\{manifest.app.build_number}",
-          min_ios_version=manifest.apple.ios.min_os,
-          binary_path=bres.artifact_path,
-          out_dir=join_path(out_base, "ios"),
-          devices=manifest.apple.ios.devices,
-          orientations=manifest.apple.ios.orientations,
-          usage_descriptions=manifest.capabilities.reasons,
-          extra_plist_keys=caps.apple_plist_keys,
-          icon_png~,
-          prebuilt_assets_car=assets_car,
-          skip_codesign~,
-        )
-        let fmt = format_override.trim().to_owned().to_lower()
-        let pout = if fmt == "ipa" {
-          @Pack.pack_ios_ipa(spec) catch {
-            err => die("Pack ios ipa failed: \{err}")
-          }
-        } else {
-          @Pack.pack_ios_app(spec) catch {
-            err => die("Pack ios app failed: \{err}")
-          }
-        }
-        println(
-          "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path}",
-        )
-        outputs.push(
-          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
-        )
-      }
-      AndroidArm64 | AndroidX86_64 => {
-        let abi = if target == AndroidArm64 { "arm64-v8a" } else { "x86_64" }
-        let pkg_id = if manifest.android.application_id.is_empty() {
-          sanitize_android_id(manifest.app.id)
-        } else {
-          sanitize_android_id(manifest.android.application_id)
-        }
-        let spec = @Pack.AndroidPackSpec::new(
-          app_name=manifest.app.name,
-          package_id=pkg_id,
-          lib_slug=manifest.app.slug,
-          native_lib_path=bres.artifact_path,
-          out_dir=join_path(out_base, "android"),
-          version_code=manifest.app.build_number,
-          version_name=manifest.app.version,
-          min_sdk=manifest.android.min_sdk,
-          target_sdk=manifest.android.target_sdk,
-          abi~,
-          permissions=caps.android_permissions,
-          icon_png~,
-        )
-        let pout = @Pack.pack_android_apk(spec) catch {
-          err => die("Pack android failed: \{err}")
-        }
-        println(
-          "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path} (sha256=\{pout.sha256})",
-        )
-        outputs.push(
-          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
-        )
-      }
-      LinuxX86_64 | LinuxArm64 => {
-        let arch = if target == LinuxArm64 { "arm64" } else { "amd64" }
-        let cats = manifest.linux.categories.join(";") + ";"
-        let spec = @Pack.LinuxPackSpec::new(
-          package_name=manifest.app.slug,
-          app_name=manifest.app.name,
-          exec_name=manifest.app.slug,
-          binary_path=bres.artifact_path,
-          out_dir=join_path(out_base, "linux"),
-          version=manifest.app.version,
-          arch~,
-          desktop_id=manifest.app.id,
-          categories=cats,
-          icon_png~,
-        )
-        let fmt = if format_override.is_empty() {
-          if manifest.linux.formats.length() > 0 {
-            manifest.linux.formats[0].to_lower()
-          } else {
-            "deb"
-          }
-        } else {
-          format_override.trim().to_owned().to_lower()
-        }
-        let pout = match fmt {
-          "targz" | "tar.gz" =>
-            @Pack.pack_linux_targz(spec) catch {
-              err => die("Pack linux targz failed: \{err}")
-            }
-          "rpm" =>
-            @Pack.pack_linux_rpm(spec) catch {
-              err => die("Pack linux rpm failed: \{err}")
-            }
-          "appimage" =>
-            @Pack.pack_linux_appimage(spec) catch {
-              err => die("Pack linux appimage failed: \{err}")
-            }
-          _ =>
-            @Pack.pack_linux_deb(spec) catch {
-              err => die("Pack linux deb failed: \{err}")
-            }
-        }
-        println(
-          "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path} (sha256=\{pout.sha256})",
-        )
-        outputs.push(
-          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
-        )
-      }
-      WindowsX86_64 | WindowsArm64 => {
-        let win_arch = if target == WindowsArm64 { "arm64" } else { "x64" }
-        let pub_name = if manifest.app.publisher.is_empty() {
-          "CN=Opraying Labs"
-        } else if manifest.app.publisher.contains("=") {
-          manifest.app.publisher
-        } else {
-          "CN=\{manifest.app.publisher}"
-        }
-        let llvm_rc_path = @Build.discover_llvm_bin("llvm-rc")
-        let spec = @Pack.WindowsPackSpec::new(
-          app_name=manifest.app.name,
-          slug=manifest.app.slug,
-          identity_name=manifest.app.id,
-          publisher=pub_name,
-          publisher_display_name=manifest.app.publisher,
-          version=manifest.app.version,
-          arch=win_arch,
-          binary_path=bres.artifact_path,
-          out_dir=join_path(out_base, "windows"),
-          capabilities=caps.windows_capabilities,
-          dpi_awareness=manifest.windows.dpi_awareness,
-          utf8_codepage=manifest.windows.utf8_codepage,
-          icon_png~,
-          llvm_rc_path~,
-        )
-        let fmt = if format_override.is_empty() {
-          if manifest.windows.formats.length() > 0 &&
-            manifest.windows.formats[0].to_lower() == "msix" {
-            "msix"
-          } else {
-            "zip"
-          }
-        } else {
-          format_override.trim().to_owned().to_lower()
-        }
-        let pout = if fmt == "msix" {
-          @Pack.pack_windows_msix(spec) catch {
-            err => die("Pack windows msix failed: \{err}")
-          }
-        } else {
-          @Pack.pack_windows_zip(spec) catch {
-            err => die("Pack windows zip failed: \{err}")
-          }
-        }
-        println(
-          "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path} (sha256=\{pout.sha256})",
-        )
-        outputs.push(
-          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
-        )
-      }
-      Web => {
-        let spec = @Pack.WebPackSpec::new(
-          app_name=manifest.app.name,
-          slug=manifest.app.slug,
-          js_path=bres.artifact_path,
-          out_dir=join_path(out_base, "web"),
-          title=manifest.app.name,
-          icon_png~,
-        )
-        let pout = @Pack.pack_web(spec) catch {
-          err => die("Pack web failed: \{err}")
-        }
-        println(
-          "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path}",
-        )
-        outputs.push(
-          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
-        )
-      }
-    }
+  }
+  if json_mode {
+    println(@Xtool.format_pack_summaries_json(summaries))
   }
   outputs
+}
+
+///|
+fn cmd_inject(args : Array[String]) -> Unit {
+  let mut shell_binary = ""
+  let mut target = ""
+  let mut app_name = ""
+  let mut slug = ""
+  let mut bundle_id = ""
+  let mut version = "0.1.0"
+  let mut boot_path = ""
+  let mut jsbundle_path : String? = None
+  let mut hbc_map_path : String? = None
+  let mut embed_trailer = false
+  let addon_files : Array[(String, String)] = []
+  let mut out_dir = "dist/holt"
+  let mut icon_png : String? = None
+  let mut format = ""
+  let mut skip_codesign = false
+  let mut json_mode = false
+  let mut i = 0
+  while i < args.length() {
+    match args[i] {
+      "--shell" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --shell", code=2)
+        }
+        shell_binary = args[i + 1]
+        i += 2
+      }
+      "--target" | "-t" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --target", code=2)
+        }
+        target = args[i + 1]
+        i += 2
+      }
+      "--name" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --name", code=2)
+        }
+        app_name = args[i + 1]
+        i += 2
+      }
+      "--slug" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --slug", code=2)
+        }
+        slug = args[i + 1]
+        i += 2
+      }
+      "--id" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --id", code=2)
+        }
+        bundle_id = args[i + 1]
+        i += 2
+      }
+      "--version" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --version", code=2)
+        }
+        version = args[i + 1]
+        i += 2
+      }
+      "--boot" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --boot", code=2)
+        }
+        boot_path = args[i + 1]
+        i += 2
+      }
+      "--jsbundle" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --jsbundle", code=2)
+        }
+        jsbundle_path = Some(args[i + 1])
+        i += 2
+      }
+      "--hbc-map" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --hbc-map", code=2)
+        }
+        hbc_map_path = Some(args[i + 1])
+        i += 2
+      }
+      "--embed-trailer" => {
+        embed_trailer = true
+        i += 1
+      }
+      "--addon" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --addon", code=2)
+        }
+        let raw = args[i + 1]
+        match raw.find(":") {
+          Some(pos) =>
+            addon_files.push((raw[:pos].to_owned(), raw[pos + 1:].to_owned()))
+          None => addon_files.push((raw, basename_str(raw)))
+        }
+        i += 2
+      }
+      "--out" | "-o" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --out", code=2)
+        }
+        out_dir = args[i + 1]
+        i += 2
+      }
+      "--icon" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --icon", code=2)
+        }
+        icon_png = Some(args[i + 1])
+        i += 2
+      }
+      "--format" | "-f" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --format", code=2)
+        }
+        format = args[i + 1]
+        i += 2
+      }
+      "--skip-codesign" => {
+        skip_codesign = true
+        i += 1
+      }
+      "--json" => {
+        json_mode = true
+        i += 1
+      }
+      other => die("Unknown inject option '\{other}'", code=2)
+    }
+  }
+
+  if shell_binary.is_empty() ||
+    target.is_empty() ||
+    app_name.is_empty() ||
+    bundle_id.is_empty() ||
+    boot_path.is_empty() {
+    die(
+      "Usage: mbt-xtool inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--out <dir>] [--json]",
+      code=2,
+    )
+  }
+
+  let boot_json = @CoreFfi.fs_read_text(boot_path) catch {
+    err => die("Failed to read boot.json '\{boot_path}': \{err}")
+  }
+  let spec = @Holt.ShellInjectSpec::new(
+    shell_binary~,
+    target~,
+    app_name~,
+    bundle_id~,
+    boot_json~,
+    out_dir~,
+    slug~,
+    version~,
+    jsbundle_path~,
+    hbc_map_path~,
+    embed_trailer~,
+    addon_files~,
+    icon_png~,
+    format~,
+    skip_codesign~,
+  )
+  let res = @Holt.inject_shell(spec) catch {
+    err => die("inject failed: \{err}")
+  }
+  if json_mode {
+    println(res.to_json())
+  } else {
+    println(
+      "[mbt-xtool] injected Holt shell (\{res.format}) -> \{res.artifact_path} (trailer_embedded=\{res.trailer_embedded})",
+    )
+  }
+}
+
+///|
+async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
+  let mut target_raw = "macos-arm64"
+  let mut project_arg = ""
+  let mut manifest_arg = ""
+  let mut poll_ms : Int32 = 500
+  let mut once = false
+  let mut release = false
+  let mut i = 0
+  while i < args.length() {
+    match args[i] {
+      "-t" | "--target" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --target", code=2)
+        }
+        target_raw = args[i + 1]
+        i += 2
+      }
+      "--project" | "-C" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --project", code=2)
+        }
+        project_arg = args[i + 1]
+        i += 2
+      }
+      "--manifest" | "-m" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --manifest", code=2)
+        }
+        manifest_arg = args[i + 1]
+        i += 2
+      }
+      "--poll-ms" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --poll-ms", code=2)
+        }
+        poll_ms = parse_positive_int32(args[i + 1], 500)
+        i += 2
+      }
+      "--once" => {
+        once = true
+        i += 1
+      }
+      "--release" => {
+        release = true
+        i += 1
+      }
+      other => die("Unknown dev option '\{other}'", code=2)
+    }
+  }
+
+  let target = match @Shim.parse_target(target_raw) {
+    Some(t) => t
+    None => die("Unknown target '\{target_raw}'", code=2)
+  }
+  let (project_dir, manifest_path) = resolve_project_and_manifest(
+    project_arg, manifest_arg,
+  )
+  let ctx = @Xtool.XtoolContext::load(
+    project_dir~,
+    manifest_path~,
+    xtool_exe=self_exe,
+  ) catch {
+    err => die("Load context failed: \{err}", code=2)
+  }
+  let initial = ctx.pack(target, release~) catch {
+    err => die("Initial dev pack failed: \{err}")
+  }
+  println(
+    "[mbt-xtool] dev ready: \{initial.target} -> \{initial.artifact_path}",
+  )
+  if once {
+    return
+  }
+
+  println("[mbt-xtool] watching \{ctx.project_dir} (poll=\{poll_ms}ms)...")
+  @Dev.run_dev_loop(ctx.project_dir, poll_ms~, max_cycles=0, async fn(
+    changed,
+    kind,
+  ) {
+    let changed_str = changed.join(", ")
+    match kind {
+      NoChange => ()
+      GuestOnly =>
+        println(
+          "[mbt-xtool] dev change (GuestOnly, skipping native rebuild): \{changed_str}",
+        )
+      ManifestChanged | NativeRebuild => {
+        println("[mbt-xtool] dev change (\{kind}): \{changed_str}")
+        let active_ctx = if kind == ManifestChanged {
+          @Xtool.XtoolContext::load(
+            project_dir~,
+            manifest_path~,
+            xtool_exe=self_exe,
+          ) catch {
+            err => {
+              println("[mbt-xtool] manifest reload error: \{err}")
+              return
+            }
+          }
+        } else {
+          ctx
+        }
+        let updated = active_ctx.pack(target, release~) catch {
+          err => {
+            println("[mbt-xtool] dev rebuild error: \{err}")
+            return
+          }
+        }
+        println(
+          "[mbt-xtool] dev updated \{updated.target} -> \{updated.artifact_path}",
+        )
+      }
+    }
+  })
+}
+
+///|
+fn parse_positive_int32(raw : String, fallback : Int32) -> Int32 {
+  let mut acc = 0
+  let mut seen = false
+  for ch in raw.trim() {
+    if ch >= '0' && ch <= '9' {
+      acc = acc * 10 + (ch.to_int() - '0'.to_int())
+      seen = true
+    } else {
+      return fallback
+    }
+  }
+  if seen && acc > 0 {
+    acc
+  } else {
+    fallback
+  }
 }
 
 ///|
@@ -1472,6 +1551,8 @@ async fn main {
     "pack" => {
       let _ = cmd_pack(rest, self_exe)
     }
+    "inject" => cmd_inject(rest)
+    "dev" => cmd_dev(rest, self_exe)
     "sign" => cmd_sign(rest)
     "run" => cmd_run(rest, self_exe)
     "symbolize" => cmd_symbolize(rest)

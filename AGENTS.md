@@ -16,6 +16,9 @@ Cross-platform native build, packaging, signing, and deployment CLI (`opraying/m
 | `Pack/` | Zero-Docker packagers (`.app`/`.ipa`, 16KB `.apk`, `.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs, `.zip`/`.msix`, `web`, PNG→icons) |
 | `Sign/` | Cross-platform Apple Mach-O/`.app` signing & `LC_BUILD_VERSION` verification (`apple-codesign`), Android `apksigner` |
 | `Symbolize/` | Crash log parser (Android/Linux/Apple) & batch `llvm-symbolizer`/`atos` stack resolution |
+| `Xtool/` | Programmatic MoonBit library facade (`XtoolContext`, `PackSummary`, JSON formatters) for source consumers |
+| `Holt/` | Model-B `HOLTHBC1` 16 KiB trailer codec (`trailer.mbt`) & prebuilt shell injector (`inject_shell`) |
+| `Dev/` | Incremental directory watch snapshot, diff & `GuestOnly`/`NativeRebuild`/`ManifestChanged` classifier |
 | `CoreFfi/` | Safe `#borrow` C11 glue and typed MoonBit bindings over `libxtool_core.a` |
 | `rust/xtool_core/` | Rust `staticlib` (`libxtool_core.a`) for ZIP/16KB, `.deb`, `.rpm`, `.AppImage`, `.msix`, icons, `apple-codesign`, `xip`, `xwin`, `usbmuxd` |
 | `scripts/build-core.sh` | Builds `rust/xtool_core/target/release/libxtool_core.a` |

@@ -20,13 +20,19 @@ mbt-xtool sdk extract-xcode <Xcode.xip> [--slim|--full]
 # Scaffold a new cross-platform MoonBit app with mbt-app.toml
 mbt-xtool new <dir> [--name <Name>] [--id <com.example.app>]
 
-# Cross-compile, pack, sign, run, symbolize & generate capability scopes
-mbt-xtool build -t <target[,target...]> [--release]
-mbt-xtool pack -t <target[,target...]> [--format <fmt>] [--release]
+# Cross-compile, pack, sign, inject, watch, symbolize & generate capability scopes
+mbt-xtool build -t <target[,target...]> [--release] [--json]
+mbt-xtool pack -t <target[,target...]> [--format <fmt>] [--release] [--json]
+mbt-xtool inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--json]
+mbt-xtool dev -t <target> [--poll-ms <ms>] [--once]
 mbt-xtool sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
 mbt-xtool run -t <target> [-d <device_id>] [--release]
 mbt-xtool symbolize <crash.log> --binary <path> [--json]
 mbt-xtool cap-gen [--manifest <mbt-app.toml>] [--out <caps_gen.mbt>]
+
+## Library Usage (`opraying/mbt-xtool/Xtool`)
+
+Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/mbt-xtool/Xtool` directly and call `XtoolContext::load`, `ctx.build(...)`, `ctx.pack(...)`, `ctx.generate_cap_scope()`, `XtoolContext::doctor()`, `XtoolContext::devices()`, `XtoolContext::sdks()`, `XtoolContext::sign_apple(...)`, and `XtoolContext::symbolize(...)`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mbt-xtool` via its `--json` CLI flags.
 ```
 
 ## Development

@@ -1,0 +1,40 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Dev"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn classify_change(Array[String]) -> DevChangeKind
+
+pub fn diff_snapshots(WatchSnapshot, WatchSnapshot) -> Array[String]
+
+pub fn format_dev_change_json(Array[String], DevChangeKind) -> String
+
+pub async fn run_dev_loop(String, poll_ms? : Int32, max_cycles? : Int32, async (Array[String], DevChangeKind) -> Unit) -> Unit
+
+pub fn scan_watch_snapshot(String) -> WatchSnapshot
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) enum DevChangeKind {
+  NoChange
+  ManifestChanged
+  GuestOnly
+  NativeRebuild
+}
+pub impl Show for DevChangeKind
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WatchSnapshot {
+  files : Map[String, String]
+}
+pub fn WatchSnapshot::from_json(String) -> Self?
+pub fn WatchSnapshot::to_json(Self) -> String
+
+// Type aliases
+
+// Traits
