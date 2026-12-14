@@ -1,0 +1,831 @@
+///|
+/// Cross-compilation SDK, sysroot, stub, and LLVM tool readiness discovery.
+
+///|
+#derive(Eq, Debug)
+pub(all) struct SdkEntry {
+  id : String
+  target : String
+  installed : Bool
+  path : String
+  version : String
+  detail : String
+  install_hint : String
+}
+
+///|
+fn join_path(a : String, b : String) -> String {
+  if a.length() == 0 {
+    return b
+  }
+  if b.length() == 0 {
+    return a
+  }
+  if b.has_prefix("/") {
+    return b
+  }
+  let left = if a.has_suffix("/") {
+    a.clamped_view(start=0, end=a.length() - 1).to_owned()
+  } else {
+    a
+  }
+  "\{left}/\{b}"
+}
+
+///|
+fn parent_dir(path : String) -> String? {
+  let clean = if path.length() > 1 && path.has_suffix("/") {
+    path.clamped_view(start=0, end=path.length() - 1).to_owned()
+  } else {
+    path
+  }
+  match clean.rev_find("/") {
+    Some(0) => Some("/")
+    Some(i) => Some(clean.clamped_view(start=0, end=i).to_owned())
+    None => None
+  }
+}
+
+///|
+fn non_empty_env(name : String) -> String? {
+  match @env.get_env_var(name) {
+    Some(v) => {
+      let t = v.trim().to_owned()
+      if t.length() > 0 {
+        Some(t)
+      } else {
+        None
+      }
+    }
+    None => None
+  }
+}
+
+///|
+fn home_dir() -> String {
+  match non_empty_env("HOME") {
+    Some(h) => h
+    None => non_empty_env("USERPROFILE").unwrap_or("")
+  }
+}
+
+///|
+fn first_line(s : String) -> String {
+  for raw in s.split("\n") {
+    let t = raw.trim().to_owned()
+    if t.length() > 0 {
+      return t
+    }
+  }
+  ""
+}
+
+///|
+async fn path_exists(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
+  @fs.exists(path) catch {
+    _ => false
+  }
+}
+
+///|
+async fn is_dir(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
+  let kind_opt : @fs.FileKind? = Some(@fs.kind(path, follow_symlink=true)) catch {
+    _ => None
+  }
+  match kind_opt {
+    Some(Directory) => true
+    _ => false
+  }
+}
+
+///|
+async fn is_executable_file(path : String) -> Bool {
+  if path.length() == 0 {
+    return false
+  }
+  let kind_opt : @fs.FileKind? = Some(@fs.kind(path, follow_symlink=true)) catch {
+    _ => None
+  }
+  match kind_opt {
+    Some(Regular) =>
+      match @async.platform {
+        Windows => true
+        _ => @fs.can_execute(path) catch { _ => false }
+      }
+    _ => false
+  }
+}
+
+///|
+async fn list_dir_safe(path : String) -> Array[String] {
+  @fs.readdir(path, sort=false) catch {
+    _ => []
+  }
+}
+
+///|
+async fn run_cmd(cmd : String, args : Array[String]) -> (Int32, String, String) {
+  let res = @process.run(
+    cmd,
+    args,
+    stdin=Empty,
+    stdout=Collect,
+    stderr=Collect,
+    accepted_exit_code=_ => true,
+  ) catch {
+    _ => return (127, "", "")
+  }
+  (
+    res.exit_code,
+    @utf8.decode_lossy(res.stdout_binary()),
+    @utf8.decode_lossy(res.stderr_binary()),
+  )
+}
+
+///|
+async fn find_in_dir(dir : String, name : String) -> String? {
+  if dir.length() == 0 {
+    return None
+  }
+  let cand = join_path(dir, name)
+  if is_executable_file(cand) {
+    return Some(cand)
+  }
+  if @async.platform is Windows && !name.has_suffix(".exe") {
+    let exe_cand = join_path(dir, "\{name}.exe")
+    if is_executable_file(exe_cand) {
+      return Some(exe_cand)
+    }
+  }
+  None
+}
+
+///|
+async fn find_in_path(name : String) -> String? {
+  let sep = match @async.platform {
+    Windows => ";"
+    _ => ":"
+  }
+  match non_empty_env("PATH") {
+    Some(path_env) =>
+      for raw in path_env.split(sep) {
+        let dir = raw.trim().to_owned()
+        if dir.length() > 0 {
+          if find_in_dir(dir, name) is Some(found) {
+            return Some(found)
+          }
+        }
+      }
+    None => ()
+  }
+  None
+}
+
+///|
+fn nix_store_name_suffix(entry : String) -> String {
+  match entry.find("-") {
+    Some(i) => entry.clamped_view(start=i + 1, end=entry.length()).to_owned()
+    None => entry
+  }
+}
+
+///|
+async fn latest_nix_store_bin(
+  name_fragment : String,
+  bin_name : String,
+) -> String? {
+  if !is_dir("/nix/store") {
+    return None
+  }
+  let entries = list_dir_safe("/nix/store")
+  let mut best_suffix = ""
+  let mut best_path : String? = None
+  for entry in entries {
+    if entry.has_suffix(".drv") || !entry.contains(name_fragment) {
+      continue
+    }
+    let cand = "/nix/store/\{entry}/bin/\{bin_name}"
+    if is_executable_file(cand) {
+      let suffix = nix_store_name_suffix(entry)
+      if best_path is None || suffix > best_suffix {
+        best_suffix = suffix
+        best_path = Some(cand)
+      }
+    }
+  }
+  best_path
+}
+
+///|
+fn parse_dotted_ints(s : String) -> Array[Int32] {
+  let nums : Array[Int32] = []
+  let mut cur = 0
+  let mut in_num = false
+  for ch in s {
+    if ch >= '0' && ch <= '9' {
+      cur = cur * 10 + (ch.to_int() - '0'.to_int())
+      in_num = true
+    } else if in_num {
+      nums.push(cur)
+      cur = 0
+      in_num = false
+    }
+  }
+  if in_num {
+    nums.push(cur)
+  }
+  nums
+}
+
+///|
+fn compare_version_names(a : String, b : String) -> Int32 {
+  let va = parse_dotted_ints(a)
+  let vb = parse_dotted_ints(b)
+  let n = if va.length() < vb.length() { va.length() } else { vb.length() }
+  for i in 0..<n {
+    if va[i] != vb[i] {
+      return va[i].compare(vb[i])
+    }
+  }
+  if va.length() != vb.length() {
+    return va.length().compare(vb.length())
+  }
+  a.compare(b)
+}
+
+///|
+fn pick_highest_version_name(names : Array[String]) -> String? {
+  let mut best : String? = None
+  for name in names {
+    match best {
+      None => best = Some(name)
+      Some(cur) => if compare_version_names(name, cur) > 0 { best = Some(name) }
+    }
+  }
+  best
+}
+
+///|
+async fn discover_zig_bin() -> String? {
+  match non_empty_env("ZIG") {
+    Some(p) if is_executable_file(p) => return Some(p)
+    _ => ()
+  }
+  if find_in_path("zig") is Some(p) {
+    return Some(p)
+  }
+  latest_nix_store_bin("zig", "zig")
+}
+
+///|
+async fn discover_llvm_bin(tool_name : String) -> String? {
+  if non_empty_env("DEV_LLVM_BIN") is Some(dir) {
+    if find_in_dir(dir, tool_name) is Some(p) {
+      return Some(p)
+    }
+  }
+  if find_in_path(tool_name) is Some(p) {
+    return Some(p)
+  }
+  if latest_nix_store_bin("dev-llvm", tool_name) is Some(p) {
+    return Some(p)
+  }
+  let brew_cand = "/opt/homebrew/opt/llvm/bin/\{tool_name}"
+  if is_executable_file(brew_cand) {
+    return Some(brew_cand)
+  }
+  None
+}
+
+///|
+async fn probe_apple_sdks(home : String) -> Array[SdkEntry] {
+  let entries : Array[SdkEntry] = []
+  let mac_hint = "Install Xcode or Xcode Command Line Tools (`xcode-select --install`)"
+  let ios_hint = "Install Xcode with iOS platform SDK"
+  let darwin_hint = "Populate portable Darwin sysroot at ~/.cache/mbt/sdk/darwin-sysroot"
+
+  if @async.platform is MacOS {
+    let (mc, mout, _) = run_cmd("xcrun", ["--sdk", "macosx", "--show-sdk-path"])
+    let mut mac_path = first_line(mout)
+    let (_, mver_out, _) = run_cmd("xcrun", [
+      "--sdk", "macosx", "--show-sdk-version",
+    ])
+    let mut mac_ver = first_line(mver_out)
+    let mut mac_detail = "xcrun --sdk macosx"
+    let mut mac_ok = mc == 0 && is_dir(mac_path)
+    if !mac_ok {
+      let clt_sdk = "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk"
+      if is_dir(clt_sdk) {
+        mac_ok = true
+        mac_path = clt_sdk
+        mac_ver = ""
+        mac_detail = "CommandLineTools MacOSX.sdk"
+      } else {
+        mac_detail = "macOS SDK not found via xcrun or CommandLineTools"
+      }
+    }
+    entries.push({
+      id: "apple-macos-sdk",
+      target: "macos",
+      installed: mac_ok,
+      path: mac_path,
+      version: mac_ver,
+      detail: mac_detail,
+      install_hint: mac_hint,
+    })
+
+    let (ic, iout, _) = run_cmd("xcrun", [
+      "--sdk", "iphoneos", "--show-sdk-path",
+    ])
+    let ios_path = first_line(iout)
+    let (_, iver_out, _) = run_cmd("xcrun", [
+      "--sdk", "iphoneos", "--show-sdk-version",
+    ])
+    let ios_ver = first_line(iver_out)
+    let ios_ok = ic == 0 && is_dir(ios_path)
+    entries.push({
+      id: "apple-ios-sdk",
+      target: "ios",
+      installed: ios_ok,
+      path: ios_path,
+      version: ios_ver,
+      detail: if ios_ok {
+        "xcrun --sdk iphoneos"
+      } else {
+        "iPhoneOS SDK not found via xcrun"
+      },
+      install_hint: ios_hint,
+    })
+  } else {
+    entries.push({
+      id: "apple-macos-sdk",
+      target: "macos",
+      installed: false,
+      path: "",
+      version: "",
+      detail: "Xcode SDK requires macOS host (or portable darwin-sysroot)",
+      install_hint: mac_hint,
+    })
+    entries.push({
+      id: "apple-ios-sdk",
+      target: "ios",
+      installed: false,
+      path: "",
+      version: "",
+      detail: "Xcode iPhoneOS SDK requires macOS host",
+      install_hint: ios_hint,
+    })
+  }
+
+  let darwin_candidates : Array[String] = []
+  if non_empty_env("DARWIN_SYSROOT") is Some(v) {
+    darwin_candidates.push(v)
+  }
+  if non_empty_env("MACOS_SYSROOT") is Some(v) {
+    darwin_candidates.push(v)
+  }
+  if home.length() > 0 {
+    darwin_candidates.push(join_path(home, ".cache/mbt/sdk/darwin-sysroot"))
+  }
+  let mut darwin_path = ""
+  for cand in darwin_candidates {
+    if is_dir(cand) {
+      darwin_path = cand
+      break
+    }
+  }
+  if darwin_path.length() == 0 && darwin_candidates.length() > 0 {
+    darwin_path = darwin_candidates[darwin_candidates.length() - 1]
+  }
+  let darwin_ok = darwin_path.length() > 0 && is_dir(darwin_path)
+  entries.push({
+    id: "apple-darwin-sysroot",
+    target: "macos,ios",
+    installed: darwin_ok,
+    path: darwin_path,
+    version: "",
+    detail: if darwin_ok {
+      "portable Darwin sysroot cache present"
+    } else {
+      "optional portable Darwin sysroot cache not populated"
+    },
+    install_hint: darwin_hint,
+  })
+  entries
+}
+
+///|
+async fn discover_android_sdk_root(home : String) -> String {
+  let candidates : Array[String] = []
+  if non_empty_env("ANDROID_HOME") is Some(v) {
+    candidates.push(v)
+  }
+  if non_empty_env("ANDROID_SDK_ROOT") is Some(v) {
+    candidates.push(v)
+  }
+  candidates.push("/opt/homebrew/share/android-commandlinetools")
+  if home.length() > 0 {
+    candidates.push(join_path(home, "Library/Android/sdk"))
+    candidates.push(join_path(home, "Android/Sdk"))
+  }
+  for c in candidates {
+    if is_dir(c) {
+      return c
+    }
+  }
+  ""
+}
+
+///|
+async fn probe_android_sdks(home : String) -> Array[SdkEntry] {
+  let entries : Array[SdkEntry] = []
+  let sdk_root = discover_android_sdk_root(home)
+
+  // NDK
+  let mut ndk_path = ""
+  let mut ndk_ver = ""
+  let env_ndk_opt = match non_empty_env("ANDROID_NDK_HOME") {
+    Some(v) => Some(v)
+    None =>
+      match non_empty_env("ANDROID_NDK_ROOT") {
+        Some(v) => Some(v)
+        None => non_empty_env("NDK_HOME")
+      }
+  }
+  match env_ndk_opt {
+    Some(env_ndk) if is_dir(env_ndk) => ndk_path = env_ndk
+    _ =>
+      if sdk_root.length() > 0 {
+        let ndk_parent = join_path(sdk_root, "ndk")
+        if pick_highest_version_name(list_dir_safe(ndk_parent)) is Some(ver) {
+          let cand = join_path(ndk_parent, ver)
+          if is_dir(cand) {
+            ndk_path = cand
+            ndk_ver = ver
+          }
+        } else {
+          let bundle = join_path(sdk_root, "ndk-bundle")
+          if is_dir(bundle) {
+            ndk_path = bundle
+          }
+        }
+      }
+  }
+  let ndk_ok = ndk_path.length() > 0 &&
+    is_dir(join_path(ndk_path, "toolchains/llvm/prebuilt"))
+  entries.push({
+    id: "android-ndk",
+    target: "android",
+    installed: ndk_ok,
+    path: ndk_path,
+    version: ndk_ver,
+    detail: if ndk_ok {
+      "Android LLVM NDK ready"
+    } else {
+      "Android NDK not found under ANDROID_NDK_HOME or ANDROID_HOME/ndk"
+    },
+    install_hint: "Install Android NDK via `sdkmanager \"ndk;27.2.12479018\"` or set ANDROID_NDK_HOME",
+  })
+
+  // Build tools
+  let mut bt_path = ""
+  let mut bt_ver = ""
+  if sdk_root.length() > 0 {
+    let bt_parent = join_path(sdk_root, "build-tools")
+    if pick_highest_version_name(list_dir_safe(bt_parent)) is Some(ver) {
+      let cand = join_path(bt_parent, ver)
+      if is_dir(cand) {
+        bt_path = cand
+        bt_ver = ver
+      }
+    }
+  }
+  let missing_bt : Array[String] = []
+  for tool in ["aapt2", "d8", "zipalign", "apksigner"] {
+    let in_bt = if bt_path.length() > 0 {
+      find_in_dir(bt_path, tool)
+    } else {
+      None
+    }
+    let resolved = match in_bt {
+      Some(p) => Some(p)
+      None => find_in_path(tool)
+    }
+    if resolved is None {
+      missing_bt.push(tool)
+    }
+  }
+  let bt_ok = missing_bt.is_empty()
+  entries.push({
+    id: "android-build-tools",
+    target: "android",
+    installed: bt_ok,
+    path: bt_path,
+    version: bt_ver,
+    detail: if bt_ok {
+      "aapt2, d8, zipalign, apksigner ready"
+    } else {
+      "missing build-tools: " + missing_bt.join(", ")
+    },
+    install_hint: "Install Android build-tools via `sdkmanager \"build-tools;35.0.0\"`",
+  })
+
+  // Platform android.jar
+  let mut plat_path = ""
+  let mut plat_ver = ""
+  if sdk_root.length() > 0 {
+    let plat_parent = join_path(sdk_root, "platforms")
+    if pick_highest_version_name(list_dir_safe(plat_parent)) is Some(ver) {
+      let jar = join_path(join_path(plat_parent, ver), "android.jar")
+      if path_exists(jar) {
+        plat_path = jar
+        plat_ver = ver
+      }
+    }
+  }
+  let plat_ok = plat_path.length() > 0
+  entries.push({
+    id: "android-platform",
+    target: "android",
+    installed: plat_ok,
+    path: plat_path,
+    version: plat_ver,
+    detail: if plat_ok {
+      "android.jar available"
+    } else {
+      "platforms/*/android.jar not found"
+    },
+    install_hint: "Install Android platform via `sdkmanager \"platforms;android-35\"`",
+  })
+
+  entries
+}
+
+///|
+async fn probe_linux_and_windows_sdks(home : String) -> Array[SdkEntry] {
+  let entries : Array[SdkEntry] = []
+  let zig_opt = discover_zig_bin()
+  let mut zig_ver = ""
+  let mut zig_path = ""
+  if zig_opt is Some(zp) {
+    zig_path = zp
+    let (code, out, err) = run_cmd(zp, ["version"])
+    if code == 0 {
+      let s = first_line(out)
+      zig_ver = if s.length() > 0 { s } else { first_line(err) }
+    }
+  }
+
+  entries.push({
+    id: "linux-zig",
+    target: "linux-x86_64,linux-arm64",
+    installed: zig_opt is Some(_),
+    path: zig_path,
+    version: zig_ver,
+    detail: if zig_opt is Some(_) {
+      "zig cc Linux cross-compiler ready"
+    } else {
+      "zig not found via ZIG, PATH, or /nix/store"
+    },
+    install_hint: "Install Zig >= 0.14 or set ZIG=/path/to/zig",
+  })
+
+  let stubs_path = match non_empty_env("LINUX_STUBS_DIR") {
+    Some(p) => p
+    None =>
+      if home.length() > 0 {
+        join_path(home, ".cache/mbt/sdk/linux-stubs")
+      } else {
+        ""
+      }
+  }
+  let stubs_dir_ok = is_dir(stubs_path)
+  let stubs_entries = if stubs_dir_ok { list_dir_safe(stubs_path) } else { [] }
+  let stubs_ok = stubs_dir_ok && !stubs_entries.is_empty()
+  entries.push({
+    id: "linux-stubs",
+    target: "linux-x86_64,linux-arm64",
+    installed: stubs_ok,
+    path: stubs_path,
+    version: "",
+    detail: if stubs_ok {
+      "ELF micro-stubs cache populated (\{stubs_entries.length()} entries)"
+    } else {
+      "ELF micro-stubs cache not populated"
+    },
+    install_hint: "Generate via `mbt-xtool linux-stubs --mbt-linux <dir> --out ~/.cache/mbt/sdk/linux-stubs`",
+  })
+
+  // Windows xwin
+  let xwin_path = match non_empty_env("XWIN_DIR") {
+    Some(p) => p
+    None =>
+      match non_empty_env("XWIN_SDK_DIR") {
+        Some(p) => p
+        None =>
+          match non_empty_env("XWIN_CACHE_DIR") {
+            Some(p) => p
+            None =>
+              if home.length() > 0 {
+                join_path(home, ".cache/mbt/sdk/xwin")
+              } else {
+                ""
+              }
+          }
+      }
+  }
+  let xwin_ok = is_dir(xwin_path) &&
+    (
+      is_dir(join_path(xwin_path, "crt/include")) ||
+      is_dir(join_path(xwin_path, "sdk/include")) ||
+      !list_dir_safe(xwin_path).is_empty()
+    )
+  entries.push({
+    id: "windows-xwin",
+    target: "windows-x86_64,windows-arm64",
+    installed: xwin_ok,
+    path: xwin_path,
+    version: "",
+    detail: if xwin_ok {
+      "MSVC/WinSDK xwin sysroot ready"
+    } else {
+      "optional xwin MSVC/WinSDK cache not populated (zig MinGW fallback available)"
+    },
+    install_hint: "Optional: `xwin --accept-license splat --output ~/.cache/mbt/sdk/xwin` and set XWIN_DIR",
+  })
+
+  // Windows zig MinGW
+  let mut mingw_path = ""
+  let mut mingw_ok = false
+  if zig_path.length() > 0 {
+    let real_zig = @fs.realpath(zig_path) catch { _ => zig_path }
+    if parent_dir(real_zig) is Some(bin_dir) {
+      if parent_dir(bin_dir) is Some(zig_root) {
+        let cand = join_path(zig_root, "lib/zig/libc/mingw")
+        if is_dir(cand) {
+          mingw_ok = true
+          mingw_path = cand
+        }
+      }
+    }
+    if !mingw_ok {
+      mingw_ok = true
+      mingw_path = zig_path
+    }
+  }
+  entries.push({
+    id: "windows-zig-mingw",
+    target: "windows-x86_64,windows-arm64",
+    installed: mingw_ok,
+    path: mingw_path,
+    version: zig_ver,
+    detail: if mingw_ok {
+      "zig cc MinGW-w64 (windows-gnu) ready"
+    } else {
+      "zig not found for Windows MinGW cross-compilation"
+    },
+    install_hint: "Install Zig >= 0.14 or set ZIG=/path/to/zig",
+  })
+
+  entries
+}
+
+///|
+async fn probe_llvm_sdks() -> Array[SdkEntry] {
+  let entries : Array[SdkEntry] = []
+  let specs : Array[(String, String, String, String)] = [
+    ("llvm-clang", "clang", "all", "Install LLVM/Clang or set DEV_LLVM_BIN"),
+    (
+      "llvm-ifs", "llvm-ifs", "linux-x86_64,linux-arm64", "Install LLVM (llvm-ifs) or set DEV_LLVM_BIN for Linux ELF stubs",
+    ),
+    (
+      "llvm-rc", "llvm-rc", "windows-x86_64,windows-arm64", "Install LLVM (llvm-rc) or set DEV_LLVM_BIN for Windows .res resources",
+    ),
+    (
+      "llvm-symbolizer", "llvm-symbolizer", "all", "Install LLVM (llvm-symbolizer) or set DEV_LLVM_BIN",
+    ),
+  ]
+  for spec in specs {
+    let (id, bin_name, target, hint) = spec
+    match discover_llvm_bin(bin_name) {
+      Some(p) => {
+        let (_, out, err) = run_cmd(p, ["--version"])
+        let ver = {
+          let s = first_line(out)
+          if s.length() > 0 {
+            s
+          } else {
+            first_line(err)
+          }
+        }
+        entries.push({
+          id,
+          target,
+          installed: true,
+          path: p,
+          version: ver,
+          detail: "\{bin_name} ready",
+          install_hint: hint,
+        })
+      }
+      None =>
+        entries.push({
+          id,
+          target,
+          installed: false,
+          path: "",
+          version: "",
+          detail: "\{bin_name} not found via DEV_LLVM_BIN, PATH, Nix, or Homebrew",
+          install_hint: hint,
+        })
+    }
+  }
+  entries
+}
+
+///|
+/// Probes readiness of Apple, Android, Linux, Windows, and LLVM cross-compilation SDKs/tools.
+pub async fn list_sdks() -> Array[SdkEntry] {
+  let home = home_dir()
+  let entries : Array[SdkEntry] = []
+  for item in probe_apple_sdks(home) {
+    entries.push(item)
+  }
+  for item in probe_android_sdks(home) {
+    entries.push(item)
+  }
+  for item in probe_linux_and_windows_sdks(home) {
+    entries.push(item)
+  }
+  for item in probe_llvm_sdks() {
+    entries.push(item)
+  }
+  entries
+}
+
+///|
+/// Formats SDK readiness entries for human-readable CLI output.
+pub fn format_sdks_text(entries : Array[SdkEntry]) -> String {
+  let mut installed_count = 0
+  for e in entries {
+    if e.installed {
+      installed_count += 1
+    }
+  }
+  let sb = StringBuilder()
+  sb.write_string(
+    "mbt-xtool sdk (\{installed_count}/\{entries.length()} installed)\n",
+  )
+  for e in entries {
+    let badge = if e.installed { "installed" } else { "missing  " }
+    sb.write_string("  [\{badge}] \{e.id} (\{e.target})")
+    if e.version.length() > 0 {
+      sb.write_string(" (\{e.version})")
+    }
+    if e.path.length() > 0 {
+      sb.write_string(" -> \{e.path}")
+    }
+    if e.detail.length() > 0 {
+      sb.write_string(" : \{e.detail}")
+    }
+    sb.write_char('\n')
+    if !e.installed && e.install_hint.length() > 0 {
+      sb.write_string("              hint: \{e.install_hint}\n")
+    }
+  }
+  sb.to_string()
+}
+
+///|
+/// Formats SDK readiness entries as a JSON string.
+pub fn format_sdks_json(entries : Array[SdkEntry]) -> String {
+  let mut installed_count = 0
+  let items : Array[Json] = []
+  for e in entries {
+    if e.installed {
+      installed_count += 1
+    }
+    items.push(
+      Json::object({
+        "id": Json::string(e.id),
+        "target": Json::string(e.target),
+        "installed": Json::boolean(e.installed),
+        "path": Json::string(e.path),
+        "version": Json::string(e.version),
+        "detail": Json::string(e.detail),
+        "install_hint": Json::string(e.install_hint),
+      }),
+    )
+  }
+  Json::object({
+    "count": Json::number(entries.length().to_double()),
+    "installed": Json::number(installed_count.to_double()),
+    "sdks": Json::array(items),
+  }).stringify(indent=2)
+}

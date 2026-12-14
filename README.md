@@ -10,13 +10,19 @@ Inspired by [`xtool-org/xtool`](https://github.com/xtool-org/xtool) and extended
 # Inspect host toolchains and SDK readiness
 mbt-xtool doctor [--target <triple>] [--json]
 
+# List connected devices, simulators, and local targets
+mbt-xtool devices [--json]
+
+# List installed & cached cross-platform SDKs/sysroots
+mbt-xtool sdk list [--json]
+
 # Scaffold a new cross-platform MoonBit app with mbt-app.toml
 mbt-xtool new <dir> [--name <Name>] [--id <com.example.app>]
 
 # Cross-compile for one or more targets (comma-separated)
 mbt-xtool build -t <target[,target...]> [--release]
 
-# Build and assemble distributable packages (.app, .apk, .deb, .tar.gz, web)
+# Build and assemble distributable packages (.app/.ipa, .apk, .deb/.rpm/.AppImage, .zip/.msix, web)
 mbt-xtool pack -t <target[,target...]> [--format <fmt>] [--release]
 
 # Build, pack, and launch on the target host/device

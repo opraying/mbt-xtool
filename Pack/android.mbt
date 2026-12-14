@@ -16,6 +16,7 @@ pub(all) struct AndroidPackSpec {
   java_inputs : Array[String]
   dex_paths : Array[String]
   res_dir : String?
+  icon_png : String?
   assets_dir : String?
   out_dir : String
   apk_name : String
@@ -62,6 +63,7 @@ pub fn AndroidPackSpec::new(
   java_inputs~ : Array[String] = [],
   dex_paths~ : Array[String] = [],
   res_dir~ : String? = None,
+  icon_png~ : String? = None,
   assets_dir~ : String? = None,
   apk_name~ : String = "",
   keystore_path~ : String? = None,
@@ -101,6 +103,7 @@ pub fn AndroidPackSpec::new(
     java_inputs,
     dex_paths,
     res_dir,
+    icon_png,
     assets_dir,
     out_dir,
     apk_name: resolved_apk,
@@ -346,8 +349,15 @@ pub fn render_android_manifest(spec : AndroidPackSpec) -> String {
       "    <uses-permission android:name=\"\{xml_escape(perm)}\" />\n",
     )
   }
+  let has_icon_res = (spec.res_dir is Some(rd) && !rd.is_empty()) ||
+    (spec.icon_png is Some(ip) && !ip.is_empty())
+  let icon_attr = if has_icon_res {
+    " android:icon=\"@mipmap/ic_launcher\""
+  } else {
+    ""
+  }
   buf.write_string(
-    "    <application android:label=\"\{xml_escape(spec.app_name)}\" android:hasCode=\"\{has_code_str}\" android:extractNativeLibs=\"false\">\n",
+    "    <application android:label=\"\{xml_escape(spec.app_name)}\"\{icon_attr} android:hasCode=\"\{has_code_str}\" android:extractNativeLibs=\"false\">\n",
   )
   buf.write_string(
     "        <activity android:name=\"\{xml_escape(activity)}\" android:exported=\"true\" android:configChanges=\"orientation|keyboardHidden|keyboard|screenSize|uiMode\">\n",
@@ -453,8 +463,28 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
     err => raise PackError("mkdir '\{stage_dir}': \{err}")
   }
 
+  let resolved_res_dir : String? = match spec.res_dir {
+    Some(rd) if !rd.is_empty() => Some(rd)
+    _ =>
+      if spec.icon_png is Some(png) && !png.is_empty() {
+        let gen_res = join_path(stage_dir, "res")
+        generate_icons(
+          IconGenerateSpec::new(src_png=png, android_res_dir=Some(gen_res)),
+        )
+        |> ignore
+        Some(gen_res)
+      } else {
+        None
+      }
+  }
+  let effective_spec : AndroidPackSpec = { ..spec, res_dir: resolved_res_dir, }
+
   let manifest_path = join_path(stage_dir, "AndroidManifest.xml")
-  @CoreFfi.fs_write_text(manifest_path, render_android_manifest(spec), mode=420) catch {
+  @CoreFfi.fs_write_text(
+    manifest_path,
+    render_android_manifest(effective_spec),
+    mode=420,
+  ) catch {
     err => raise PackError("write AndroidManifest.xml: \{err}")
   }
 
@@ -468,7 +498,7 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
     "-I",
     tools.android_jar,
   ]
-  if spec.res_dir is Some(rd) && !rd.is_empty() {
+  if resolved_res_dir is Some(rd) && !rd.is_empty() {
     let compiled_res = join_path(stage_dir, "compiled_res.zip")
     run_checked(tools.aapt2, ["compile", "--dir", rd, "-o", compiled_res])
     |> ignore

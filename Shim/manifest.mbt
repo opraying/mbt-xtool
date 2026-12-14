@@ -9,6 +9,7 @@ pub(all) struct ShimManifest {
   cc_prefix_args : Array[String]
   common_flags : Array[String]
   compile_flags : Array[String]
+  runtime_c_flags : Array[String]
   link_flags : Array[String]
   strip_flags : Array[String]
   strip_flag_pairs : Array[String]
@@ -61,6 +62,7 @@ pub fn shim_manifest_to_json(m : ShimManifest) -> String {
     "cc_prefix_args": Json::array(m.cc_prefix_args.map(Json::string)),
     "common_flags": Json::array(m.common_flags.map(Json::string)),
     "compile_flags": Json::array(m.compile_flags.map(Json::string)),
+    "runtime_c_flags": Json::array(m.runtime_c_flags.map(Json::string)),
     "link_flags": Json::array(m.link_flags.map(Json::string)),
     "strip_flags": Json::array(m.strip_flags.map(Json::string)),
     "strip_flag_pairs": Json::array(m.strip_flag_pairs.map(Json::string)),
@@ -89,6 +91,7 @@ pub fn shim_manifest_from_json(raw : String) -> ShimManifest? {
     cc_prefix_args: json_str_array_field(obj, "cc_prefix_args"),
     common_flags: json_str_array_field(obj, "common_flags"),
     compile_flags: json_str_array_field(obj, "compile_flags"),
+    runtime_c_flags: json_str_array_field(obj, "runtime_c_flags"),
     link_flags: json_str_array_field(obj, "link_flags"),
     strip_flags: json_str_array_field(obj, "strip_flags"),
     strip_flag_pairs: json_str_array_field(obj, "strip_flag_pairs"),

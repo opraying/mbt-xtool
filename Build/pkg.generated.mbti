@@ -49,6 +49,7 @@ pub(all) struct BuildPlan {
   stub_libs : Array[String]
   use_ccache : Bool
 }
+pub fn BuildPlan::new(project_dir~ : String, entry_pkg~ : String, target~ : @Shim.TargetTriple, release? : Bool, min_os? : String, android_min_sdk? : Int32, stub_libs? : Array[String], use_ccache? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct BuildResult {

@@ -9,6 +9,8 @@ use std::slice;
 
 use flate2::write::GzEncoder;
 use flate2::{Compression, GzBuilder};
+use image::imageops::FilterType;
+use image::{DynamicImage, ImageFormat};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
@@ -134,6 +136,50 @@ fn hex_lower(bytes: &[u8]) -> String {
     for &b in bytes {
         out.push(HEX[(b >> 4) as usize] as char);
         out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+fn sha256_hex_bytes(data: &[u8]) -> String {
+    hex_lower(&Sha256::digest(data))
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] =
+        b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3f) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3f) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+fn xml_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for ch in s.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
     }
     out
 }
@@ -332,6 +378,13 @@ struct ZipPackSpec {
 struct OutPathOkResp {
     ok: bool,
     out_path: String,
+}
+
+#[derive(Serialize)]
+struct OutPathShaResp {
+    ok: bool,
+    out_path: String,
+    sha256: String,
 }
 
 #[no_mangle]
@@ -1122,6 +1175,864 @@ pub extern "C" fn xtool_exec(
     }
 }
 
+// ---------------------------------------------------------------------------
+// Cross-platform app icon generator (.ico, .icns, Android, Web, iOS)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct IconGenerateSpec {
+    src_png: String,
+    #[serde(default)]
+    ico_path: Option<String>,
+    #[serde(default)]
+    icns_path: Option<String>,
+    #[serde(default)]
+    android_res_dir: Option<String>,
+    #[serde(default)]
+    web_dir: Option<String>,
+    #[serde(default)]
+    ios_icon_dir: Option<String>,
+}
+
+#[derive(Serialize)]
+struct IconGenerateResp {
+    ok: bool,
+    files: Vec<String>,
+}
+
+#[no_mangle]
+pub extern "C" fn xtool_icon_generate(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    if out_len.is_null() {
+        return ptr::null_mut();
+    }
+    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+        Ok(b) => b,
+        Err(e) => return return_err(e, out_len),
+    };
+    let spec: IconGenerateSpec = match serde_json::from_slice(bytes) {
+        Ok(s) => s,
+        Err(e) => return return_err(&format!("invalid icon spec JSON: {e}"), out_len),
+    };
+    match icon_generate_impl(spec) {
+        Ok(files) => return_json(&IconGenerateResp { ok: true, files }, out_len),
+        Err(e) => return_err(&e, out_len),
+    }
+}
+
+fn render_png_size(
+    src_rgba: &image::RgbaImage,
+    size: u32,
+    cache: &mut BTreeMap<u32, Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    if let Some(existing) = cache.get(&size) {
+        return Ok(existing.clone());
+    }
+    let resized = image::imageops::resize(src_rgba, size, size, FilterType::Lanczos3);
+    let mut png_bytes = Vec::new();
+    DynamicImage::ImageRgba8(resized)
+        .write_to(&mut Cursor::new(&mut png_bytes), ImageFormat::Png)
+        .map_err(|e| format!("encode PNG {size}x{size}: {e}"))?;
+    cache.insert(size, png_bytes.clone());
+    Ok(png_bytes)
+}
+
+fn build_ico_bytes(
+    src_rgba: &image::RgbaImage,
+    sizes: &[u32],
+    cache: &mut BTreeMap<u32, Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    let mut frames = Vec::with_capacity(sizes.len());
+    for &sz in sizes {
+        let png = render_png_size(src_rgba, sz, cache)?;
+        frames.push((sz, png));
+    }
+
+    let mut out = Vec::new();
+    // ICONDIR: reserved(2)=0, type(2)=1 (ICO), count(2)
+    out.extend_from_slice(&[0u8, 0u8, 1u8, 0u8]);
+    out.extend_from_slice(&(frames.len() as u16).to_le_bytes());
+
+    let mut offset: usize = 6 + frames.len() * 16;
+    for (sz, png) in &frames {
+        let dim = if *sz >= 256 { 0u8 } else { *sz as u8 };
+        out.push(dim); // bWidth
+        out.push(dim); // bHeight
+        out.push(0); // bColorCount
+        out.push(0); // bReserved
+        out.extend_from_slice(&1u16.to_le_bytes()); // wPlanes
+        out.extend_from_slice(&32u16.to_le_bytes()); // wBitCount
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes()); // dwBytesInRes
+        out.extend_from_slice(&(offset as u32).to_le_bytes()); // dwImageOffset
+        offset += png.len();
+    }
+    for (_, png) in &frames {
+        out.extend_from_slice(png);
+    }
+    Ok(out)
+}
+
+fn build_icns_bytes(
+    src_rgba: &image::RgbaImage,
+    cache: &mut BTreeMap<u32, Vec<u8>>,
+) -> Result<Vec<u8>, String> {
+    const CHUNKS: &[(&[u8; 4], u32)] = &[
+        (b"icp4", 16),
+        (b"icp5", 32),
+        (b"icp6", 64),
+        (b"ic07", 128),
+        (b"ic08", 256),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+    ];
+    let mut body = Vec::new();
+    for &(tag, sz) in CHUNKS {
+        let png = render_png_size(src_rgba, sz, cache)?;
+        let chunk_len = (8 + png.len()) as u32;
+        body.extend_from_slice(tag);
+        body.extend_from_slice(&chunk_len.to_be_bytes());
+        body.extend_from_slice(&png);
+    }
+    let total_len = (8 + body.len()) as u32;
+    let mut out = Vec::with_capacity(total_len as usize);
+    out.extend_from_slice(b"icns");
+    out.extend_from_slice(&total_len.to_be_bytes());
+    out.extend_from_slice(&body);
+    Ok(out)
+}
+
+fn write_icon_file(path: &Path, data: &[u8], files: &mut Vec<String>) -> Result<(), String> {
+    ensure_parent_dir(path)?;
+    fs::write(path, data).map_err(|e| format!("write '{}': {e}", path.display()))?;
+    files.push(path.to_string_lossy().into_owned());
+    Ok(())
+}
+
+fn icon_generate_impl(spec: IconGenerateSpec) -> Result<Vec<String>, String> {
+    if spec.src_png.is_empty() {
+        return Err("src_png must not be empty".to_string());
+    }
+    let raw = fs::read(&spec.src_png).map_err(|e| format!("read '{}': {e}", spec.src_png))?;
+    let img = image::load_from_memory_with_format(&raw, ImageFormat::Png)
+        .map_err(|e| format!("decode PNG '{}': {e}", spec.src_png))?;
+    let src_rgba = img.to_rgba8();
+
+    let mut cache: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
+    let mut files = Vec::new();
+
+    if let Some(ico_path) = spec.ico_path.as_deref().filter(|s| !s.is_empty()) {
+        let bytes = build_ico_bytes(&src_rgba, &[16, 24, 32, 48, 64, 128, 256], &mut cache)?;
+        write_icon_file(Path::new(ico_path), &bytes, &mut files)?;
+    }
+
+    if let Some(icns_path) = spec.icns_path.as_deref().filter(|s| !s.is_empty()) {
+        let bytes = build_icns_bytes(&src_rgba, &mut cache)?;
+        write_icon_file(Path::new(icns_path), &bytes, &mut files)?;
+    }
+
+    if let Some(android_dir) = spec.android_res_dir.as_deref().filter(|s| !s.is_empty()) {
+        const ANDROID_SIZES: &[(&str, u32)] = &[
+            ("mipmap-mdpi/ic_launcher.png", 48),
+            ("mipmap-hdpi/ic_launcher.png", 72),
+            ("mipmap-xhdpi/ic_launcher.png", 96),
+            ("mipmap-xxhdpi/ic_launcher.png", 144),
+            ("mipmap-xxxhdpi/ic_launcher.png", 192),
+        ];
+        let base = Path::new(android_dir);
+        for &(rel, sz) in ANDROID_SIZES {
+            let png = render_png_size(&src_rgba, sz, &mut cache)?;
+            write_icon_file(&base.join(rel), &png, &mut files)?;
+        }
+    }
+
+    if let Some(web_dir) = spec.web_dir.as_deref().filter(|s| !s.is_empty()) {
+        let base = Path::new(web_dir);
+        let favicon = build_ico_bytes(&src_rgba, &[16, 32, 48], &mut cache)?;
+        write_icon_file(&base.join("favicon.ico"), &favicon, &mut files)?;
+        for &(name, sz) in &[
+            ("apple-touch-icon.png", 180u32),
+            ("icon-192.png", 192u32),
+            ("icon-512.png", 512u32),
+        ] {
+            let png = render_png_size(&src_rgba, sz, &mut cache)?;
+            write_icon_file(&base.join(name), &png, &mut files)?;
+        }
+    }
+
+    if let Some(ios_dir) = spec.ios_icon_dir.as_deref().filter(|s| !s.is_empty()) {
+        const IOS_SIZES: &[(&str, u32)] = &[
+            ("AppIcon-60x60@2x.png", 120),
+            ("AppIcon-60x60@3x.png", 180),
+            ("AppIcon-76x76@2x.png", 152),
+            ("AppIcon-1024x1024.png", 1024),
+        ];
+        let base = Path::new(ios_dir);
+        for &(name, sz) in IOS_SIZES {
+            let png = render_png_size(&src_rgba, sz, &mut cache)?;
+            write_icon_file(&base.join(name), &png, &mut files)?;
+        }
+    }
+
+    Ok(files)
+}
+
+// ---------------------------------------------------------------------------
+// Zero-SDK Windows MSIX packager (AppxManifest + AppxBlockMap + Content_Types)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct MsixEntrySpec {
+    msix_path: String,
+    #[serde(default)]
+    src_path: Option<String>,
+    #[serde(default)]
+    content_utf8: Option<String>,
+    #[serde(default)]
+    content_b64: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct MsixPackSpec {
+    out_path: String,
+    identity_name: String,
+    publisher: String,
+    version: String,
+    arch: String,
+    #[serde(default)]
+    display_name: String,
+    #[serde(default)]
+    publisher_display_name: String,
+    #[serde(default)]
+    description: String,
+    executable: String,
+    #[serde(default)]
+    capabilities: Vec<String>,
+    #[serde(default)]
+    entries: Vec<MsixEntrySpec>,
+}
+
+#[no_mangle]
+pub extern "C" fn xtool_msix_pack(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    if out_len.is_null() {
+        return ptr::null_mut();
+    }
+    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+        Ok(b) => b,
+        Err(e) => return return_err(e, out_len),
+    };
+    let spec: MsixPackSpec = match serde_json::from_slice(bytes) {
+        Ok(s) => s,
+        Err(e) => return return_err(&format!("invalid msix spec JSON: {e}"), out_len),
+    };
+    match msix_pack_impl(spec) {
+        Ok((out_path, sha256)) => {
+            return_json(&OutPathShaResp { ok: true, out_path, sha256 }, out_len)
+        }
+        Err(e) => return_err(&e, out_len),
+    }
+}
+
+fn normalize_msix_version(version: &str) -> Result<String, String> {
+    let base = version.trim().split(&['-', '+'][..]).next().unwrap_or("");
+    if base.is_empty() {
+        return Err("version must not be empty".to_string());
+    }
+    let raw_parts: Vec<&str> = base.split('.').collect();
+    if raw_parts.is_empty() || raw_parts.len() > 4 {
+        return Err(format!("invalid MSIX version '{version}'"));
+    }
+    let mut parts = [0u16; 4];
+    for (idx, part) in raw_parts.iter().enumerate() {
+        parts[idx] = part
+            .parse::<u16>()
+            .map_err(|_| format!("invalid MSIX version component '{part}' in '{version}'"))?;
+    }
+    Ok(format!("{}.{}.{}.{}", parts[0], parts[1], parts[2], parts[3]))
+}
+
+fn normalize_msix_arch(arch: &str) -> Result<&'static str, String> {
+    match arch.trim() {
+        "x64" | "x86_64" | "amd64" => Ok("x64"),
+        "arm64" | "aarch64" => Ok("arm64"),
+        "x86" | "i686" => Ok("x86"),
+        "neutral" => Ok("neutral"),
+        other => Err(format!("unsupported MSIX arch '{other}'")),
+    }
+}
+
+fn msix_content_type_for_ext(ext: &str) -> &'static str {
+    match ext {
+        "xml" => "application/xml",
+        "png" => "image/png",
+        "ico" => "image/x-icon",
+        "exe" | "dll" => "application/x-msdownload",
+        "json" => "application/json",
+        "txt" | "md" => "text/plain",
+        _ => "application/octet-stream",
+    }
+}
+
+fn build_appx_manifest(
+    spec: &MsixPackSpec,
+    version_4part: &str,
+    arch: &str,
+) -> String {
+    let display_name = if spec.display_name.is_empty() {
+        &spec.identity_name
+    } else {
+        &spec.display_name
+    };
+    let pub_display = if spec.publisher_display_name.is_empty() {
+        &spec.publisher
+    } else {
+        &spec.publisher_display_name
+    };
+    let description = if spec.description.is_empty() {
+        display_name
+    } else {
+        &spec.description
+    };
+    let exe = spec.executable.trim_start_matches(&['/', '\\'][..]).replace('/', "\\");
+
+    let mut caps_xml = String::new();
+    for cap in &spec.capabilities {
+        let c = cap.trim();
+        if c.is_empty() {
+            continue;
+        }
+        if let Some(rest) = c.strip_prefix("rescap:") {
+            caps_xml.push_str(&format!(
+                "    <rescap:Capability Name=\"{}\" />\n",
+                xml_escape(rest)
+            ));
+        } else if let Some(rest) = c.strip_prefix("uap:") {
+            caps_xml.push_str(&format!(
+                "    <uap:Capability Name=\"{}\" />\n",
+                xml_escape(rest)
+            ));
+        } else if matches!(
+            c,
+            "runFullTrust"
+                | "allowElevation"
+                | "broadFileSystemAccess"
+                | "packageManagement"
+                | "packageQuery"
+        ) {
+            caps_xml.push_str(&format!(
+                "    <rescap:Capability Name=\"{}\" />\n",
+                xml_escape(c)
+            ));
+        } else {
+            caps_xml.push_str(&format!("    <Capability Name=\"{}\" />\n", xml_escape(c)));
+        }
+    }
+
+    let capabilities_block = if caps_xml.is_empty() {
+        "  <Capabilities />\n".to_string()
+    } else {
+        format!("  <Capabilities>\n{caps_xml}  </Capabilities>\n")
+    };
+
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+<Package\n\
+  xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"\n\
+  xmlns:uap=\"http://schemas.microsoft.com/appx/manifest/uap/windows10\"\n\
+  xmlns:rescap=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities\"\n\
+  IgnorableNamespaces=\"uap rescap\">\n\
+  <Identity\n\
+    Name=\"{identity_name}\"\n\
+    Publisher=\"{publisher}\"\n\
+    Version=\"{version_4part}\"\n\
+    ProcessorArchitecture=\"{arch}\" />\n\
+  <Properties>\n\
+    <DisplayName>{display_name}</DisplayName>\n\
+    <PublisherDisplayName>{pub_display}</PublisherDisplayName>\n\
+    <Logo>Assets\\StoreLogo.png</Logo>\n\
+  </Properties>\n\
+  <Dependencies>\n\
+    <TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.17763.0\" MaxVersionTested=\"10.0.22621.0\" />\n\
+  </Dependencies>\n\
+  <Resources>\n\
+    <Resource Language=\"en-us\" />\n\
+  </Resources>\n\
+  <Applications>\n\
+    <Application Id=\"App\" Executable=\"{exe}\" EntryPoint=\"Windows.FullTrustApplication\">\n\
+      <uap:VisualElements\n\
+        DisplayName=\"{display_name}\"\n\
+        Description=\"{description}\"\n\
+        BackgroundColor=\"transparent\"\n\
+        Square150x150Logo=\"Assets\\Square150x150Logo.png\"\n\
+        Square44x44Logo=\"Assets\\Square44x44Logo.png\" />\n\
+    </Application>\n\
+  </Applications>\n\
+{capabilities_block}</Package>\n",
+        identity_name = xml_escape(&spec.identity_name),
+        publisher = xml_escape(&spec.publisher),
+        version_4part = xml_escape(version_4part),
+        arch = xml_escape(arch),
+        display_name = xml_escape(display_name),
+        pub_display = xml_escape(pub_display),
+        exe = xml_escape(&exe),
+        description = xml_escape(description),
+        capabilities_block = capabilities_block,
+    )
+}
+
+fn build_appx_blockmap(files: &BTreeMap<String, Vec<u8>>) -> String {
+    const BLOCK_SIZE: usize = 65536;
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+<BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">\n",
+    );
+    for (zip_path, data) in files {
+        let win_name = zip_path.replace('/', "\\");
+        let lfh_size = 30 + zip_path.len();
+        if data.is_empty() {
+            xml.push_str(&format!(
+                "  <File Name=\"{}\" Size=\"0\" LfhSize=\"{lfh_size}\" />\n",
+                xml_escape(&win_name)
+            ));
+            continue;
+        }
+        xml.push_str(&format!(
+            "  <File Name=\"{}\" Size=\"{}\" LfhSize=\"{lfh_size}\">\n",
+            xml_escape(&win_name),
+            data.len()
+        ));
+        for chunk in data.chunks(BLOCK_SIZE) {
+            let digest = Sha256::digest(chunk);
+            let hash_b64 = encode_base64(&digest);
+            xml.push_str(&format!(
+                "    <Block Hash=\"{hash_b64}\" Size=\"{}\" />\n",
+                chunk.len()
+            ));
+        }
+        xml.push_str("  </File>\n");
+    }
+    xml.push_str("</BlockMap>\n");
+    xml
+}
+
+fn build_content_types(files: &BTreeMap<String, Vec<u8>>) -> String {
+    let mut exts: BTreeSet<String> = BTreeSet::new();
+    let mut no_ext_paths: BTreeSet<String> = BTreeSet::new();
+    exts.insert("xml".to_string());
+
+    for path in files.keys() {
+        let file_name = path.rsplit('/').next().unwrap_or(path);
+        if let Some((_, ext)) = file_name.rsplit_once('.') {
+            if !ext.is_empty() {
+                exts.insert(ext.to_ascii_lowercase());
+                continue;
+            }
+        }
+        no_ext_paths.insert(path.clone());
+    }
+
+    let mut xml = String::from(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\n",
+    );
+    for ext in &exts {
+        xml.push_str(&format!(
+            "  <Default Extension=\"{}\" ContentType=\"{}\" />\n",
+            xml_escape(ext),
+            msix_content_type_for_ext(ext)
+        ));
+    }
+    for path in &no_ext_paths {
+        xml.push_str(&format!(
+            "  <Override PartName=\"/{}\" ContentType=\"application/octet-stream\" />\n",
+            xml_escape(path)
+        ));
+    }
+    xml.push_str(
+        "  <Override PartName=\"/AppxBlockMap.xml\" ContentType=\"application/vnd.ms-appx.blockmap+xml\" />\n\
+  <Override PartName=\"/AppxManifest.xml\" ContentType=\"application/vnd.ms-appx.manifest+xml\" />\n\
+</Types>\n",
+    );
+    xml
+}
+
+fn msix_pack_impl(spec: MsixPackSpec) -> Result<(String, String), String> {
+    if spec.out_path.is_empty() {
+        return Err("out_path must not be empty".to_string());
+    }
+    if spec.identity_name.trim().is_empty() {
+        return Err("identity_name must not be empty".to_string());
+    }
+    if spec.publisher.trim().is_empty() {
+        return Err("publisher must not be empty".to_string());
+    }
+    if spec.executable.trim().is_empty() {
+        return Err("executable must not be empty".to_string());
+    }
+    let version_4part = normalize_msix_version(&spec.version)?;
+    let arch = normalize_msix_arch(&spec.arch)?;
+
+    let out_path = PathBuf::from(&spec.out_path);
+    ensure_parent_dir(&out_path)?;
+
+    let mut payload_and_manifest: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    for entry in &spec.entries {
+        let normalized_input = entry.msix_path.replace('\\', "/");
+        let rel = normalize_rel_path(&normalized_input)?;
+        if matches!(
+            rel.as_str(),
+            "AppxManifest.xml" | "AppxBlockMap.xml" | "[Content_Types].xml"
+        ) {
+            return Err(format!("msix entry '{rel}' conflicts with generated MSIX metadata"));
+        }
+        let data = load_entry_bytes(
+            entry.src_path.as_deref(),
+            entry.content_b64.as_deref(),
+            entry.content_utf8.as_deref(),
+        )?;
+        payload_and_manifest.insert(rel, data);
+    }
+
+    let manifest_xml = build_appx_manifest(&spec, &version_4part, arch);
+    payload_and_manifest.insert("AppxManifest.xml".to_string(), manifest_xml.into_bytes());
+
+    let blockmap_xml = build_appx_blockmap(&payload_and_manifest);
+    let content_types_xml = build_content_types(&payload_and_manifest);
+
+    let mut all_zip_files = payload_and_manifest;
+    all_zip_files.insert("AppxBlockMap.xml".to_string(), blockmap_xml.into_bytes());
+    all_zip_files.insert("[Content_Types].xml".to_string(), content_types_xml.into_bytes());
+
+    let mut buffer = Cursor::new(Vec::new());
+    {
+        let mut writer = ZipWriter::new(&mut buffer);
+        let fixed_dt = fixed_zip_datetime();
+        for (name, data) in &all_zip_files {
+            let opts = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .last_modified_time(fixed_dt)
+                .unix_permissions(0o644);
+            writer
+                .start_file(name, opts)
+                .map_err(|e| format!("msix zip start_file '{name}': {e}"))?;
+            writer
+                .write_all(data)
+                .map_err(|e| format!("msix zip write '{name}': {e}"))?;
+        }
+        writer
+            .finish()
+            .map_err(|e| format!("msix zip finish: {e}"))?;
+    }
+
+    let zip_bytes = buffer.into_inner();
+    let sha256 = sha256_hex_bytes(&zip_bytes);
+    fs::write(&out_path, &zip_bytes)
+        .map_err(|e| format!("write '{}': {e}", out_path.display()))?;
+    Ok((spec.out_path, sha256))
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Docker .rpm packager (pure-Rust rpm crate, gzip payload)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct RpmEntrySpec {
+    rpm_path: String,
+    #[serde(default)]
+    src_path: Option<String>,
+    #[serde(default)]
+    content_utf8: Option<String>,
+    #[serde(default)]
+    content_b64: Option<String>,
+    #[serde(default)]
+    mode: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct RpmPackSpec {
+    out_path: String,
+    name: String,
+    version: String,
+    #[serde(default = "default_rpm_release")]
+    release: String,
+    arch: String,
+    summary: String,
+    #[serde(default = "default_rpm_license")]
+    license: String,
+    #[serde(default)]
+    requires: Vec<String>,
+    #[serde(default)]
+    entries: Vec<RpmEntrySpec>,
+}
+
+fn default_rpm_release() -> String {
+    "1".to_string()
+}
+
+fn default_rpm_license() -> String {
+    "MIT".to_string()
+}
+
+#[no_mangle]
+pub extern "C" fn xtool_rpm_pack(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    if out_len.is_null() {
+        return ptr::null_mut();
+    }
+    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+        Ok(b) => b,
+        Err(e) => return return_err(e, out_len),
+    };
+    let spec: RpmPackSpec = match serde_json::from_slice(bytes) {
+        Ok(s) => s,
+        Err(e) => return return_err(&format!("invalid rpm spec JSON: {e}"), out_len),
+    };
+    match rpm_pack_impl(spec) {
+        Ok((out_path, sha256)) => {
+            return_json(&OutPathShaResp { ok: true, out_path, sha256 }, out_len)
+        }
+        Err(e) => return_err(&e, out_len),
+    }
+}
+
+fn rpm_pack_impl(spec: RpmPackSpec) -> Result<(String, String), String> {
+    if spec.out_path.is_empty() {
+        return Err("out_path must not be empty".to_string());
+    }
+    if spec.name.is_empty() {
+        return Err("name must not be empty".to_string());
+    }
+    if spec.version.is_empty() {
+        return Err("version must not be empty".to_string());
+    }
+    if spec.arch.is_empty() {
+        return Err("arch must not be empty".to_string());
+    }
+    if spec.summary.is_empty() {
+        return Err("summary must not be empty".to_string());
+    }
+
+    let out_path = PathBuf::from(&spec.out_path);
+    ensure_parent_dir(&out_path)?;
+
+    let mut files: BTreeMap<String, (Vec<u8>, u16)> = BTreeMap::new();
+    for entry in &spec.entries {
+        let rel = normalize_rel_path(&entry.rpm_path)?;
+        let data = load_entry_bytes(
+            entry.src_path.as_deref(),
+            entry.content_b64.as_deref(),
+            entry.content_utf8.as_deref(),
+        )?;
+        let perms = (entry.mode.unwrap_or(0o644) & 0o7777) as u16;
+        files.insert(format!("/{rel}"), (data, perms));
+    }
+
+    let build_config = rpm::BuildConfig::v4()
+        .compression(rpm::CompressionType::Gzip)
+        .source_date(1_704_067_200u32);
+
+    let mut builder = rpm::PackageBuilder::new(
+        &spec.name,
+        &spec.version,
+        &spec.license,
+        &spec.arch,
+        &spec.summary,
+    );
+    builder.using_config(build_config).release(&spec.release);
+
+    for req in &spec.requires {
+        let trimmed = req.trim();
+        if !trimmed.is_empty() {
+            builder.requires(rpm::Dependency::any(trimmed));
+        }
+    }
+
+    for (dest, (data, perms)) in files {
+        builder
+            .with_file_contents(data, rpm::FileOptions::new(dest).permissions(perms))
+            .map_err(|e| format!("rpm add file: {e}"))?;
+    }
+
+    let pkg = builder.build().map_err(|e| format!("rpm build: {e}"))?;
+    let mut rpm_bytes = Vec::new();
+    pkg.write(&mut rpm_bytes)
+        .map_err(|e| format!("rpm serialize: {e}"))?;
+
+    let sha256 = sha256_hex_bytes(&rpm_bytes);
+    fs::write(&out_path, &rpm_bytes)
+        .map_err(|e| format!("write '{}': {e}", out_path.display()))?;
+    Ok((spec.out_path, sha256))
+}
+
+// ---------------------------------------------------------------------------
+// Zero-Docker Linux AppImage / SquashFS v4 packager (pure-Rust backhand)
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct AppImageEntrySpec {
+    path: String,
+    #[serde(default)]
+    src_path: Option<String>,
+    #[serde(default)]
+    content_utf8: Option<String>,
+    #[serde(default)]
+    content_b64: Option<String>,
+    #[serde(default)]
+    mode: Option<u32>,
+    #[serde(default)]
+    symlink_target: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct AppImagePackSpec {
+    out_path: String,
+    #[serde(default)]
+    runtime_path: Option<String>,
+    #[serde(default)]
+    entries: Vec<AppImageEntrySpec>,
+}
+
+#[derive(Serialize)]
+struct AppImageOkResp {
+    ok: bool,
+    out_path: String,
+    sha256: String,
+    has_runtime: bool,
+}
+
+#[no_mangle]
+pub extern "C" fn xtool_appimage_pack(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    if out_len.is_null() {
+        return ptr::null_mut();
+    }
+    let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+        Ok(b) => b,
+        Err(e) => return return_err(e, out_len),
+    };
+    let spec: AppImagePackSpec = match serde_json::from_slice(bytes) {
+        Ok(s) => s,
+        Err(e) => return return_err(&format!("invalid appimage spec JSON: {e}"), out_len),
+    };
+    match appimage_pack_impl(spec) {
+        Ok((out_path, sha256, has_runtime)) => return_json(
+            &AppImageOkResp {
+                ok: true,
+                out_path,
+                sha256,
+                has_runtime,
+            },
+            out_len,
+        ),
+        Err(e) => return_err(&e, out_len),
+    }
+}
+
+enum AppImageNodeData {
+    File(Vec<u8>, u16),
+    Symlink(String, u16),
+}
+
+fn appimage_pack_impl(spec: AppImagePackSpec) -> Result<(String, String, bool), String> {
+    if spec.out_path.is_empty() {
+        return Err("out_path must not be empty".to_string());
+    }
+    let out_path = PathBuf::from(&spec.out_path);
+    ensure_parent_dir(&out_path)?;
+
+    let mut nodes: BTreeMap<String, AppImageNodeData> = BTreeMap::new();
+    for entry in &spec.entries {
+        let rel = normalize_rel_path(&entry.path)?;
+        if let Some(target) = entry.symlink_target.as_deref().filter(|s| !s.is_empty()) {
+            let mode = (entry.mode.unwrap_or(0o777) & 0o7777) as u16;
+            nodes.insert(rel, AppImageNodeData::Symlink(target.to_string(), mode));
+        } else {
+            let data = load_entry_bytes(
+                entry.src_path.as_deref(),
+                entry.content_b64.as_deref(),
+                entry.content_utf8.as_deref(),
+            )?;
+            let mode = (entry.mode.unwrap_or(0o644) & 0o7777) as u16;
+            nodes.insert(rel, AppImageNodeData::File(data, mode));
+        }
+    }
+
+    let mut fs_writer = backhand::FilesystemWriter::default();
+    fs_writer.set_time(0);
+    fs_writer.set_only_root_id();
+    fs_writer.set_root_mode(0o755);
+    fs_writer.set_kind(
+        backhand::kind::Kind::from_const(backhand::kind::LE_V4_0)
+            .map_err(|e| format!("squashfs kind: {e}"))?,
+    );
+    fs_writer.set_compressor(
+        backhand::FilesystemCompressor::new(backhand::compression::Compressor::Gzip, None)
+            .map_err(|e| format!("squashfs compressor: {e}"))?,
+    );
+
+    let dir_header = backhand::NodeHeader::new(0o755, 0, 0, 0);
+    for (rel, node) in nodes {
+        if let Some(parent) = Path::new(&rel).parent() {
+            if !parent.as_os_str().is_empty() {
+                fs_writer
+                    .push_dir_all(parent, dir_header)
+                    .map_err(|e| format!("squashfs mkdir '{}': {e}", parent.display()))?;
+            }
+        }
+        match node {
+            AppImageNodeData::File(data, mode) => {
+                let header = backhand::NodeHeader::new(mode, 0, 0, 0);
+                fs_writer
+                    .push_file(Cursor::new(data), &rel, header)
+                    .map_err(|e| format!("squashfs push_file '{rel}': {e}"))?;
+            }
+            AppImageNodeData::Symlink(target, mode) => {
+                let header = backhand::NodeHeader::new(mode, 0, 0, 0);
+                fs_writer
+                    .push_symlink(target, &rel, header)
+                    .map_err(|e| format!("squashfs push_symlink '{rel}': {e}"))?;
+            }
+        }
+    }
+
+    let mut squash_cursor = Cursor::new(Vec::new());
+    fs_writer
+        .write(&mut squash_cursor)
+        .map_err(|e| format!("squashfs write: {e}"))?;
+    let squash_bytes = squash_cursor.into_inner();
+
+    let mut out_bytes = Vec::new();
+    let has_runtime = match spec.runtime_path.as_deref() {
+        Some(rp) if !rp.is_empty() => {
+            let rt = fs::read(rp).map_err(|e| format!("read runtime '{rp}': {e}"))?;
+            out_bytes.extend_from_slice(&rt);
+            true
+        }
+        _ => false,
+    };
+    out_bytes.extend_from_slice(&squash_bytes);
+
+    let sha256 = sha256_hex_bytes(&out_bytes);
+    fs::write(&out_path, &out_bytes)
+        .map_err(|e| format!("write '{}': {e}", out_path.display()))?;
+    if has_runtime {
+        set_unix_mode(&out_path, 0o755)?;
+    }
+    Ok((spec.out_path, sha256, has_runtime))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1185,6 +2096,261 @@ mod tests {
         assert_eq!(so.compression(), CompressionMethod::Stored);
         assert_eq!(so.data_start() % 16384, 0);
         assert_eq!(so.unix_mode(), Some(0o100755));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn icon_generate_ico_icns_and_dirs() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("scratchpad")
+            .join("rust_unit_icons");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let src_png = dir.join("src.png");
+        let img = image::RgbaImage::from_pixel(64, 64, image::Rgba([20, 120, 220, 255]));
+        DynamicImage::ImageRgba8(img)
+            .save_with_format(&src_png, ImageFormat::Png)
+            .unwrap();
+
+        let ico_path = dir.join("app.ico");
+        let icns_path = dir.join("app.icns");
+        let android_dir = dir.join("android_res");
+        let web_dir = dir.join("web");
+        let ios_dir = dir.join("ios");
+
+        let files = icon_generate_impl(IconGenerateSpec {
+            src_png: src_png.to_string_lossy().into_owned(),
+            ico_path: Some(ico_path.to_string_lossy().into_owned()),
+            icns_path: Some(icns_path.to_string_lossy().into_owned()),
+            android_res_dir: Some(android_dir.to_string_lossy().into_owned()),
+            web_dir: Some(web_dir.to_string_lossy().into_owned()),
+            ios_icon_dir: Some(ios_dir.to_string_lossy().into_owned()),
+        })
+        .unwrap();
+
+        assert_eq!(files.len(), 1 + 1 + 5 + 4 + 4);
+        let ico_bytes = fs::read(&ico_path).unwrap();
+        assert_eq!(&ico_bytes[0..4], &[0, 0, 1, 0]);
+        assert_eq!(u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]), 7);
+
+        let icns_bytes = fs::read(&icns_path).unwrap();
+        assert_eq!(&icns_bytes[0..4], b"icns");
+        let total_len = u32::from_be_bytes([
+            icns_bytes[4],
+            icns_bytes[5],
+            icns_bytes[6],
+            icns_bytes[7],
+        ]) as usize;
+        assert_eq!(total_len, icns_bytes.len());
+
+        assert!(android_dir.join("mipmap-xxxhdpi/ic_launcher.png").is_file());
+        assert!(web_dir.join("favicon.ico").is_file());
+        assert!(ios_dir.join("AppIcon-1024x1024.png").is_file());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn msix_pack_builds_valid_manifest_and_64kb_blockmap() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("scratchpad")
+            .join("rust_unit_msix");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let msix_path = dir.join("app.msix");
+        let payload_70kb = vec![b'A'; 70_000];
+        let payload_b64 = encode_base64(&payload_70kb);
+
+        let (out, sha) = msix_pack_impl(MsixPackSpec {
+            out_path: msix_path.to_string_lossy().into_owned(),
+            identity_name: "com.example.Demo".to_string(),
+            publisher: "CN=Example".to_string(),
+            version: "0.1.0".to_string(),
+            arch: "x64".to_string(),
+            display_name: "Demo App".to_string(),
+            publisher_display_name: "Example Inc".to_string(),
+            description: "Demo MSIX".to_string(),
+            executable: "bin/demo.exe".to_string(),
+            capabilities: vec!["runFullTrust".to_string(), "internetClient".to_string()],
+            entries: vec![MsixEntrySpec {
+                msix_path: "bin/demo.exe".to_string(),
+                src_path: None,
+                content_utf8: None,
+                content_b64: Some(payload_b64),
+            }],
+        })
+        .unwrap();
+        assert_eq!(out, msix_path.to_string_lossy());
+        assert_eq!(sha.len(), 64);
+
+        let f = File::open(&msix_path).unwrap();
+        let mut archive = ZipArchive::new(f).unwrap();
+
+        // Verify LfhSize formula matches zip crate output
+        {
+            let entry = archive.by_name("bin/demo.exe").unwrap();
+            let actual_lfh = entry.data_start() - entry.header_start();
+            assert_eq!(actual_lfh, 30 + "bin/demo.exe".len() as u64);
+        }
+
+        let mut manifest = String::new();
+        archive
+            .by_name("AppxManifest.xml")
+            .unwrap()
+            .read_to_string(&mut manifest)
+            .unwrap();
+        assert!(manifest.contains("Version=\"0.1.0.0\""));
+        assert!(manifest.contains("Executable=\"bin\\demo.exe\""));
+        assert!(manifest.contains("<rescap:Capability Name=\"runFullTrust\" />"));
+        assert!(manifest.contains("<Capability Name=\"internetClient\" />"));
+
+        let mut blockmap = String::new();
+        archive
+            .by_name("AppxBlockMap.xml")
+            .unwrap()
+            .read_to_string(&mut blockmap)
+            .unwrap();
+        let expected_b1 = encode_base64(&Sha256::digest(&payload_70kb[..65536]));
+        let expected_b2 = encode_base64(&Sha256::digest(&payload_70kb[65536..]));
+        assert!(blockmap.contains(&format!("Hash=\"{expected_b1}\" Size=\"65536\"")));
+        assert!(blockmap.contains(&format!("Hash=\"{expected_b2}\" Size=\"4464\"")));
+
+        let mut ctypes = String::new();
+        archive
+            .by_name("[Content_Types].xml")
+            .unwrap()
+            .read_to_string(&mut ctypes)
+            .unwrap();
+        assert!(ctypes.contains("PartName=\"/AppxManifest.xml\""));
+        assert!(ctypes.contains("PartName=\"/AppxBlockMap.xml\""));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rpm_pack_builds_parseable_rpm() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("scratchpad")
+            .join("rust_unit_rpm");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let rpm_path = dir.join("demo.rpm");
+        let (out, sha) = rpm_pack_impl(RpmPackSpec {
+            out_path: rpm_path.to_string_lossy().into_owned(),
+            name: "demo".to_string(),
+            version: "1.0.0".to_string(),
+            release: "1".to_string(),
+            arch: "x86_64".to_string(),
+            summary: "Demo RPM".to_string(),
+            license: "Apache-2.0".to_string(),
+            requires: vec!["glibc".to_string()],
+            entries: vec![RpmEntrySpec {
+                rpm_path: "/usr/bin/demo".to_string(),
+                src_path: None,
+                content_utf8: Some("#!/bin/sh\necho ok\n".to_string()),
+                content_b64: None,
+                mode: Some(0o755),
+            }],
+        })
+        .unwrap();
+        assert_eq!(out, rpm_path.to_string_lossy());
+        assert_eq!(sha.len(), 64);
+
+        let raw = fs::read(&rpm_path).unwrap();
+        assert_eq!(&raw[0..4], &[0xed, 0xab, 0xee, 0xdb]);
+        let parsed = rpm::Package::open(&rpm_path).unwrap();
+        assert_eq!(parsed.metadata.get_name().unwrap(), "demo");
+        assert_eq!(parsed.metadata.get_version().unwrap(), "1.0.0");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn appimage_pack_builds_squashfs_and_runtime_bundle() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("scratchpad")
+            .join("rust_unit_appimage");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let squash_path = dir.join("demo.squashfs");
+        let (out, sha, has_rt) = appimage_pack_impl(AppImagePackSpec {
+            out_path: squash_path.to_string_lossy().into_owned(),
+            runtime_path: None,
+            entries: vec![
+                AppImageEntrySpec {
+                    path: "AppRun".to_string(),
+                    src_path: None,
+                    content_utf8: Some("#!/bin/sh\nexec \"$APPDIR/usr/bin/demo\"\n".to_string()),
+                    content_b64: None,
+                    mode: Some(0o755),
+                    symlink_target: None,
+                },
+                AppImageEntrySpec {
+                    path: "usr/bin/demo".to_string(),
+                    src_path: None,
+                    content_utf8: Some("ELF_DEMO".to_string()),
+                    content_b64: None,
+                    mode: Some(0o755),
+                    symlink_target: None,
+                },
+                AppImageEntrySpec {
+                    path: "usr/bin/demo-link".to_string(),
+                    src_path: None,
+                    content_utf8: None,
+                    content_b64: None,
+                    mode: Some(0o777),
+                    symlink_target: Some("demo".to_string()),
+                },
+            ],
+        })
+        .unwrap();
+        assert_eq!(out, squash_path.to_string_lossy());
+        assert_eq!(sha.len(), 64);
+        assert!(!has_rt);
+
+        let raw = fs::read(&squash_path).unwrap();
+        assert_eq!(&raw[0..4], b"hsqs");
+
+        let rt_path = dir.join("fake_runtime");
+        fs::write(&rt_path, b"\x7fELFRUNTIME").unwrap();
+        let appimage_path = dir.join("demo.AppImage");
+        let (_, _, has_rt2) = appimage_pack_impl(AppImagePackSpec {
+            out_path: appimage_path.to_string_lossy().into_owned(),
+            runtime_path: Some(rt_path.to_string_lossy().into_owned()),
+            entries: vec![AppImageEntrySpec {
+                path: "AppRun".to_string(),
+                src_path: None,
+                content_utf8: Some("#!/bin/sh\n".to_string()),
+                content_b64: None,
+                mode: Some(0o755),
+                symlink_target: None,
+            }],
+        })
+        .unwrap();
+        assert!(has_rt2);
+        let img_bytes = fs::read(&appimage_path).unwrap();
+        assert!(img_bytes.starts_with(b"\x7fELFRUNTIMEhsqs"));
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -288,3 +288,436 @@ test "pack_web writes hashed js, index.html, and manifest.webmanifest" {
   assert_true(html.contains("manifest.webmanifest"))
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+let test_png_bytes : Bytes = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99\x3d\x1d\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
+
+///|
+fn read_zip_u16_le(bytes : Bytes, off : Int32) -> Int32 {
+  bytes[off].to_int() | (bytes[off + 1].to_int() << 8)
+}
+
+///|
+fn read_zip_u32_le(bytes : Bytes, off : Int32) -> Int32 {
+  bytes[off].to_int() |
+  (bytes[off + 1].to_int() << 8) |
+  (bytes[off + 2].to_int() << 16) |
+  (bytes[off + 3].to_int() << 24)
+}
+
+///|
+fn decode_ascii(view : BytesView) -> String {
+  let buf = StringBuilder()
+  for b in view {
+    buf.write_char(Int32::unsafe_to_char(b.to_int()))
+  }
+  buf.to_string()
+}
+
+///|
+fn parse_zip_central_entries(bytes : Bytes) -> Map[String, Int32] {
+  let out : Map[String, Int32] = Map([])
+  let n = bytes.length()
+  let mut i = 0
+  while i + 46 <= n {
+    if bytes[i] == b'\x50' &&
+      bytes[i + 1] == b'\x4b' &&
+      bytes[i + 2] == b'\x01' &&
+      bytes[i + 3] == b'\x02' {
+      let name_len = read_zip_u16_le(bytes, i + 28)
+      let extra_len = read_zip_u16_le(bytes, i + 30)
+      let comment_len = read_zip_u16_le(bytes, i + 32)
+      let ext_attr = read_zip_u32_le(bytes, i + 38)
+      let unix_mode = (ext_attr >> 16) & 0o777
+      let name = decode_ascii(bytes[i + 46:i + 46 + name_len])
+      out[name] = unix_mode
+      i = i + 46 + name_len + extra_len + comment_len
+    } else {
+      i = i + 1
+    }
+  }
+  out
+}
+
+///|
+test "generate_icons produces ico, icns, android, web, and ios icon assets" {
+  let base = "scratchpad/pack_icons_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let src_png = "\{base}/icon.png"
+  @CoreFfi.fs_write_bytes(src_png, test_png_bytes)
+
+  let ico_path = "\{base}/out/app.ico"
+  let icns_path = "\{base}/out/app.icns"
+  let android_res_dir = "\{base}/out/android_res"
+  let web_dir = "\{base}/out/web"
+  let ios_icon_dir = "\{base}/out/ios"
+
+  let spec = @Pack.IconGenerateSpec::new(
+    src_png~,
+    ico_path=Some(ico_path),
+    icns_path=Some(icns_path),
+    android_res_dir=Some(android_res_dir),
+    web_dir=Some(web_dir),
+    ios_icon_dir=Some(ios_icon_dir),
+  )
+  let files = @Pack.generate_icons(spec)
+  assert_eq(files.length(), 15)
+
+  let ico = @CoreFfi.fs_read_bytes(ico_path)
+  assert_eq(ico[0], b'\x00')
+  assert_eq(ico[1], b'\x00')
+  assert_eq(ico[2], b'\x01')
+  assert_eq(ico[3], b'\x00')
+
+  let icns = @CoreFfi.fs_read_bytes(icns_path)
+  assert_eq(decode_ascii(icns[0:4]), "icns")
+
+  assert_true(
+    @CoreFfi.fs_is_file("\{android_res_dir}/mipmap-xxxhdpi/ic_launcher.png"),
+  )
+  assert_true(@CoreFfi.fs_is_file("\{web_dir}/favicon.ico"))
+  assert_true(@CoreFfi.fs_is_file("\{web_dir}/icon-512.png"))
+  assert_true(@CoreFfi.fs_is_file("\{ios_icon_dir}/AppIcon-1024x1024.png"))
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "windows manifest, rc, compile_windows_res, pack_windows_zip, and pack_windows_msix" {
+  let base = "scratchpad/pack_windows_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let src_png = "\{base}/icon.png"
+  @CoreFfi.fs_write_bytes(src_png, test_png_bytes)
+
+  let exe_bin = "\{base}/demo_payload.exe"
+  let buf = StringBuilder()
+  for i in 0..<70000 {
+    let ch = if i % 2 == 0 { 'M' } else { 'Z' }
+    buf.write_char(ch)
+  }
+  @CoreFfi.fs_write_text(exe_bin, buf.to_string())
+
+  let asset_file = "\{base}/readme.txt"
+  @CoreFfi.fs_write_text(asset_file, "win assets\n")
+
+  let spec = @Pack.WindowsPackSpec::new(
+    app_name="Demo Win",
+    slug="demo-win",
+    identity_name="dev.opraying.demowin",
+    publisher="CN=Opraying",
+    publisher_display_name="Opraying",
+    version="1.2.3",
+    arch="x64",
+    binary_path=exe_bin,
+    out_dir="\{base}/dist",
+    description="Demo Windows App",
+    icon_png=Some(src_png),
+    assets=[(asset_file, "data/readme.txt")],
+  )
+
+  let manifest = @Pack.render_windows_manifest(spec)
+  assert_true(manifest.contains("PerMonitorV2"))
+  assert_true(manifest.contains("<activeCodePage"))
+  assert_true(manifest.contains(">UTF-8</activeCodePage>"))
+  assert_true(manifest.contains("Microsoft.Windows.Common-Controls"))
+  assert_true(manifest.contains("version=\"6.0.0.0\""))
+
+  let rc = @Pack.render_windows_rc(
+    spec,
+    Some("demo-win.ico"),
+    "demo-win.exe.manifest",
+  )
+  assert_true(rc.contains("IDI_APP_ICON ICON"))
+  assert_true(rc.contains("1 RT_MANIFEST"))
+  assert_true(rc.contains("VS_VERSION_INFO"))
+
+  let rc_stage = "\{base}/rc_stage"
+  let maybe_res = @Pack.compile_windows_res(spec, rc_stage)
+  assert_true(@CoreFfi.fs_is_file("\{rc_stage}/demo-win.exe.manifest"))
+  assert_true(@CoreFfi.fs_is_file("\{rc_stage}/demo-win.rc"))
+  assert_true(@CoreFfi.fs_is_file("\{rc_stage}/demo-win.ico"))
+  if maybe_res is Some(res_path) {
+    assert_true(@CoreFfi.fs_is_file(res_path))
+  }
+
+  let zip_out = @Pack.pack_windows_zip(spec)
+  assert_eq(zip_out.format, "windows-zip")
+  assert_eq(zip_out.sha256.length(), 64)
+  assert_true(@CoreFfi.fs_is_file(zip_out.artifact_path))
+  let zip_entries = parse_zip_central_entries(
+    @CoreFfi.fs_read_bytes(zip_out.artifact_path),
+  )
+  assert_eq(zip_entries.get("demo-win.exe"), Some(0o755))
+  assert_eq(zip_entries.get("demo-win.exe.manifest"), Some(0o644))
+  assert_true(zip_entries.get("demo-win.ico") is Some(_))
+  assert_true(zip_entries.get("data/readme.txt") is Some(_))
+
+  let msix_out = @Pack.pack_windows_msix(spec)
+  assert_eq(msix_out.format, "windows-msix")
+  assert_eq(msix_out.sha256.length(), 64)
+  assert_true(@CoreFfi.fs_is_file(msix_out.artifact_path))
+  let msix_entries = parse_zip_central_entries(
+    @CoreFfi.fs_read_bytes(msix_out.artifact_path),
+  )
+  assert_true(msix_entries.get("AppxManifest.xml") is Some(_))
+  assert_true(msix_entries.get("[Content_Types].xml") is Some(_))
+  assert_true(msix_entries.get("AppxBlockMap.xml") is Some(_))
+  assert_true(msix_entries.get("demo-win.exe") is Some(_))
+  assert_true(msix_entries.get("Assets/StoreLogo.png") is Some(_))
+  assert_true(msix_entries.get("Assets/Square150x150Logo.png") is Some(_))
+  assert_true(msix_entries.get("Assets/Square44x44Logo.png") is Some(_))
+
+  let blockmap_res = @CoreFfi.exec("unzip", [
+    "-p",
+    msix_out.artifact_path,
+    "AppxBlockMap.xml",
+  ])
+  assert_eq(blockmap_res.exit_code, 0)
+  assert_true(blockmap_res.stdout.contains("Size=\"65536\""))
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "pack_linux_rpm and pack_linux_appimage produce valid artifacts without Docker" {
+  let base = "scratchpad/pack_linux_extra_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let bin_path = "\{base}/my-app"
+  @CoreFfi.fs_write_text(bin_path, "#!/bin/sh\necho linux\n", mode=493)
+  let icon_png = "\{base}/icon.png"
+  @CoreFfi.fs_write_bytes(icon_png, test_png_bytes)
+  let asset_path = "\{base}/data.txt"
+  @CoreFfi.fs_write_text(asset_path, "hello linux\n")
+
+  let spec = @Pack.LinuxPackSpec::new(
+    package_name="My_App",
+    app_name="My App",
+    binary_path=bin_path,
+    out_dir="\{base}/dist",
+    version="0.3.0",
+    arch="x86_64",
+    depends="libc6, libgtk-4-1",
+    description="Cross-packed Linux app",
+    desktop_id="dev.opraying.myapp",
+    icon_png=Some(icon_png),
+    assets=[(asset_path, "data.txt")],
+  )
+  let desktop = @Pack.render_linux_desktop(spec)
+  assert_true(desktop.contains("Icon=dev.opraying.myapp"))
+
+  let rpm_out = @Pack.pack_linux_rpm(spec)
+  assert_eq(rpm_out.format, "linux-rpm")
+  assert_eq(rpm_out.sha256.length(), 64)
+  assert_true(@CoreFfi.fs_is_file(rpm_out.artifact_path))
+  let rpm_bytes = @CoreFfi.fs_read_bytes(rpm_out.artifact_path)
+  assert_eq(rpm_bytes[0], b'\xed')
+  assert_eq(rpm_bytes[1], b'\xab')
+  assert_eq(rpm_bytes[2], b'\xee')
+  assert_eq(rpm_bytes[3], b'\xdb')
+
+  let appimg_out = @Pack.pack_linux_appimage(spec)
+  assert_eq(appimg_out.format, "linux-appimage")
+  assert_eq(appimg_out.sha256.length(), 64)
+  assert_true(@CoreFfi.fs_is_file(appimg_out.artifact_path))
+  let squash_bytes = @CoreFfi.fs_read_bytes(appimg_out.artifact_path)
+  assert_eq(decode_ascii(squash_bytes[0:4]), "hsqs")
+
+  let rt_path = "\{base}/fake_runtime"
+  @CoreFfi.fs_write_text(rt_path, "\u007fELFRUNTIME", mode=493)
+  let spec_rt = @Pack.LinuxPackSpec::new(
+    package_name="My_App",
+    app_name="My App",
+    binary_path=bin_path,
+    out_dir="\{base}/dist_rt",
+    version="0.3.0",
+    arch="x86_64",
+    desktop_id="dev.opraying.myapp",
+    icon_png=Some(icon_png),
+    appimage_runtime_path=Some(rt_path),
+  )
+  let appimg_rt_out = @Pack.pack_linux_appimage(spec_rt)
+  let rt_bytes = @CoreFfi.fs_read_bytes(appimg_rt_out.artifact_path)
+  assert_eq(decode_ascii(rt_bytes[0:15]), "\u007fELFRUNTIMEhsqs")
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "render_ios_info_plist, pack_ios_app, and pack_ios_ipa" {
+  let base = "scratchpad/pack_ios_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let bin_path = "\{base}/HelloIos"
+  @CoreFfi.fs_write_text(bin_path, "IOS_EXEC_PAYLOAD", mode=493)
+  let icon_png = "\{base}/icon.png"
+  @CoreFfi.fs_write_bytes(icon_png, test_png_bytes)
+  let prov_path = "\{base}/dev.mobileprovision"
+  @CoreFfi.fs_write_text(prov_path, "<plist/>")
+  let car_path = "\{base}/Assets.car"
+  @CoreFfi.fs_write_text(car_path, "BOMStore")
+  let asset_path = "\{base}/config.json"
+  @CoreFfi.fs_write_text(asset_path, "{}")
+
+  let spec = @Pack.IosPackSpec::new(
+    app_name="HelloIos",
+    exec_name="HelloIosExec",
+    bundle_id="dev.opraying.helloios",
+    version="1.0.0",
+    build_number="7",
+    min_ios_version="16.0",
+    binary_path=bin_path,
+    out_dir="\{base}/dist",
+    devices=["iphone", "ipad"],
+    orientations=["portrait", "landscape_right"],
+    usage_descriptions={ "NSCameraUsageDescription": "Camera access" },
+    extra_plist_keys={ "ITSAppUsesNonExemptEncryption": "false" },
+    icon_png=Some(icon_png),
+    prebuilt_assets_car=Some(car_path),
+    mobileprovision_path=Some(prov_path),
+    skip_codesign=true,
+    assets=[(asset_path, "data/config.json")],
+  )
+
+  let plist = @Pack.render_ios_info_plist(spec, ["AppIcon-60x60@2x.png"])
+  assert_true(plist.contains("<key>UILaunchScreen</key>"))
+  assert_true(plist.contains("<key>UIDeviceFamily</key>"))
+  assert_true(plist.contains("<integer>1</integer>"))
+  assert_true(plist.contains("<integer>2</integer>"))
+  assert_true(plist.contains("<key>UISupportedInterfaceOrientations</key>"))
+  assert_true(plist.contains("UIInterfaceOrientationPortrait"))
+  assert_true(plist.contains("UIInterfaceOrientationLandscapeRight"))
+  assert_true(plist.contains("<key>MinimumOSVersion</key>"))
+  assert_true(plist.contains("<key>CFBundleIcons</key>"))
+  assert_true(plist.contains("<key>NSCameraUsageDescription</key>"))
+
+  let app_out = @Pack.pack_ios_app(spec)
+  assert_eq(app_out.format, "ios-app")
+  assert_true(@CoreFfi.fs_is_file("\{app_out.artifact_path}/HelloIosExec"))
+  assert_true(@CoreFfi.fs_is_file("\{app_out.artifact_path}/Info.plist"))
+  assert_true(@CoreFfi.fs_is_file("\{app_out.artifact_path}/PkgInfo"))
+  assert_true(
+    @CoreFfi.fs_is_file("\{app_out.artifact_path}/embedded.mobileprovision"),
+  )
+  assert_true(@CoreFfi.fs_is_file("\{app_out.artifact_path}/Assets.car"))
+  assert_true(
+    @CoreFfi.fs_is_file("\{app_out.artifact_path}/AppIcon-1024x1024.png"),
+  )
+  assert_true(@CoreFfi.fs_is_file("\{app_out.artifact_path}/data/config.json"))
+
+  let ipa_out = @Pack.pack_ios_ipa(spec)
+  assert_eq(ipa_out.format, "ios-ipa")
+  assert_eq(ipa_out.sha256.length(), 64)
+  assert_true(@CoreFfi.fs_is_file(ipa_out.artifact_path))
+  let ipa_entries = parse_zip_central_entries(
+    @CoreFfi.fs_read_bytes(ipa_out.artifact_path),
+  )
+  assert_eq(ipa_entries.get("Payload/HelloIos.app/HelloIosExec"), Some(0o755))
+  assert_eq(ipa_entries.get("Payload/HelloIos.app/Info.plist"), Some(0o644))
+  assert_true(
+    ipa_entries.get("Payload/HelloIos.app/embedded.mobileprovision") is Some(_),
+  )
+  assert_true(ipa_entries.get("Payload/HelloIos.app/Assets.car") is Some(_))
+  assert_true(
+    ipa_entries.get("Payload/HelloIos.app/AppIcon-1024x1024.png") is Some(_),
+  )
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "icon_png integration across macOS, Android, and Web packagers" {
+  let base = "scratchpad/pack_icon_integration_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let icon_png = "\{base}/icon.png"
+  @CoreFfi.fs_write_bytes(icon_png, test_png_bytes)
+
+  // macOS
+  let c_src = "\{base}/hello.c"
+  let bin_path = "\{base}/hello_mac"
+  @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
+  let cc_res = @CoreFfi.exec("cc", [c_src, "-o", bin_path])
+  assert_eq(cc_res.exit_code, 0)
+  let mac_spec = @Pack.MacosPackSpec::new(
+    app_name="IconMac",
+    bundle_id="dev.opraying.iconmac",
+    version="0.1.0",
+    binary_path=bin_path,
+    out_dir="\{base}/mac_dist",
+    icon_png=Some(icon_png),
+  )
+  let mac_out = @Pack.pack_macos_app(mac_spec)
+  assert_true(
+    @CoreFfi.fs_is_file(
+      "\{mac_out.artifact_path}/Contents/Resources/iconmac.icns",
+    ),
+  )
+  let mac_plist = @CoreFfi.fs_read_text(
+    "\{mac_out.artifact_path}/Contents/Info.plist",
+  )
+  assert_true(mac_plist.contains("<key>CFBundleIconFile</key>"))
+  assert_true(mac_plist.contains("<string>iconmac.icns</string>"))
+  let verify_mac = @CoreFfi.exec("codesign", [
+    "--verify",
+    "--strict",
+    mac_out.artifact_path,
+  ])
+  assert_eq(verify_mac.exit_code, 0)
+
+  // Android
+  let dummy_so = "\{base}/libicondroid.so"
+  @CoreFfi.fs_write_text(dummy_so, "\u007fELF_ANDROID_SO_PAYLOAD")
+  let droid_spec = @Pack.AndroidPackSpec::new(
+    app_name="IconDroid",
+    package_id="dev.opraying.icondroid",
+    lib_slug="icondroid",
+    native_lib_path=dummy_so,
+    out_dir="\{base}/droid_dist",
+    keystore_cache_dir=Some("\{base}/ks_cache"),
+    icon_png=Some(icon_png),
+  )
+  let droid_xml = @Pack.render_android_manifest(droid_spec)
+  assert_true(droid_xml.contains("android:icon=\"@mipmap/ic_launcher\""))
+  let droid_out = @Pack.pack_android_apk(droid_spec)
+  let apk_entries = parse_zip_central_entries(
+    @CoreFfi.fs_read_bytes(droid_out.artifact_path),
+  )
+  let mut has_mipmap_icon = false
+  for k in apk_entries.keys() {
+    if k.contains("ic_launcher.png") {
+      has_mipmap_icon = true
+    }
+  }
+  assert_true(has_mipmap_icon)
+
+  // Web
+  let js_path = "\{base}/app.js"
+  @CoreFfi.fs_write_text(js_path, "console.log('icons');\n")
+  let web_out_dir = "\{base}/web_dist"
+  let web_spec = @Pack.WebPackSpec::new(
+    app_name="IconWeb",
+    slug="icon-web",
+    js_path~,
+    out_dir=web_out_dir,
+    icon_png=Some(icon_png),
+  )
+  let web_out = @Pack.pack_web(web_spec)
+  assert_true(@CoreFfi.fs_is_file("\{web_out_dir}/favicon.ico"))
+  assert_true(@CoreFfi.fs_is_file("\{web_out_dir}/apple-touch-icon.png"))
+  assert_true(@CoreFfi.fs_is_file("\{web_out_dir}/icon-192.png"))
+  assert_true(@CoreFfi.fs_is_file("\{web_out_dir}/icon-512.png"))
+  let web_html = @CoreFfi.fs_read_text(web_out.artifact_path)
+  assert_true(web_html.contains("favicon.ico"))
+  assert_true(web_html.contains("apple-touch-icon.png"))
+  let web_manifest = @CoreFfi.fs_read_text(
+    "\{web_out_dir}/manifest.webmanifest",
+  )
+  assert_true(web_manifest.contains("icon-192.png"))
+  assert_true(web_manifest.contains("icon-512.png"))
+
+  @CoreFfi.fs_remove_all(base)
+}

@@ -118,6 +118,29 @@ test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
   assert_eq(linux_m.cc_prefix_args, ["cc", "-target", "x86_64-linux-gnu.2.28"])
   assert_true(linux_m.strip_flags.contains("-rdynamic"))
   assert_eq(linux_m.stub_libs, ["/cache/stubs/libgtk-4.so.1"])
+
+  let win_plan = @Build.BuildPlan::new(
+    project_dir="/ws/app",
+    entry_pkg=".",
+    target=@Shim.TargetTriple::WindowsX86_64,
+    release=true,
+    stub_libs=["/ws/app/app.res"],
+  )
+  let win_m = @Build.build_shim_manifest(
+    win_plan, "/nix/store/zig/bin/zig", "/nix/store/zig/bin/zig", "", "/usr/bin/ccache",
+    "",
+  )
+  assert_eq(win_m.target_id, "windows-x86_64")
+  assert_eq(win_m.dumpmachine, "x86_64-windows-gnu")
+  assert_eq(win_m.cc_prefix_args, ["cc", "-target", "x86_64-windows-gnu"])
+  assert_true(win_m.compile_flags.contains("-fno-sanitize=undefined"))
+  assert_true(win_m.runtime_c_flags.contains("-D_MSC_VER=1930"))
+  assert_true(win_m.runtime_c_flags.contains("-fms-extensions"))
+  assert_true(win_m.link_flags.contains("-lws2_32"))
+  assert_true(win_m.link_flags.contains("-ldbghelp"))
+  assert_true(win_m.strip_flags.contains("-DMOONBIT_ALLOW_STACKTRACE"))
+  assert_true(win_m.strip_flags.contains("-lm"))
+  assert_eq(win_m.stub_libs, ["/ws/app/app.res"])
 }
 
 ///|

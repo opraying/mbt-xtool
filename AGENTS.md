@@ -9,11 +9,13 @@ Cross-platform native build, packaging, signing, and deployment CLI (`opraying/m
 | `main.mbt`, `moon.pkg` | CLI entrypoint and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatcher |
 | `Manifest/` | Strict `mbt-app.toml` parser, unknown-key rejection, and `[capabilities]` OS/Caps mapper |
 | `Doctor/` | Host, `MOON_WORK`, Apple/Android/Linux/Windows toolchain & SDK diagnostics (`--json`) |
+| `Devices/` | Unified target discovery (`adb devices`, `xcrun simctl`/`devicectl`, desktop, web) |
+| `Sdk/` | Cross-platform SDK & sysroot status probes (`darwin-sysroot`, Android, `zig`, `xwin`, LLVM) |
 | `Shim/` | Unified `MOON_CC`/`ar` shim driver, target triple table, inner `ccache` wrapper, flag sanitizer |
-| `Build/` | `MOON_WORK` discovery, `_build/xtool/<triple>` isolation, and `moon` build orchestration |
-| `Pack/` | Zero-Docker packagers (`.app`, 16KB-aligned `.apk`, `.deb`/`.tar.gz` + `llvm-ifs` stubs, `web`) |
+| `Build/` | `MOON_WORK` discovery, `_build/xtool/<triple>` isolation, iOS/Android shims, and `moon` build orchestration |
+| `Pack/` | Zero-Docker packagers (`.app`/`.ipa`, 16KB `.apk`, `.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs, `.zip`/`.msix`, `web`, PNG→icons) |
 | `CoreFfi/` | Safe `#borrow` C11 glue and typed MoonBit bindings over `libxtool_core.a` |
-| `rust/xtool_core/` | Rust `staticlib` (`libxtool_core.a`) for deterministic archives, `.deb`, ZIP 16KB padding, SHA-256 |
+| `rust/xtool_core/` | Rust `staticlib` (`libxtool_core.a`) for deterministic ZIP/16KB, `.deb`, `.rpm`, SquashFS `.AppImage`, `.msix`, `.ico`/`.icns`/mipmap icons |
 | `scripts/build-core.sh` | Builds `rust/xtool_core/target/release/libxtool_core.a` |
 
 ## Invariants

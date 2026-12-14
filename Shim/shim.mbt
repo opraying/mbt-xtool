@@ -32,6 +32,40 @@ fn is_runtime_env_c_path(arg : String) -> Bool {
 }
 
 ///|
+fn is_runtime_c_path(arg : String) -> Bool {
+  (
+    arg.has_prefix("lib/runtime/") ||
+    arg.contains("/lib/runtime/") ||
+    arg.has_prefix("lib\\runtime\\") ||
+    arg.contains("\\lib\\runtime\\")
+  ) &&
+  arg.has_suffix(".c")
+}
+
+///|
+fn is_windows_gnu_mode(manifest : ShimManifest) -> Bool {
+  manifest.dumpmachine.to_lower().contains("windows-gnu") ||
+  (
+    manifest.target_id.has_prefix("windows-") &&
+    str_in_list(manifest.cc_prefix_args, "cc")
+  )
+}
+
+///|
+fn rewrite_windows_gnu_lib_arg(arg : String) -> String {
+  if !arg.has_prefix("-") &&
+    !arg.contains("/") &&
+    !arg.contains("\\") &&
+    arg.length() > 4 &&
+    arg.to_lower().has_suffix(".lib") {
+    let stem = arg.clamped_view(start=0, end=arg.length() - 4).to_owned()
+    "-l" + stem.to_lower()
+  } else {
+    arg
+  }
+}
+
+///|
 /// Builds the target-expanded compiler invocation `(executable, final_argv, is_probe)`.
 ///
 /// Rules:
@@ -39,10 +73,10 @@ fn is_runtime_env_c_path(arg : String) -> Bool {
 ///   `manifest.dumpmachine` is non-empty, or forwards to `manifest.cc_bin` with
 ///   target flags when empty.
 /// - Single-arg `--version` / `-v`: forwards with target flags and never wraps `ccache`.
-/// - `-c` compiles expand target flags and `compat_env_c_flags` (for `*/lib/runtime/env.c`)
-///   BEFORE wrapping with `ccache_bin`.
-/// - Link invocations strip host-only flags, inject `link_flags`, and append `stub_libs`
-///   without `ccache`.
+/// - `-c` compiles expand target flags, `runtime_c_flags` (for `*/lib/runtime/*.c`),
+///   and `compat_env_c_flags` (for `*/lib/runtime/env.c`) BEFORE wrapping with `ccache_bin`.
+/// - Link invocations strip host-only flags, rewrite bare `*.lib` args in `windows-gnu` mode,
+///   inject `link_flags`, and append `stub_libs` without `ccache`.
 pub fn build_cc_argv(
   manifest : ShimManifest,
   incoming_args : Array[String],
@@ -70,6 +104,7 @@ pub fn build_cc_argv(
   let mut is_compile_only = false
   let mut is_compile_obj = false
   let mut is_runtime_env_c = false
+  let mut is_runtime_c = false
   for arg in incoming_args {
     if arg == "-c" {
       is_compile_only = true
@@ -84,7 +119,16 @@ pub fn build_cc_argv(
     if is_runtime_env_c_path(arg) {
       is_runtime_env_c = true
     }
+    if is_runtime_c_path(arg) {
+      is_runtime_c = true
+    }
   }
+
+  let windows_gnu = is_windows_gnu_mode(manifest)
+  let strip_runtime_stacktrace = is_compile_only &&
+    is_runtime_c &&
+    manifest.runtime_c_flags.length() > 0 &&
+    manifest.target_id.has_prefix("windows-")
 
   let filtered : Array[String] = []
   let mut i = 0
@@ -98,7 +142,16 @@ pub fn build_cc_argv(
       i += 1
       continue
     }
-    filtered.push(arg)
+    if strip_runtime_stacktrace && arg == "-DMOONBIT_ALLOW_STACKTRACE" {
+      i += 1
+      continue
+    }
+    let out_arg = if !is_compile_only && windows_gnu {
+      rewrite_windows_gnu_lib_arg(arg)
+    } else {
+      arg
+    }
+    filtered.push(out_arg)
     i += 1
   }
 
@@ -107,6 +160,9 @@ pub fn build_cc_argv(
   expanded.append(manifest.common_flags[:])
   if is_compile_only {
     expanded.append(manifest.compile_flags[:])
+    if is_runtime_c {
+      expanded.append(manifest.runtime_c_flags[:])
+    }
     if is_runtime_env_c {
       expanded.append(manifest.compat_env_c_flags[:])
     }

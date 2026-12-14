@@ -4,9 +4,11 @@ import {
   "moonbitlang/core/env",
   "opraying/mbt-xtool/Build",
   "opraying/mbt-xtool/CoreFfi",
+  "opraying/mbt-xtool/Devices",
   "opraying/mbt-xtool/Doctor",
   "opraying/mbt-xtool/Manifest",
   "opraying/mbt-xtool/Pack",
+  "opraying/mbt-xtool/Sdk",
   "opraying/mbt-xtool/Shim",
 }
 

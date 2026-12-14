@@ -1,7 +1,15 @@
 _build/
+_cache/
+_release/
+target/
+vendor/
 .mooncakes/
+.direnv/
 .DS_Store
 *.log
-scratchpad/
-dist/
+
 rust/xtool_core/target/
+
+# Machine-local workspace manifests are generated outside the repo (mbt-workspace ws init).
+/moon.work
+scratchpad/

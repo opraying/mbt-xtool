@@ -36,6 +36,7 @@ pub(all) struct ShimManifest {
   cc_prefix_args : Array[String]
   common_flags : Array[String]
   compile_flags : Array[String]
+  runtime_c_flags : Array[String]
   link_flags : Array[String]
   strip_flags : Array[String]
   strip_flag_pairs : Array[String]

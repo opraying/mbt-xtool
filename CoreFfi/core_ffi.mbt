@@ -73,6 +73,30 @@ extern "C" fn c_xtool_write_bytes(
 extern "C" fn c_xtool_exec(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_exec"
 
 ///|
+#borrow(buf)
+extern "C" fn c_xtool_icon_generate(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_icon_generate"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_msix_pack(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_msix_pack"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_rpm_pack(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_rpm_pack"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_appimage_pack(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_appimage_pack"
+
+///|
 fn call_json_ffi(
   f : (Bytes, Int32, Int32) -> Bytes,
   payload : String,
@@ -161,6 +185,39 @@ pub fn deb_pack(spec_json : String) -> String raise CoreError {
 ///|
 pub fn targz_pack(spec_json : String) -> String raise CoreError {
   let obj = call_json_ffi(c_xtool_targz_pack, spec_json)
+  get_string_field(obj, "out_path")
+}
+
+///|
+pub fn icon_generate(spec_json : String) -> Array[String] raise CoreError {
+  let obj = call_json_ffi(c_xtool_icon_generate, spec_json)
+  guard obj.get("files") is Some(Array(items)) else {
+    raise CoreError("missing files array in icon_generate response")
+  }
+  let out : Array[String] = []
+  for item in items {
+    if item is String(s) {
+      out.push(s)
+    }
+  }
+  out
+}
+
+///|
+pub fn msix_pack(spec_json : String) -> String raise CoreError {
+  let obj = call_json_ffi(c_xtool_msix_pack, spec_json)
+  get_string_field(obj, "out_path")
+}
+
+///|
+pub fn rpm_pack(spec_json : String) -> String raise CoreError {
+  let obj = call_json_ffi(c_xtool_rpm_pack, spec_json)
+  get_string_field(obj, "out_path")
+}
+
+///|
+pub fn appimage_pack(spec_json : String) -> String raise CoreError {
+  let obj = call_json_ffi(c_xtool_appimage_pack, spec_json)
   get_string_field(obj, "out_path")
 }
 

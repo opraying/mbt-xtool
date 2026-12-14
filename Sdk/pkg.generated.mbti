@@ -1,0 +1,31 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Sdk"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn format_sdks_json(Array[SdkEntry]) -> String
+
+pub fn format_sdks_text(Array[SdkEntry]) -> String
+
+pub async fn list_sdks() -> Array[SdkEntry]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct SdkEntry {
+  id : String
+  target : String
+  installed : Bool
+  path : String
+  version : String
+  detail : String
+  install_hint : String
+}
+
+// Type aliases
+
+// Traits

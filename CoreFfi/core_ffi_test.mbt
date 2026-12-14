@@ -149,3 +149,173 @@ test "ffi boundary handles OOB slice safely" {
   assert_true(missing_read)
   ignore(buf)
 }
+
+///|
+test "icon_generate produces valid ico, icns, android, web, and ios assets" {
+  let base = "scratchpad/core_ffi_icon_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let src_png = "\{base}/src.png"
+  let png_bytes = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\xf8\xcf\xc0\xf0\x1f\x00\x05\x00\x01\xff\x89\x99\x3d\x1d\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82"
+  @CoreFfi.fs_write_bytes(src_png, png_bytes)
+
+  let ico_path = "\{base}/app.ico"
+  let icns_path = "\{base}/app.icns"
+  let android_dir = "\{base}/android_res"
+  let web_dir = "\{base}/web"
+  let ios_dir = "\{base}/ios"
+  let spec = Json::object({
+    "src_png": Json::string(src_png),
+    "ico_path": Json::string(ico_path),
+    "icns_path": Json::string(icns_path),
+    "android_res_dir": Json::string(android_dir),
+    "web_dir": Json::string(web_dir),
+    "ios_icon_dir": Json::string(ios_dir),
+  })
+  let files = @CoreFfi.icon_generate(spec.stringify())
+  assert_eq(files.length(), 15)
+
+  let ico = @CoreFfi.fs_read_bytes(ico_path)
+  assert_true(ico.length() > 6)
+  assert_eq(ico[0], b'\x00')
+  assert_eq(ico[1], b'\x00')
+  assert_eq(ico[2], b'\x01')
+  assert_eq(ico[3], b'\x00')
+  assert_eq(read_u16_le(ico, 4), 7)
+
+  let icns = @CoreFfi.fs_read_bytes(icns_path)
+  assert_true(icns.length() > 8)
+  assert_eq(@utf8.decode_lossy(icns[0:4]), "icns")
+  assert_true(
+    @CoreFfi.fs_is_file("\{android_dir}/mipmap-xxxhdpi/ic_launcher.png"),
+  )
+  assert_true(@CoreFfi.fs_is_file("\{web_dir}/favicon.ico"))
+  assert_true(@CoreFfi.fs_is_file("\{ios_dir}/AppIcon-1024x1024.png"))
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "msix_pack writes ZIP containing AppxManifest.xml and AppxBlockMap.xml" {
+  let base = "scratchpad/core_ffi_msix_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let msix_path = "\{base}/demo.msix"
+  let spec = Json::object({
+    "out_path": Json::string(msix_path),
+    "identity_name": Json::string("com.example.Demo"),
+    "publisher": Json::string("CN=Example"),
+    "version": Json::string("0.1.0"),
+    "arch": Json::string("x64"),
+    "display_name": Json::string("Demo"),
+    "publisher_display_name": Json::string("Example"),
+    "description": Json::string("Demo MSIX package"),
+    "executable": Json::string("demo.exe"),
+    "capabilities": Json::array([Json::string("runFullTrust")]),
+    "entries": Json::array([
+      Json::object({
+        "msix_path": Json::string("demo.exe"),
+        "content_utf8": Json::string("MZ_DEMO_PAYLOAD"),
+      }),
+    ]),
+  })
+  let out = @CoreFfi.msix_pack(spec.stringify())
+  assert_eq(out, msix_path)
+
+  let raw = @CoreFfi.fs_read_bytes(msix_path)
+  let raw_lossy = @utf8.decode_lossy(raw[:])
+  assert_true(raw_lossy.contains("AppxBlockMap.xml"))
+  assert_true(raw_lossy.contains("AppxManifest.xml"))
+  assert_true(raw_lossy.contains("[Content_Types].xml"))
+  assert_true(raw_lossy.contains("demo.exe"))
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "rpm_pack writes valid RPM package with lead magic ed ab ee db" {
+  let base = "scratchpad/core_ffi_rpm_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let rpm_path = "\{base}/demo.rpm"
+  let spec = Json::object({
+    "out_path": Json::string(rpm_path),
+    "name": Json::string("demo"),
+    "version": Json::string("0.1.0"),
+    "release": Json::string("1"),
+    "arch": Json::string("x86_64"),
+    "summary": Json::string("Demo RPM package"),
+    "license": Json::string("Apache-2.0"),
+    "requires": Json::array([Json::string("glibc")]),
+    "entries": Json::array([
+      Json::object({
+        "rpm_path": Json::string("/usr/bin/demo"),
+        "content_utf8": Json::string("#!/bin/sh\necho demo\n"),
+        "mode": Json::number(493.0),
+      }),
+    ]),
+  })
+  let out = @CoreFfi.rpm_pack(spec.stringify())
+  assert_eq(out, rpm_path)
+
+  let raw = @CoreFfi.fs_read_bytes(rpm_path)
+  assert_true(raw.length() > 96)
+  assert_eq(raw[0], b'\xed')
+  assert_eq(raw[1], b'\xab')
+  assert_eq(raw[2], b'\xee')
+  assert_eq(raw[3], b'\xdb')
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "appimage_pack writes SquashFS v4 image with hsqs magic" {
+  let base = "scratchpad/core_ffi_appimage_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let squash_path = "\{base}/demo.squashfs"
+  let spec = Json::object({
+    "out_path": Json::string(squash_path),
+    "entries": Json::array([
+      Json::object({
+        "path": Json::string("AppRun"),
+        "content_utf8": Json::string(
+          "#!/bin/sh\nexec \"$APPDIR/usr/bin/demo\"\n",
+        ),
+        "mode": Json::number(493.0),
+      }),
+      Json::object({
+        "path": Json::string("usr/bin/demo"),
+        "content_utf8": Json::string("DEMO_BIN"),
+        "mode": Json::number(493.0),
+      }),
+      Json::object({
+        "path": Json::string("usr/bin/demo-link"),
+        "symlink_target": Json::string("demo"),
+        "mode": Json::number(511.0),
+      }),
+    ]),
+  })
+  let out = @CoreFfi.appimage_pack(spec.stringify())
+  assert_eq(out, squash_path)
+  let raw = @CoreFfi.fs_read_bytes(squash_path)
+  assert_true(raw.length() > 96)
+  assert_eq(@utf8.decode_lossy(raw[0:4]), "hsqs")
+
+  let rt_path = "\{base}/runtime"
+  @CoreFfi.fs_write_bytes(rt_path, b"RUNTIME")
+  let appimage_path = "\{base}/demo.AppImage"
+  let spec2 = Json::object({
+    "out_path": Json::string(appimage_path),
+    "runtime_path": Json::string(rt_path),
+    "entries": Json::array([
+      Json::object({
+        "path": Json::string("AppRun"),
+        "content_utf8": Json::string("#!/bin/sh\n"),
+        "mode": Json::number(493.0),
+      }),
+    ]),
+  })
+  assert_eq(@CoreFfi.appimage_pack(spec2.stringify()), appimage_path)
+  let img = @CoreFfi.fs_read_bytes(appimage_path)
+  assert_true(img.length() > 103)
+  assert_eq(@utf8.decode_lossy(img[0:11]), "RUNTIMEhsqs")
+  @CoreFfi.fs_remove_all(base)
+}

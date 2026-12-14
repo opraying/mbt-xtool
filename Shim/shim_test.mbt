@@ -58,6 +58,7 @@ test "ShimManifest JSON round-trip" {
     cc_prefix_args: [],
     common_flags: ["-fPIC"],
     compile_flags: ["-g1", "-ffunction-sections", "-fdata-sections"],
+    runtime_c_flags: [],
     link_flags: ["-Wl,-z,max-page-size=16384", "-Wl,--gc-sections"],
     strip_flags: ["-rdynamic", "libbacktrace.a"],
     strip_flag_pairs: ["-arch", "-framework"],
@@ -70,6 +71,17 @@ test "ShimManifest JSON round-trip" {
   let decoded = @Shim.shim_manifest_from_json(encoded)
   assert_eq(decoded, Some(manifest))
   assert_eq(@Shim.shim_manifest_from_json("{}"), None)
+
+  // Backward-compatible parsing when runtime_c_flags is omitted in older JSON manifests.
+  let legacy_json =
+    #|{
+    #|  "target_id": "linux-x86_64",
+    #|  "cc_bin": "/usr/bin/zig"
+    #|}
+  match @Shim.shim_manifest_from_json(legacy_json) {
+    Some(legacy) => assert_eq(legacy.runtime_c_flags, [])
+    None => fail("expected legacy manifest without runtime_c_flags to parse")
+  }
 }
 
 ///|
@@ -82,6 +94,7 @@ test "inner ccache ordering and probe bypass" {
     cc_prefix_args: ["cc", "-target", "x86_64-linux-gnu.2.28"],
     common_flags: [],
     compile_flags: ["-ffunction-sections", "-fno-sanitize=undefined"],
+    runtime_c_flags: [],
     link_flags: ["-fno-sanitize=undefined"],
     strip_flags: ["-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE", "libbacktrace.a"],
     strip_flag_pairs: ["-arch"],
@@ -140,6 +153,7 @@ test "android 16KB page size and env.c compat injection" {
     cc_prefix_args: [],
     common_flags: ["-fPIC"],
     compile_flags: ["-g1", "-funwind-tables"],
+    runtime_c_flags: [],
     link_flags: ["-Wl,-z,max-page-size=16384", "-Wl,--gc-sections"],
     strip_flags: ["-rdynamic", "libbacktrace.a"],
     strip_flag_pairs: ["-arch"],
@@ -176,6 +190,7 @@ test "apple isysroot and target flags" {
       "-target", "arm64-apple-macos14.0", "-isysroot", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
     ],
     compile_flags: [],
+    runtime_c_flags: [],
     link_flags: [],
     strip_flags: [],
     strip_flag_pairs: [],
@@ -193,6 +208,59 @@ test "apple isysroot and target flags" {
     "/Library/Developer/CommandLineTools/usr/bin/clang", "-target", "arm64-apple-macos14.0",
     "-isysroot", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk", "-c", "main.c",
     "-o", "main.o",
+  ])
+}
+
+///|
+test "windows-gnu runtime_c_flags, stacktrace strip, bare .lib rewrite, and stub_libs" {
+  let manifest : @Shim.ShimManifest = {
+    target_id: "windows-x86_64",
+    dumpmachine: "x86_64-windows-gnu",
+    cc_bin: "/opt/zig/bin/zig",
+    ar_bin: "/opt/zig/bin/zig",
+    cc_prefix_args: ["cc", "-target", "x86_64-windows-gnu"],
+    common_flags: [],
+    compile_flags: [
+      "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
+    ],
+    runtime_c_flags: [
+      "-D_MSC_VER=1930", "-D_MSC_EXTENSIONS", "-D__CRT__NO_INLINE=1", "-DSO_REUSE_MULTICASTPORT=0x3007",
+      "-fms-extensions", "-Wno-unknown-pragmas",
+    ],
+    link_flags: ["-fno-sanitize=undefined", "-Wl,--gc-sections", "-lws2_32"],
+    strip_flags: ["-lm", "-lpthread", "-ldl", "-rdynamic", "libbacktrace.a"],
+    strip_flag_pairs: ["-arch"],
+    stub_libs: ["app.res", "vendor/custom.lib"],
+    ccache_bin: "",
+    compat_env_c_flags: [],
+    log_file: "",
+  }
+
+  // Runtime C files receive runtime_c_flags and strip -DMOONBIT_ALLOW_STACKTRACE.
+  let (_, argv_rt, _) = @Shim.build_cc_argv(manifest, [
+    "-c", "-O2", "-DMOONBIT_ALLOW_STACKTRACE", "/moon/lib/runtime/runtime.c", "-o",
+    "runtime.o",
+  ])
+  assert_true(argv_rt.contains("-D_MSC_VER=1930"))
+  assert_true(argv_rt.contains("-fms-extensions"))
+  assert_false(argv_rt.contains("-DMOONBIT_ALLOW_STACKTRACE"))
+
+  // Regular user C files do NOT receive runtime_c_flags.
+  let (_, argv_user, _) = @Shim.build_cc_argv(manifest, [
+    "-c", "-O2", "src/ffi.c", "-o", "ffi.o",
+  ])
+  assert_false(argv_user.contains("-D_MSC_VER=1930"))
+  assert_false(argv_user.contains("-fms-extensions"))
+
+  // Link rewrites bare *.lib to -l<lower>, preserves path-qualified .lib, and appends stub_libs.
+  let (_, argv_link, _) = @Shim.build_cc_argv(manifest, [
+    "-arch", "arm64", "-lm", "-lpthread", "-o", "app.exe", "main.o", "User32.lib",
+    "deps/helper.lib", "/moon/lib/libbacktrace.a",
+  ])
+  assert_eq(argv_link, [
+    "cc", "-target", "x86_64-windows-gnu", "-fno-sanitize=undefined", "-Wl,--gc-sections",
+    "-lws2_32", "-o", "app.exe", "main.o", "-luser32", "deps/helper.lib", "app.res",
+    "vendor/custom.lib",
   ])
 }
 

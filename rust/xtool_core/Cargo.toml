@@ -10,7 +10,10 @@ crate-type = ["staticlib"]
 
 [dependencies]
 ar = "0.9"
+backhand = { version = "0.21", default-features = false, features = ["gzip"] }
 flate2 = "1"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rpm = { version = "0.30", default-features = false, features = ["payload", "gzip-compression"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"

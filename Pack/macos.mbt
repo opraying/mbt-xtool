@@ -13,6 +13,7 @@ pub(all) struct MacosPackSpec {
   usage_descriptions : Map[String, String]
   extra_plist_keys : Map[String, String]
   icon_file : String?
+  icon_png : String?
   codesign_identity : String?
   skip_codesign : Bool
 }
@@ -31,6 +32,7 @@ pub fn MacosPackSpec::new(
   usage_descriptions~ : Map[String, String] = Map([]),
   extra_plist_keys~ : Map[String, String] = Map([]),
   icon_file~ : String? = None,
+  icon_png~ : String? = None,
   codesign_identity~ : String? = None,
   skip_codesign~ : Bool = false,
 ) -> MacosPackSpec {
@@ -48,6 +50,7 @@ pub fn MacosPackSpec::new(
     usage_descriptions,
     extra_plist_keys,
     icon_file,
+    icon_png,
     codesign_identity,
     skip_codesign,
   }
@@ -151,10 +154,26 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
     err => raise PackError("copy binary to '\{exe_dst}': \{err}")
   }
 
+  let extra_files : Array[String] = []
+  let has_explicit_icon = spec.icon_file is Some(f) && !f.is_empty()
+  let effective_spec : MacosPackSpec = if !has_explicit_icon &&
+    spec.icon_png is Some(png) &&
+    !png.is_empty() {
+    let slug = sanitize_slug(spec.app_name)
+    let icns_name = "\{slug}.icns"
+    let icns_dst = join_path(resources_dir, icns_name)
+    generate_icons(IconGenerateSpec::new(src_png=png, icns_path=Some(icns_dst)))
+    |> ignore
+    extra_files.push(icns_dst)
+    { ..spec, icon_file: Some(icns_name), }
+  } else {
+    spec
+  }
+
   let info_plist_path = join_path(contents_dir, "Info.plist")
   @CoreFfi.fs_write_text(
     info_plist_path,
-    render_macos_info_plist(spec),
+    render_macos_info_plist(effective_spec),
     mode=420,
   ) catch {
     err => raise PackError("write Info.plist: \{err}")
@@ -165,7 +184,9 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
     err => raise PackError("write PkgInfo: \{err}")
   }
 
-  let extra_files : Array[String] = [info_plist_path, pkg_info_path, exe_dst]
+  extra_files.push(info_plist_path)
+  extra_files.push(pkg_info_path)
+  extra_files.push(exe_dst)
   for pair in spec.assets {
     let (src, raw_rel) = pair
     let rel = validate_rel_path(raw_rel)

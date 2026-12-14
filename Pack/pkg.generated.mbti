@@ -6,13 +6,25 @@ import {
 }
 
 // Values
+pub fn compile_windows_res(WindowsPackSpec, String) -> String? raise PackError
+
 pub fn discover_android_tools(AndroidPackSpec) -> AndroidToolchain raise PackError
+
+pub fn generate_icons(IconGenerateSpec) -> Array[String] raise PackError
 
 pub fn generate_linux_micro_stubs(String, String, String, String) -> Array[String] raise PackError
 
 pub fn pack_android_apk(AndroidPackSpec) -> PackOutput raise PackError
 
+pub fn pack_ios_app(IosPackSpec) -> PackOutput raise PackError
+
+pub fn pack_ios_ipa(IosPackSpec) -> PackOutput raise PackError
+
+pub fn pack_linux_appimage(LinuxPackSpec) -> PackOutput raise PackError
+
 pub fn pack_linux_deb(LinuxPackSpec) -> PackOutput raise PackError
+
+pub fn pack_linux_rpm(LinuxPackSpec) -> PackOutput raise PackError
 
 pub fn pack_linux_targz(LinuxPackSpec) -> PackOutput raise PackError
 
@@ -20,13 +32,23 @@ pub fn pack_macos_app(MacosPackSpec) -> PackOutput raise PackError
 
 pub fn pack_web(WebPackSpec) -> PackOutput raise PackError
 
+pub fn pack_windows_msix(WindowsPackSpec) -> PackOutput raise PackError
+
+pub fn pack_windows_zip(WindowsPackSpec) -> PackOutput raise PackError
+
 pub fn render_android_manifest(AndroidPackSpec) -> String
 
 pub fn render_ifs_stub(String, String, Array[String]) -> String
 
+pub fn render_ios_info_plist(IosPackSpec, Array[String]) -> String
+
 pub fn render_linux_desktop(LinuxPackSpec) -> String
 
 pub fn render_macos_info_plist(MacosPackSpec) -> String
+
+pub fn render_windows_manifest(WindowsPackSpec) -> String
+
+pub fn render_windows_rc(WindowsPackSpec, String?, String) -> String
 
 pub fn route_symbol_to_soname(String, String) -> String
 
@@ -55,6 +77,7 @@ pub(all) struct AndroidPackSpec {
   java_inputs : Array[String]
   dex_paths : Array[String]
   res_dir : String?
+  icon_png : String?
   assets_dir : String?
   out_dir : String
   apk_name : String
@@ -71,7 +94,7 @@ pub(all) struct AndroidPackSpec {
   android_jar_path : String?
   keytool_path : String?
 }
-pub fn AndroidPackSpec::new(app_name~ : String, package_id~ : String, lib_slug~ : String, native_lib_path~ : String, out_dir~ : String, version_code? : Int32, version_name? : String, min_sdk? : Int32, target_sdk? : Int32, abi? : String, extra_native_libs? : Array[(String, String)], permissions? : Array[String], activity_name? : String, java_inputs? : Array[String], dex_paths? : Array[String], res_dir? : String?, assets_dir? : String?, apk_name? : String, keystore_path? : String?, keystore_pass? : String, key_alias? : String, key_pass? : String, keystore_cache_dir? : String?, sdk_root? : String?, build_tools_dir? : String?, aapt2_path? : String?, d8_path? : String?, apksigner_path? : String?, android_jar_path? : String?, keytool_path? : String?) -> Self
+pub fn AndroidPackSpec::new(app_name~ : String, package_id~ : String, lib_slug~ : String, native_lib_path~ : String, out_dir~ : String, version_code? : Int32, version_name? : String, min_sdk? : Int32, target_sdk? : Int32, abi? : String, extra_native_libs? : Array[(String, String)], permissions? : Array[String], activity_name? : String, java_inputs? : Array[String], dex_paths? : Array[String], res_dir? : String?, icon_png? : String?, assets_dir? : String?, apk_name? : String, keystore_path? : String?, keystore_pass? : String, key_alias? : String, key_pass? : String, keystore_cache_dir? : String?, sdk_root? : String?, build_tools_dir? : String?, aapt2_path? : String?, d8_path? : String?, apksigner_path? : String?, android_jar_path? : String?, keytool_path? : String?) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct AndroidToolchain {
@@ -82,6 +105,40 @@ pub(all) struct AndroidToolchain {
   keytool : String
   zipalign : String?
 }
+
+#derive(@debug.Debug)
+pub(all) struct IconGenerateSpec {
+  src_png : String
+  ico_path : String?
+  icns_path : String?
+  android_res_dir : String?
+  web_dir : String?
+  ios_icon_dir : String?
+}
+pub fn IconGenerateSpec::new(src_png~ : String, ico_path? : String?, icns_path? : String?, android_res_dir? : String?, web_dir? : String?, ios_icon_dir? : String?) -> Self
+
+#derive(@debug.Debug)
+pub(all) struct IosPackSpec {
+  app_name : String
+  exec_name : String
+  bundle_id : String
+  version : String
+  build_number : String
+  min_ios_version : String
+  binary_path : String
+  out_dir : String
+  devices : Array[String]
+  orientations : Array[String]
+  usage_descriptions : Map[String, String]
+  extra_plist_keys : Map[String, String]
+  icon_png : String?
+  prebuilt_assets_car : String?
+  mobileprovision_path : String?
+  codesign_identity : String?
+  skip_codesign : Bool
+  assets : Array[(String, String)]
+}
+pub fn IosPackSpec::new(app_name~ : String, bundle_id~ : String, version~ : String, binary_path~ : String, out_dir~ : String, exec_name? : String, build_number? : String, min_ios_version? : String, devices? : Array[String], orientations? : Array[String], usage_descriptions? : Map[String, String], extra_plist_keys? : Map[String, String], icon_png? : String?, prebuilt_assets_car? : String?, mobileprovision_path? : String?, codesign_identity? : String?, skip_codesign? : Bool, assets? : Array[(String, String)]) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct LinuxPackSpec {
@@ -99,10 +156,12 @@ pub(all) struct LinuxPackSpec {
   categories : String
   terminal : Bool
   icon_path : String?
+  icon_png : String?
+  appimage_runtime_path : String?
   extra_libs : Array[(String, String)]
   assets : Array[(String, String)]
 }
-pub fn LinuxPackSpec::new(package_name~ : String, app_name~ : String, binary_path~ : String, out_dir~ : String, version~ : String, exec_name? : String, arch? : String, maintainer? : String, depends? : String, description? : String, desktop_id? : String, categories? : String, terminal? : Bool, icon_path? : String?, extra_libs? : Array[(String, String)], assets? : Array[(String, String)]) -> Self
+pub fn LinuxPackSpec::new(package_name~ : String, app_name~ : String, binary_path~ : String, out_dir~ : String, version~ : String, exec_name? : String, arch? : String, maintainer? : String, depends? : String, description? : String, desktop_id? : String, categories? : String, terminal? : Bool, icon_path? : String?, icon_png? : String?, appimage_runtime_path? : String?, extra_libs? : Array[(String, String)], assets? : Array[(String, String)]) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct MacosPackSpec {
@@ -118,10 +177,11 @@ pub(all) struct MacosPackSpec {
   usage_descriptions : Map[String, String]
   extra_plist_keys : Map[String, String]
   icon_file : String?
+  icon_png : String?
   codesign_identity : String?
   skip_codesign : Bool
 }
-pub fn MacosPackSpec::new(app_name~ : String, bundle_id~ : String, version~ : String, binary_path~ : String, out_dir~ : String, exec_name? : String, build_number? : String, min_macos_version? : String, assets? : Array[(String, String)], usage_descriptions? : Map[String, String], extra_plist_keys? : Map[String, String], icon_file? : String?, codesign_identity? : String?, skip_codesign? : Bool) -> Self
+pub fn MacosPackSpec::new(app_name~ : String, bundle_id~ : String, version~ : String, binary_path~ : String, out_dir~ : String, exec_name? : String, build_number? : String, min_macos_version? : String, assets? : Array[(String, String)], usage_descriptions? : Map[String, String], extra_plist_keys? : Map[String, String], icon_file? : String?, icon_png? : String?, codesign_identity? : String?, skip_codesign? : Bool) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct PackOutput {
@@ -142,9 +202,31 @@ pub(all) struct WebPackSpec {
   short_name : String
   theme_color : String
   background_color : String
+  icon_png : String?
   assets : Array[(String, String)]
 }
-pub fn WebPackSpec::new(app_name~ : String, js_path~ : String, out_dir~ : String, slug? : String, wasm_path? : String?, title? : String, short_name? : String, theme_color? : String, background_color? : String, assets? : Array[(String, String)]) -> Self
+pub fn WebPackSpec::new(app_name~ : String, js_path~ : String, out_dir~ : String, slug? : String, wasm_path? : String?, title? : String, short_name? : String, theme_color? : String, background_color? : String, icon_png? : String?, assets? : Array[(String, String)]) -> Self
+
+#derive(@debug.Debug)
+pub(all) struct WindowsPackSpec {
+  app_name : String
+  slug : String
+  identity_name : String
+  publisher : String
+  publisher_display_name : String
+  version : String
+  arch : String
+  binary_path : String
+  out_dir : String
+  description : String
+  capabilities : Array[String]
+  dpi_awareness : String
+  utf8_codepage : Bool
+  icon_png : String?
+  assets : Array[(String, String)]
+  llvm_rc_path : String?
+}
+pub fn WindowsPackSpec::new(app_name~ : String, binary_path~ : String, out_dir~ : String, slug? : String, identity_name? : String, publisher? : String, publisher_display_name? : String, version? : String, arch? : String, description? : String, capabilities? : Array[String], dpi_awareness? : String, utf8_codepage? : Bool, icon_png? : String?, assets? : Array[(String, String)], llvm_rc_path? : String?) -> Self
 
 // Type aliases
 

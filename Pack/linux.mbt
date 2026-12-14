@@ -15,6 +15,8 @@ pub(all) struct LinuxPackSpec {
   categories : String
   terminal : Bool
   icon_path : String?
+  icon_png : String?
+  appimage_runtime_path : String?
   extra_libs : Array[(String, String)]
   assets : Array[(String, String)]
 }
@@ -35,6 +37,8 @@ pub fn LinuxPackSpec::new(
   categories~ : String = "Utility;",
   terminal~ : Bool = false,
   icon_path~ : String? = None,
+  icon_png~ : String? = None,
+  appimage_runtime_path~ : String? = None,
   extra_libs~ : Array[(String, String)] = [],
   assets~ : Array[(String, String)] = [],
 ) -> LinuxPackSpec {
@@ -60,6 +64,8 @@ pub fn LinuxPackSpec::new(
     categories,
     terminal,
     icon_path,
+    icon_png,
+    appimage_runtime_path,
     extra_libs,
     assets,
   }
@@ -99,6 +105,26 @@ fn normalize_deb_arch(arch : String) -> String {
 }
 
 ///|
+fn normalize_rpm_arch(arch : String) -> String {
+  match arch.trim().to_owned() {
+    "x86_64" | "x64" | "amd64" | "x86_64-linux-gnu" => "x86_64"
+    "aarch64" | "arm64" | "aarch64-linux-gnu" => "aarch64"
+    other => other
+  }
+}
+
+///|
+fn resolve_linux_icon(spec : LinuxPackSpec) -> String? {
+  if spec.icon_path is Some(p) && !p.is_empty() {
+    Some(p)
+  } else if spec.icon_png is Some(p) && !p.is_empty() {
+    Some(p)
+  } else {
+    None
+  }
+}
+
+///|
 pub fn render_linux_desktop(spec : LinuxPackSpec) -> String {
   let exec_name = if spec.exec_name.is_empty() {
     sanitize_slug(spec.package_name)
@@ -123,7 +149,7 @@ pub fn render_linux_desktop(spec : LinuxPackSpec) -> String {
   buf.write_string("Name=\{spec.app_name}\n")
   buf.write_string("Comment=\{spec.description}\n")
   buf.write_string("Exec=\{exec_name}\n")
-  if spec.icon_path is Some(_) {
+  if resolve_linux_icon(spec) is Some(_) {
     buf.write_string("Icon=\{icon_name}\n")
   }
   buf.write_string("Terminal=\{term_str}\n")
@@ -224,7 +250,7 @@ pub fn pack_linux_deb(spec : LinuxPackSpec) -> PackOutput raise PackError {
     )
   }
 
-  if spec.icon_path is Some(icon_src) && !icon_src.is_empty() {
+  if resolve_linux_icon(spec) is Some(icon_src) {
     let ext = if icon_src.has_suffix(".svg") { ".svg" } else { ".png" }
     let icon_rel = if ext == ".svg" {
       "usr/share/icons/hicolor/scalable/apps/\{desktop_id}.svg"
@@ -346,6 +372,22 @@ pub fn pack_linux_targz(spec : LinuxPackSpec) -> PackOutput raise PackError {
     )
   }
 
+  if resolve_linux_icon(spec) is Some(icon_src) {
+    let ext = if icon_src.has_suffix(".svg") { ".svg" } else { ".png" }
+    let icon_rel = if ext == ".svg" {
+      "\{root_prefix}/share/icons/hicolor/scalable/apps/\{desktop_id}.svg"
+    } else {
+      "\{root_prefix}/share/icons/hicolor/256x256/apps/\{desktop_id}.png"
+    }
+    entries.push(
+      Json::object({
+        "archive_path": Json::string(icon_rel),
+        "src_path": Json::string(icon_src),
+        "mode": Json::number(420.0),
+      }),
+    )
+  }
+
   let targz_path = join_path(
     spec.out_dir,
     "\{pkg_name}-\{spec.version}-\{arch_label}.tar.gz",
@@ -361,4 +403,245 @@ pub fn pack_linux_targz(spec : LinuxPackSpec) -> PackOutput raise PackError {
     err => raise PackError("sha256 '\{out_path}': \{err}")
   }
   { artifact_path: out_path, format: "linux-targz", sha256, extra_files: [], }
+}
+
+///|
+pub fn pack_linux_rpm(spec : LinuxPackSpec) -> PackOutput raise PackError {
+  if spec.package_name.is_empty() {
+    raise PackError("Linux package_name must not be empty")
+  }
+  let bin_exists = @CoreFfi.fs_is_file(spec.binary_path) catch {
+    err => raise PackError("check binary '\{spec.binary_path}': \{err}")
+  }
+  if !bin_exists {
+    raise PackError("Linux binary not found: '\{spec.binary_path}'")
+  }
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+
+  let pkg_name = normalize_deb_pkg_name(spec.package_name)
+  let rpm_arch = normalize_rpm_arch(spec.arch)
+  let exec_name = if spec.exec_name.is_empty() {
+    pkg_name
+  } else {
+    spec.exec_name
+  }
+  let desktop_id = if spec.desktop_id.is_empty() {
+    pkg_name
+  } else {
+    spec.desktop_id
+  }
+  let summary = if spec.description.trim().is_empty() {
+    spec.app_name
+  } else {
+    spec.description
+  }
+
+  let entries : Array[Json] = [
+    Json::object({
+      "rpm_path": Json::string("/usr/bin/\{exec_name}"),
+      "src_path": Json::string(spec.binary_path),
+      "mode": Json::number(493.0),
+    }),
+    Json::object({
+      "rpm_path": Json::string("/usr/share/applications/\{desktop_id}.desktop"),
+      "content_utf8": Json::string(render_linux_desktop(spec)),
+      "mode": Json::number(420.0),
+    }),
+  ]
+
+  for lib_pair in spec.extra_libs {
+    let (src, raw_name) = lib_pair
+    let lib_name = validate_rel_path(raw_name)
+    entries.push(
+      Json::object({
+        "rpm_path": Json::string("/usr/lib/\{pkg_name}/\{lib_name}"),
+        "src_path": Json::string(src),
+        "mode": Json::number(493.0),
+      }),
+    )
+  }
+
+  if resolve_linux_icon(spec) is Some(icon_src) {
+    let ext = if icon_src.has_suffix(".svg") { ".svg" } else { ".png" }
+    let icon_rel = if ext == ".svg" {
+      "/usr/share/icons/hicolor/scalable/apps/\{desktop_id}.svg"
+    } else {
+      "/usr/share/icons/hicolor/256x256/apps/\{desktop_id}.png"
+    }
+    entries.push(
+      Json::object({
+        "rpm_path": Json::string(icon_rel),
+        "src_path": Json::string(icon_src),
+        "mode": Json::number(420.0),
+      }),
+    )
+  }
+
+  for asset_pair in expand_asset_files(spec.assets, "/usr/share/\{pkg_name}") {
+    let (src, rel) = asset_pair
+    entries.push(
+      Json::object({
+        "rpm_path": Json::string(rel),
+        "src_path": Json::string(src),
+        "mode": Json::number(420.0),
+      }),
+    )
+  }
+
+  let requires : Array[Json] = []
+  for part in spec.depends.split(",") {
+    let req = part.trim().to_owned()
+    if !req.is_empty() {
+      requires.push(Json::string(req))
+    }
+  }
+
+  let rpm_path = join_path(
+    spec.out_dir,
+    "\{pkg_name}-\{spec.version}-1.\{rpm_arch}.rpm",
+  )
+  let rpm_spec = Json::object({
+    "out_path": Json::string(rpm_path),
+    "name": Json::string(pkg_name),
+    "version": Json::string(spec.version),
+    "release": Json::string("1"),
+    "arch": Json::string(rpm_arch),
+    "summary": Json::string(summary),
+    "requires": Json::array(requires),
+    "entries": Json::array(entries),
+  })
+  let out_path = @CoreFfi.rpm_pack(rpm_spec.stringify()) catch {
+    err => raise PackError("rpm_pack: \{err}")
+  }
+  let sha256 = @CoreFfi.sha256_file(out_path) catch {
+    err => raise PackError("sha256 '\{out_path}': \{err}")
+  }
+  { artifact_path: out_path, format: "linux-rpm", sha256, extra_files: [], }
+}
+
+///|
+pub fn pack_linux_appimage(spec : LinuxPackSpec) -> PackOutput raise PackError {
+  if spec.package_name.is_empty() {
+    raise PackError("Linux package_name must not be empty")
+  }
+  let bin_exists = @CoreFfi.fs_is_file(spec.binary_path) catch {
+    err => raise PackError("check binary '\{spec.binary_path}': \{err}")
+  }
+  if !bin_exists {
+    raise PackError("Linux binary not found: '\{spec.binary_path}'")
+  }
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+
+  let pkg_name = normalize_deb_pkg_name(spec.package_name)
+  let arch_label = normalize_rpm_arch(spec.arch)
+  let exec_name = if spec.exec_name.is_empty() {
+    pkg_name
+  } else {
+    spec.exec_name
+  }
+  let desktop_id = if spec.desktop_id.is_empty() {
+    pkg_name
+  } else {
+    spec.desktop_id
+  }
+
+  let app_run =
+    $|#!/bin/sh
+    $|HERE="$(dirname "$(readlink -f "$0")")"
+    $|export LD_LIBRARY_PATH="$HERE/usr/lib:$LD_LIBRARY_PATH"
+    $|exec "$HERE/usr/bin/\{exec_name}" "$@"
+    $|
+  let desktop_content = render_linux_desktop(spec)
+
+  let entries : Array[Json] = [
+    Json::object({
+      "path": Json::string("AppRun"),
+      "content_utf8": Json::string(app_run),
+      "mode": Json::number(493.0),
+    }),
+    Json::object({
+      "path": Json::string("usr/bin/\{exec_name}"),
+      "src_path": Json::string(spec.binary_path),
+      "mode": Json::number(493.0),
+    }),
+    Json::object({
+      "path": Json::string("\{desktop_id}.desktop"),
+      "content_utf8": Json::string(desktop_content),
+      "mode": Json::number(420.0),
+    }),
+    Json::object({
+      "path": Json::string("usr/share/applications/\{desktop_id}.desktop"),
+      "content_utf8": Json::string(desktop_content),
+      "mode": Json::number(420.0),
+    }),
+  ]
+
+  for lib_pair in spec.extra_libs {
+    let (src, raw_name) = lib_pair
+    let lib_name = validate_rel_path(raw_name)
+    entries.push(
+      Json::object({
+        "path": Json::string("usr/lib/\{lib_name}"),
+        "src_path": Json::string(src),
+        "mode": Json::number(493.0),
+      }),
+    )
+  }
+
+  if resolve_linux_icon(spec) is Some(icon_src) {
+    let ext = if icon_src.has_suffix(".svg") { ".svg" } else { ".png" }
+    entries.push(
+      Json::object({
+        "path": Json::string("\{desktop_id}\{ext}"),
+        "src_path": Json::string(icon_src),
+        "mode": Json::number(420.0),
+      }),
+    )
+    entries.push(
+      Json::object({
+        "path": Json::string(".DirIcon"),
+        "src_path": Json::string(icon_src),
+        "mode": Json::number(420.0),
+      }),
+    )
+  }
+
+  for asset_pair in expand_asset_files(spec.assets, "usr/share/\{pkg_name}") {
+    let (src, rel) = asset_pair
+    entries.push(
+      Json::object({
+        "path": Json::string(rel),
+        "src_path": Json::string(src),
+        "mode": Json::number(420.0),
+      }),
+    )
+  }
+
+  let appimage_path = join_path(
+    spec.out_dir,
+    "\{pkg_name}-\{spec.version}-\{arch_label}.AppImage",
+  )
+  let spec_obj : Map[String, Json] = {
+    "out_path": Json::string(appimage_path),
+    "entries": Json::array(entries),
+  }
+  if spec.appimage_runtime_path is Some(rp) && !rp.is_empty() {
+    spec_obj["runtime_path"] = Json::string(rp)
+  }
+  let out_path = @CoreFfi.appimage_pack(Json::object(spec_obj).stringify()) catch {
+    err => raise PackError("appimage_pack: \{err}")
+  }
+  let sha256 = @CoreFfi.sha256_file(out_path) catch {
+    err => raise PackError("sha256 '\{out_path}': \{err}")
+  }
+  {
+    artifact_path: out_path,
+    format: "linux-appimage",
+    sha256,
+    extra_files: [],
+  }
 }

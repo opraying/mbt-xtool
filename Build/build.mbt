@@ -13,6 +13,30 @@ pub(all) struct BuildPlan {
 }
 
 ///|
+/// Constructs a `BuildPlan` with sensible defaults for optional build settings.
+pub fn BuildPlan::new(
+  project_dir~ : String,
+  entry_pkg~ : String,
+  target~ : @Shim.TargetTriple,
+  release~ : Bool = false,
+  min_os~ : String = "",
+  android_min_sdk~ : Int32 = 26,
+  stub_libs~ : Array[String] = [],
+  use_ccache~ : Bool = true,
+) -> BuildPlan {
+  {
+    project_dir,
+    entry_pkg,
+    target,
+    release,
+    min_os,
+    android_min_sdk,
+    stub_libs,
+    use_ccache,
+  }
+}
+
+///|
 /// Outcome of running `execute_build`.
 #derive(Eq, Debug)
 pub(all) struct BuildResult {
@@ -190,6 +214,7 @@ pub fn build_shim_manifest(
         cc_prefix_args: [],
         common_flags: common,
         compile_flags: [],
+        runtime_c_flags: [],
         link_flags: [],
         strip_flags: [],
         strip_flag_pairs: [],
@@ -211,6 +236,11 @@ pub fn build_shim_manifest(
         common.push("-isysroot")
         common.push(sdk_or_ndk_path)
       }
+      let compile_flags : Array[String] = []
+      if compat_header_path.length() > 0 {
+        compile_flags.push("-isystem")
+        compile_flags.push(compat_header_path)
+      }
       {
         target_id: triple_id,
         dumpmachine: dm,
@@ -218,7 +248,8 @@ pub fn build_shim_manifest(
         ar_bin,
         cc_prefix_args: [],
         common_flags: common,
-        compile_flags: [],
+        compile_flags,
+        runtime_c_flags: [],
         link_flags: [],
         strip_flags: ["libbacktrace.a"],
         strip_flag_pairs: [],
@@ -250,6 +281,7 @@ pub fn build_shim_manifest(
         compile_flags: [
           "-g1", "-funwind-tables", "-ffunction-sections", "-fdata-sections",
         ],
+        runtime_c_flags: [],
         link_flags: [
           "-Wl,-z,max-page-size=16384", "-Wl,--gc-sections", "-Wl,--icf=safe", "-Wl,--build-id=sha1",
         ],
@@ -277,6 +309,7 @@ pub fn build_shim_manifest(
         compile_flags: [
           "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
         ],
+        runtime_c_flags: [],
         link_flags: ["-fno-sanitize=undefined"],
         strip_flags: [
           "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE", "libbacktrace.a",
@@ -318,6 +351,7 @@ pub fn build_shim_manifest(
             join_path(sdk_or_ndk_path, "sdk/include/shared"),
           ],
           compile_flags: ["-ffunction-sections", "-fdata-sections"],
+          runtime_c_flags: [],
           link_flags: [
             "-fuse-ld=lld",
             "-Wl,/opt:ref,/opt:icf",
@@ -343,10 +377,20 @@ pub fn build_shim_manifest(
           ar_bin,
           cc_prefix_args: ["cc", "-target", zig_triple],
           common_flags: [],
-          compile_flags: ["-ffunction-sections", "-fdata-sections"],
-          link_flags: [],
+          compile_flags: [
+            "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
+          ],
+          runtime_c_flags: [
+            "-D_MSC_VER=1930", "-D_MSC_EXTENSIONS", "-D__CRT__NO_INLINE=1", "-DSO_REUSE_MULTICASTPORT=0x3007",
+            "-fms-extensions", "-Wno-unknown-pragmas",
+          ],
+          link_flags: [
+            "-fno-sanitize=undefined", "-Wl,--gc-sections", "-lws2_32", "-ladvapi32",
+            "-luser32", "-lbcrypt", "-ldbghelp",
+          ],
           strip_flags: [
-            "-lm", "-lpthread", "-ldl", "-rdynamic", "libbacktrace.a",
+            "-lm", "-lpthread", "-ldl", "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE",
+            "libbacktrace.a",
           ],
           strip_flag_pairs: ["-arch"],
           stub_libs: plan.stub_libs,
@@ -365,6 +409,7 @@ pub fn build_shim_manifest(
         cc_prefix_args: [],
         common_flags: [],
         compile_flags: [],
+        runtime_c_flags: [],
         link_flags: [],
         strip_flags: [],
         strip_flag_pairs: [],
@@ -402,6 +447,83 @@ pub async fn prepare_shim_dir(xtool_exe : String, triple_id : String) -> String 
     }
   }
   shim_dir
+}
+
+///|
+
+///|
+let ios_shim_spawn_h : String =
+  #|#ifndef MBT_IOS_SHIM_SPAWN_H
+  #|#define MBT_IOS_SHIM_SPAWN_H
+  #|#include_next <spawn.h>
+  #|#include <errno.h>
+  #|#include <TargetConditionals.h>
+  #|#if !TARGET_OS_OSX
+  #|#define posix_spawn_file_actions_addchdir_np(...) (ENOSYS)
+  #|#define posix_spawn_file_actions_addchdir(...) (ENOSYS)
+  #|#define posix_spawn_file_actions_adddup2(...) (ENOSYS)
+  #|#define posix_spawn_file_actions_init(...) (0)
+  #|#define posix_spawn_file_actions_destroy(...) (0)
+  #|#define posix_spawnattr_init(...) (0)
+  #|#define posix_spawnattr_destroy(...) (0)
+  #|#define posix_spawnattr_setflags(...) (0)
+  #|#define posix_spawnattr_setsigmask(...) (0)
+  #|#define posix_spawnattr_setsigdefault(...) (0)
+  #|#define posix_spawn(...) (ENOSYS)
+  #|#define posix_spawnp(...) (ENOSYS)
+  #|#endif
+  #|#endif
+  #|
+
+///|
+let ios_shim_sys_random_h : String =
+  #|#ifndef MBT_IOS_SHIM_SYS_RANDOM_H
+  #|#define MBT_IOS_SHIM_SYS_RANDOM_H
+  #|#include <errno.h>
+  #|#include <stddef.h>
+  #|#include <stdlib.h>
+  #|static inline int getentropy(void *buf, size_t buflen) {
+  #|  if (buflen > 256) {
+  #|    errno = EIO;
+  #|    return -1;
+  #|  }
+  #|  arc4random_buf(buf, buflen);
+  #|  return 0;
+  #|}
+  #|#endif
+  #|
+
+///|
+let ios_shim_sys_vnode_h : String =
+  #|#ifndef MBT_IOS_SHIM_SYS_VNODE_H
+  #|#define MBT_IOS_SHIM_SYS_VNODE_H
+  #|enum vtype {
+  #|  VNON, VREG, VDIR, VBLK, VCHR, VLNK, VSOCK, VFIFO, VBAD
+  #|};
+  #|#endif
+  #|
+
+///|
+async fn ensure_ios_shims_dir() -> String {
+  let shims_dir = join_path(join_path(cache_root_dir(), "include"), "ios-shims")
+  let sys_dir = join_path(shims_dir, "sys")
+  @fs.mkdir(sys_dir, recursive=true, allow_existing=true) catch {
+    _ => ()
+  }
+  let pairs : Array[(String, String)] = [
+    (join_path(shims_dir, "spawn.h"), ios_shim_spawn_h),
+    (join_path(sys_dir, "random.h"), ios_shim_sys_random_h),
+    (join_path(sys_dir, "vnode.h"), ios_shim_sys_vnode_h),
+  ]
+  for pair in pairs {
+    let (p, body) = pair
+    if !(@fs.exists(p) catch { _ => false }) {
+      @fs.write_text(p, body, create_mode=CreateOrTruncate) catch {
+        _ => ()
+      }
+    }
+  }
+  shims_dir
 }
 
 ///|
@@ -599,7 +721,8 @@ pub async fn execute_build(plan : BuildPlan, xtool_exe : String) -> BuildResult 
         )
       }
       extra_env["OBJC2_TARGET"] = "ios"
-      (cc, "/usr/bin/ar", sdk, "")
+      let ios_shims = ensure_ios_shims_dir()
+      (cc, "/usr/bin/ar", sdk, ios_shims)
     }
     IosSimArm64 => {
       guard discover_apple_sdk("iphonesimulator") is Some((cc, sdk)) else {
@@ -611,7 +734,8 @@ pub async fn execute_build(plan : BuildPlan, xtool_exe : String) -> BuildResult 
         )
       }
       extra_env["OBJC2_TARGET"] = "ios-sim"
-      (cc, "/usr/bin/ar", sdk, "")
+      let ios_shims = ensure_ios_shims_dir()
+      (cc, "/usr/bin/ar", sdk, ios_shims)
     }
     AndroidArm64 | AndroidX86_64 => {
       let api = if plan.android_min_sdk > 0 { plan.android_min_sdk } else { 26 }

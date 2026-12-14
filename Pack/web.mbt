@@ -10,6 +10,7 @@ pub(all) struct WebPackSpec {
   short_name : String
   theme_color : String
   background_color : String
+  icon_png : String?
   assets : Array[(String, String)]
 }
 
@@ -24,6 +25,7 @@ pub fn WebPackSpec::new(
   short_name~ : String = "",
   theme_color~ : String = "#111827",
   background_color~ : String = "#ffffff",
+  icon_png~ : String? = None,
   assets~ : Array[(String, String)] = [],
 ) -> WebPackSpec {
   let resolved_slug = if slug.is_empty() {
@@ -43,6 +45,7 @@ pub fn WebPackSpec::new(
     short_name: resolved_short,
     theme_color,
     background_color,
+    icon_png,
     assets,
   }
 }
@@ -105,6 +108,35 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
     }
   }
 
+  let has_icons = if spec.icon_png is Some(png) && !png.is_empty() {
+    let icon_files = generate_icons(
+      IconGenerateSpec::new(src_png=png, web_dir=Some(spec.out_dir)),
+    )
+    for f in icon_files {
+      extra_files.push(f)
+    }
+    true
+  } else {
+    false
+  }
+
+  let manifest_icons : Array[Json] = if has_icons {
+    [
+      Json::object({
+        "src": Json::string("./icon-192.png"),
+        "sizes": Json::string("192x192"),
+        "type": Json::string("image/png"),
+      }),
+      Json::object({
+        "src": Json::string("./icon-512.png"),
+        "sizes": Json::string("512x512"),
+        "type": Json::string("image/png"),
+      }),
+    ]
+  } else {
+    []
+  }
+
   let manifest_obj = Json::object({
     "name": Json::string(spec.app_name),
     "short_name": Json::string(spec.short_name),
@@ -112,7 +144,7 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
     "display": Json::string("standalone"),
     "theme_color": Json::string(spec.theme_color),
     "background_color": Json::string(spec.background_color),
-    "icons": Json::array([]),
+    "icons": Json::array(manifest_icons),
   })
   let manifest_path = join_path(spec.out_dir, "manifest.webmanifest")
   @CoreFfi.fs_write_text(
@@ -131,6 +163,11 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
       spec.title
     },
   )
+  let icon_links = if has_icons {
+    "  <link rel=\"icon\" href=\"./favicon.ico\" sizes=\"any\" />\n  <link rel=\"apple-touch-icon\" href=\"./apple-touch-icon.png\" />\n"
+  } else {
+    ""
+  }
   let index_html =
     $|<!doctype html>
     $|<html lang="en">
@@ -139,7 +176,7 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
     $|  <meta name="viewport" content="width=device-width, initial-scale=1" />
     $|  <meta name="theme-color" content="\{html_escape(spec.theme_color)}" />
     $|  <title>\{title}</title>
-    $|  <link rel="manifest" href="./manifest.webmanifest" />
+    $|\{icon_links}  <link rel="manifest" href="./manifest.webmanifest" />
     $|</head>
     $|<body>
     $|  <div id="app"></div>

@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Devices"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn format_devices_json(Array[DeviceInfo]) -> String
+
+pub fn format_devices_text(Array[DeviceInfo]) -> String
+
+pub async fn list_devices() -> Array[DeviceInfo]
+
+pub fn parse_adb_devices_output(String) -> Array[DeviceInfo]
+
+pub fn parse_devicectl_output(String) -> Array[DeviceInfo]
+
+pub fn parse_simctl_devices_json(String) -> Array[DeviceInfo]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct DeviceInfo {
+  id : String
+  name : String
+  platform : String
+  kind : String
+  state : String
+  arch : String
+}
+
+// Type aliases
+
+// Traits
