@@ -29,15 +29,16 @@ fn[T] die_json(msg : String, json_mode : Bool, code~ : Int32 = 1) -> T {
 }
 
 ///|
-fn default_host_target_raw() -> String {
+async fn default_host_target_raw() -> String {
+  let arch = @Build.detect_host_arch()
   if @async.platform is MacOS {
-    "macos-arm64"
+    "macos-\{arch}"
   } else if @async.platform is Linux {
-    "linux-x86_64"
+    "linux-\{arch}"
   } else if @async.platform is Windows {
-    "windows-x86_64"
+    "windows-\{arch}"
   } else {
-    "macos-arm64"
+    "macos-\{arch}"
   }
 }
 
@@ -211,7 +212,7 @@ async fn resolve_self_exe(argv0 : String) -> String {
 }
 
 ///|
-fn parse_targets_csv(
+async fn parse_targets_csv(
   raw : String,
   json_mode~ : Bool = false,
 ) -> Array[@Shim.TargetTriple] {
@@ -942,9 +943,24 @@ async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
     match kind {
       NoChange => ()
       GuestOnly =>
-        println(
-          "[mbt-xtool] dev change (GuestOnly, skipping native rebuild): \{changed_str}",
-        )
+        if target == Web || ctx.manifest.entry.model == "holt-guest" {
+          println(
+            "[mbt-xtool] dev change (GuestOnly, repackaging): \{changed_str}",
+          )
+          let updated = ctx.pack(target, release~) catch {
+            err => {
+              println("[mbt-xtool] dev guest repack error: \{err}")
+              return
+            }
+          }
+          println(
+            "[mbt-xtool] dev updated \{updated.target} -> \{updated.artifact_path}",
+          )
+        } else {
+          println(
+            "[mbt-xtool] dev change (GuestOnly, skipping native rebuild): \{changed_str}",
+          )
+        }
       ManifestChanged | NativeRebuild => {
         println("[mbt-xtool] dev change (\{kind}): \{changed_str}")
         if kind == ManifestChanged {
@@ -1143,21 +1159,46 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         c_exit(launch_res.exit_code)
       }
       println("[mbt-xtool] launched \{pkg_id} on Android device \{dev_id}")
-    } else if tid.has_prefix("windows-") &&
-      @async.platform is Windows &&
-      artifact.has_suffix(".exe") {
-      let res = @process.run(
-        artifact,
-        [],
-        stdin=Inherit,
-        stdout=Inherit,
-        stderr=Inherit,
-        accepted_exit_code=_ => true,
-      ) catch {
-        err => die("Failed to run \{artifact}: \{err}")
-      }
-      if res.exit_code != 0 {
-        c_exit(res.exit_code)
+    } else if tid.has_prefix("windows-") && @async.platform is Windows {
+      if artifact.has_suffix(".exe") {
+        let res = @process.run(
+          artifact,
+          [],
+          stdin=Inherit,
+          stdout=Inherit,
+          stderr=Inherit,
+          accepted_exit_code=_ => true,
+        ) catch {
+          err => die("Failed to run \{artifact}: \{err}")
+        }
+        if res.exit_code != 0 {
+          c_exit(res.exit_code)
+        }
+      } else if artifact.has_suffix(".zip") {
+        let run_stage = join_path(parent_dir(artifact), ".run_stage_\{slug}")
+        @CoreFfi.fs_remove_all(run_stage) catch {
+          _ => ()
+        }
+        @CoreFfi.fs_extract_zip(artifact, run_stage) catch {
+          err => die("Failed to extract \{artifact}: \{err}")
+        }
+        let exe_path = join_path(run_stage, "\{slug}.exe")
+        let res = @process.run(
+          exe_path,
+          [],
+          cwd=run_stage,
+          stdin=Inherit,
+          stdout=Inherit,
+          stderr=Inherit,
+          accepted_exit_code=_ => true,
+        ) catch {
+          err => die("Failed to run \{exe_path}: \{err}")
+        }
+        if res.exit_code != 0 {
+          c_exit(res.exit_code)
+        }
+      } else {
+        println("[mbt-xtool] packaged artifact ready at \{artifact}")
       }
     } else if tid.has_prefix("linux-") &&
       @async.platform is Linux &&
@@ -1331,7 +1372,7 @@ async fn cmd_sdk(args : Array[String]) -> Unit {
     "install" => {
       if args.length() < 2 {
         die(
-          "Usage: mbt-xtool sdk install <linux-stubs|windows> [options]",
+          "Usage: mbt-xtool sdk install <linux-stubs|windows|winappsdk> [options]",
           code=2,
         )
       }

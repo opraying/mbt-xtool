@@ -144,3 +144,55 @@ test "format_build_results_json and format_pack_summaries_json emit valid JSON" 
     _ => fail("expected root JSON object")
   }
 }
+
+///|
+async test "render_entitlements_plist merges capabilities + iOS entries and holt-guest XtoolContext::pack routes to @Holt.inject_shell" {
+  let cap_ent : Map[String, Bool] = {
+    "com.apple.security.network.client": true,
+    "com.apple.security.device.camera": true,
+  }
+  let ios_ent : Map[String, @Manifest.TomlValue] = {
+    "aps-environment": @Manifest.TStr("development"),
+  }
+  let plist = match @Xtool.render_entitlements_plist(cap_ent, ios_ent) {
+    Some(p) => p
+    None => fail("expected entitlements plist")
+  }
+  assert_true(plist.contains("com.apple.security.network.client"))
+  assert_true(plist.contains("com.apple.security.device.camera"))
+  assert_true(plist.contains("aps-environment"))
+  assert_true(plist.contains("<string>development</string>"))
+  assert_eq(@Xtool.render_entitlements_plist(Map([]), Map([])), None)
+
+  // End-to-end holt-guest XtoolContext::pack routing (macos-arm64 with skip_codesign=true)
+  let base = "scratchpad/xtool_holt_guest_pack_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all("\{base}/shells")
+  @CoreFfi.fs_mkdir_all("\{base}/guest")
+  @CoreFfi.fs_write_bytes("\{base}/shells/holt-shell", b"\xcf\xfa\xed\xfeSHELL")
+  @CoreFfi.fs_write_bytes("\{base}/guest/index.hbc", b"HBC_GUEST_BUNDLE")
+  @CoreFfi.fs_write_text("\{base}/boot.json", "{\"schemaVersion\":1}")
+  let toml =
+    #|schema_version = 1
+    #|
+    #|[app]
+    #|name = "Holt Facade"
+    #|slug = "holt-facade"
+    #|id = "dev.opraying.holtfacade"
+    #|
+    #|[entry]
+    #|model = "holt-guest"
+    #|guest = "guest/index.hbc"
+    #|shell_prebuilt = "shells/holt-shell"
+    #|
+  @CoreFfi.fs_write_text("\{base}/mbt-app.toml", toml)
+  let ctx = @Xtool.XtoolContext::load(project_dir=base)
+  let summary = ctx.pack(@Shim.TargetTriple::MacosArm64, skip_codesign=true)
+  assert_eq(summary.format, "macos-app")
+  assert_true(
+    @CoreFfi.fs_is_file(
+      "\{summary.artifact_path}/Contents/Resources/app.jsbundle",
+    ),
+  )
+  @CoreFfi.fs_remove_all(base)
+}

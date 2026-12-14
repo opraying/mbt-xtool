@@ -17,6 +17,8 @@ pub(all) struct IosPackSpec {
   prebuilt_assets_car : String?
   mobileprovision_path : String?
   codesign_identity : String?
+  entitlements_plist : String?
+  hardened_runtime : Bool
   skip_codesign : Bool
   assets : Array[(String, String)]
 }
@@ -41,6 +43,8 @@ pub fn IosPackSpec::new(
   prebuilt_assets_car~ : String? = None,
   mobileprovision_path~ : String? = None,
   codesign_identity~ : String? = None,
+  entitlements_plist~ : String? = None,
+  hardened_runtime~ : Bool = false,
   skip_codesign~ : Bool = false,
   assets~ : Array[(String, String)] = [],
 ) -> IosPackSpec {
@@ -62,6 +66,8 @@ pub fn IosPackSpec::new(
     prebuilt_assets_car,
     mobileprovision_path,
     codesign_identity,
+    entitlements_plist,
+    hardened_runtime,
     skip_codesign,
     assets,
   }
@@ -108,7 +114,7 @@ fn resolve_ios_orientations(orientations : Array[String]) -> Array[String] {
     if o.is_empty() {
       continue
     }
-    let mapped = match o.to_lower() {
+    let mapped = match o.to_lower().replace_all(old="-", new="_") {
       "portrait" => "UIInterfaceOrientationPortrait"
       "portrait_upside_down" | "upside_down" =>
         "UIInterfaceOrientationPortraitUpsideDown"
@@ -315,19 +321,32 @@ pub fn pack_ios_app(spec : IosPackSpec) -> PackOutput raise PackError {
       _ => "-"
     }
     if identity == "-" || identity == "adhoc" {
-      let sign_spec = Json::object({
+      let sign_fields : Map[String, Json] = {
         "path": Json::string(app_dir),
         "identity": Json::string("adhoc"),
         "identifier": Json::string(spec.bundle_id),
-        "hardened_runtime": Json::boolean(false),
-      })
+        "hardened_runtime": Json::boolean(spec.hardened_runtime),
+      }
+      if spec.entitlements_plist is Some(ep) && !ep.is_empty() {
+        sign_fields["entitlements_path"] = Json::string(ep)
+      }
+      let sign_spec = Json::object(sign_fields)
       let _ = @CoreFfi.apple_sign(sign_spec.stringify()) catch {
         err => raise PackError("apple_sign '\{app_dir}': \{err}")
       }
     } else if !is_windows_host() &&
       (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
-      run_checked("/usr/bin/codesign", ["--force", "--sign", identity, app_dir])
-      |> ignore
+      let cs_args : Array[String] = ["--force", "--sign", identity]
+      if spec.hardened_runtime {
+        cs_args.push("--options")
+        cs_args.push("runtime")
+      }
+      if spec.entitlements_plist is Some(ep) && !ep.is_empty() {
+        cs_args.push("--entitlements")
+        cs_args.push(ep)
+      }
+      cs_args.push(app_dir)
+      run_checked("/usr/bin/codesign", cs_args) |> ignore
     } else {
       raise PackError(
         "iOS Keychain signing identity '\{identity}' requires a macOS host; pass ad-hoc identity '-' or use `mbt-xtool sign --p12/--cert-pem`",

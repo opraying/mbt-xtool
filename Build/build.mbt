@@ -9,6 +9,7 @@ pub(all) struct BuildPlan {
   min_os : String
   min_glibc : String
   android_min_sdk : Int32
+  windows_subsystem : String
   stub_libs : Array[String]
   use_ccache : Bool
 }
@@ -23,6 +24,7 @@ pub fn BuildPlan::new(
   min_os~ : String = "",
   min_glibc~ : String = "2.28",
   android_min_sdk~ : Int32 = 26,
+  windows_subsystem~ : String = "",
   stub_libs~ : Array[String] = [],
   use_ccache~ : Bool = true,
 ) -> BuildPlan {
@@ -34,6 +36,7 @@ pub fn BuildPlan::new(
     min_os,
     min_glibc,
     android_min_sdk,
+    windows_subsystem,
     stub_libs,
     use_ccache,
   }
@@ -207,6 +210,24 @@ fn is_msvc_cl_bin(cc_bin : String) -> Bool {
 
 ///|
 /// Constructs a `ShimManifest` for `plan` and discovered toolchain binaries.
+fn read_apple_sdk_version(sdk_path : String) -> String {
+  if sdk_path.trim().is_empty() {
+    return ""
+  }
+  let settings_path = join_path(sdk_path, "SDKSettings.json")
+  let raw = @CoreFfi.fs_read_text(settings_path) catch { _ => return "" }
+  let parsed = @json.parse(raw) catch { _ => return "" }
+  match parsed {
+    Object(obj) =>
+      match obj.get("Version") {
+        Some(String(v)) => v.trim().to_owned()
+        _ => ""
+      }
+    _ => ""
+  }
+}
+
+///|
 pub fn build_shim_manifest(
   plan : BuildPlan,
   cc_bin : String,
@@ -229,7 +250,12 @@ pub fn build_shim_manifest(
         common.push(sdk_or_ndk_path)
       }
       let link_flags : Array[String] = if ar_bin != "/usr/bin/ar" {
-        ["-fuse-ld=lld"]
+        let sdk_ver = read_apple_sdk_version(sdk_or_ndk_path)
+        if !sdk_ver.is_empty() {
+          ["-fuse-ld=lld", "-Wl,-platform_version,macos,\{min_os},\{sdk_ver}"]
+        } else {
+          ["-fuse-ld=lld"]
+        }
       } else {
         []
       }
@@ -269,7 +295,20 @@ pub fn build_shim_manifest(
         compile_flags.push(compat_header_path)
       }
       let link_flags : Array[String] = if ar_bin != "/usr/bin/ar" {
-        ["-fuse-ld=lld"]
+        let sdk_ver = read_apple_sdk_version(sdk_or_ndk_path)
+        let plat_name = if plan.target == IosArm64 {
+          "ios"
+        } else {
+          "ios-simulator"
+        }
+        if !sdk_ver.is_empty() {
+          [
+            "-fuse-ld=lld",
+            "-Wl,-platform_version,\{plat_name},\{min_os},\{sdk_ver}",
+          ]
+        } else {
+          ["-fuse-ld=lld"]
+        }
       } else {
         []
       }
@@ -352,7 +391,9 @@ pub fn build_shim_manifest(
           "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
         ],
         runtime_c_flags: [],
-        link_flags: ["-fno-sanitize=undefined"],
+        link_flags: [
+          "-fno-sanitize=undefined", "-Wl,-rpath,$ORIGIN", "-Wl,-rpath,$ORIGIN/../lib",
+        ],
         strip_flags: [
           "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE", "libbacktrace.a",
         ],
@@ -394,13 +435,19 @@ pub fn build_shim_manifest(
           ],
           compile_flags: ["-ffunction-sections", "-fdata-sections"],
           runtime_c_flags: [],
-          link_flags: [
-            "-fuse-ld=lld",
-            "-Wl,/opt:ref,/opt:icf",
-            "-Wl,/libpath:\{sdk_or_ndk_path}/crt/lib/\{win_arch}",
-            "-Wl,/libpath:\{sdk_or_ndk_path}/sdk/lib/ucrt/\{win_arch}",
-            "-Wl,/libpath:\{sdk_or_ndk_path}/sdk/lib/um/\{win_arch}",
-          ],
+          link_flags: {
+            let win_links : Array[String] = [
+              "-fuse-ld=lld",
+              "-Wl,/opt:ref,/opt:icf",
+              "-Wl,/libpath:\{sdk_or_ndk_path}/crt/lib/\{win_arch}",
+              "-Wl,/libpath:\{sdk_or_ndk_path}/sdk/lib/ucrt/\{win_arch}",
+              "-Wl,/libpath:\{sdk_or_ndk_path}/sdk/lib/um/\{win_arch}",
+            ]
+            if plan.windows_subsystem.trim().to_lower() == "windows" {
+              win_links.push("-Wl,/subsystem:windows,/entry:mainCRTStartup")
+            }
+            win_links
+          },
           strip_flags: [
             "-lm", "-lpthread", "-ldl", "-rdynamic", "libbacktrace.a",
           ],
@@ -426,10 +473,16 @@ pub fn build_shim_manifest(
             "-D_MSC_VER=1930", "-D_MSC_EXTENSIONS", "-D__CRT__NO_INLINE=1", "-DSO_REUSE_MULTICASTPORT=0x3007",
             "-fms-extensions", "-Wno-unknown-pragmas",
           ],
-          link_flags: [
-            "-fno-sanitize=undefined", "-Wl,--gc-sections", "-lws2_32", "-ladvapi32",
-            "-luser32", "-lbcrypt", "-ldbghelp",
-          ],
+          link_flags: {
+            let win_links : Array[String] = [
+              "-fno-sanitize=undefined", "-Wl,--gc-sections", "-lws2_32", "-ladvapi32",
+              "-luser32", "-lbcrypt", "-ldbghelp",
+            ]
+            if plan.windows_subsystem.trim().to_lower() == "windows" {
+              win_links.push("-Wl,--subsystem,windows")
+            }
+            win_links
+          },
           strip_flags: [
             "-lm", "-lpthread", "-ldl", "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE",
             "libbacktrace.a",
@@ -470,12 +523,20 @@ pub fn build_shim_manifest(
             ]
           },
           link_flags: if is_msvc_cl {
-            []
+            if plan.windows_subsystem.trim().to_lower() == "windows" {
+              ["-Wl,/subsystem:windows,/entry:mainCRTStartup"]
+            } else {
+              []
+            }
           } else {
-            [
+            let win_links : Array[String] = [
               "-fno-sanitize=undefined", "-Wl,--gc-sections", "-lws2_32", "-ladvapi32",
               "-luser32", "-lbcrypt", "-ldbghelp",
             ]
+            if plan.windows_subsystem.trim().to_lower() == "windows" {
+              win_links.push("-Wl,--subsystem,windows")
+            }
+            win_links
           },
           strip_flags: [
             "-lm", "-lpthread", "-ldl", "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE",
@@ -541,18 +602,48 @@ pub async fn prepare_shim_dir(
   let suffix = if @async.platform is Windows { ".exe" } else { "" }
   for name in ["cc", "ar", "ranlib"] {
     let link_path = join_path(shim_dir, "\{name}\{suffix}")
-    @CoreFfi.fs_remove_all(link_path) catch {
+    let already_ok = if @async.platform is Windows {
+      let exists = @CoreFfi.fs_is_file(link_path) catch { _ => false }
+      if exists {
+        let s1 = @CoreFfi.sha256_file(resolved_exe) catch { _ => "" }
+        let s2 = @CoreFfi.sha256_file(link_path) catch { _ => "" }
+        !s1.is_empty() && s1 == s2
+      } else {
+        false
+      }
+    } else {
+      let cur = @fs.realpath(link_path) catch { _ => "" }
+      !cur.is_empty() && cur == resolved_exe
+    }
+    if already_ok {
+      continue
+    }
+    let tmp_path = join_path(
+      shim_dir,
+      "\{name}.tmp.\{stable_short_hash(triple_id + resolved_exe)}\{suffix}",
+    )
+    @CoreFfi.fs_remove_all(tmp_path) catch {
       _ => ()
     }
     let linked = try {
-      @fs.symlink(target=resolved_exe, link_path, force_symlink=true)
+      @fs.symlink(target=resolved_exe, tmp_path, force_symlink=true)
       true
     } catch {
       _ => false
     }
     if !linked {
-      @CoreFfi.fs_copy_file(resolved_exe, link_path, mode=493) catch {
-        err => raise Failure::Failure("copy shim '\{link_path}': \{err}")
+      @CoreFfi.fs_copy_file(resolved_exe, tmp_path, mode=493) catch {
+        err => raise Failure::Failure("copy shim '\{tmp_path}': \{err}")
+      }
+    }
+    @CoreFfi.fs_rename(tmp_path, link_path) catch {
+      err => {
+        @CoreFfi.fs_remove_all(tmp_path) catch {
+          _ => ()
+        }
+        if !(@CoreFfi.fs_is_file(link_path) catch { _ => false }) {
+          raise Failure::Failure("install shim '\{link_path}': \{err}")
+        }
       }
     }
   }
@@ -695,7 +786,28 @@ fn stable_short_hash(s : String) -> String {
 }
 
 ///|
+fn read_root_pkg_stem(project_dir : String) -> String {
+  for fname in ["moon.mod.json", "moon.mod"] {
+    let p = join_path(project_dir, fname)
+    let raw = @CoreFfi.fs_read_text(p) catch { _ => continue }
+    let parsed = @json.parse(raw) catch { _ => continue }
+    if parsed is Object(obj) && obj.get("name") is Some(String(mod_name)) {
+      let trimmed = mod_name.trim().to_owned()
+      if !trimmed.is_empty() {
+        return match trimmed.rev_find("/") {
+          Some(i) =>
+            trimmed.clamped_view(start=i + 1, end=trimmed.length()).to_owned()
+          None => trimmed
+        }
+      }
+    }
+  }
+  ""
+}
+
+///|
 async fn find_built_artifact(
+  project_dir : String,
   target_dir : String,
   backend : String,
   release : Bool,
@@ -708,13 +820,16 @@ async fn find_built_artifact(
     return ""
   }
   let ext = if backend == "js" { ".js" } else { ".exe" }
-  let preferred_stem = if entry_pkg == "." || entry_pkg.length() == 0 {
-    ""
+  let clean_entry = entry_pkg.trim().to_owned()
+  let preferred_stem = if clean_entry == "." || clean_entry.length() == 0 {
+    read_root_pkg_stem(project_dir)
   } else {
-    match entry_pkg.rev_find("/") {
+    match clean_entry.rev_find("/") {
       Some(i) =>
-        entry_pkg.clamped_view(start=i + 1, end=entry_pkg.length()).to_owned()
-      None => entry_pkg
+        clean_entry
+        .clamped_view(start=i + 1, end=clean_entry.length())
+        .to_owned()
+      None => clean_entry
     }
   }
   let candidates : Array[String] = []
@@ -733,13 +848,23 @@ async fn find_built_artifact(
   }
   if preferred_stem.length() > 0 {
     let preferred_file = preferred_stem + ext
+    if clean_entry != "." && clean_entry.length() > 0 {
+      let pkg_suffix = "/\{clean_entry}/\{preferred_file}"
+      for cand in candidates {
+        let norm = cand.replace(old="\\", new="/")
+        if norm.has_suffix(pkg_suffix) {
+          return cand
+        }
+      }
+    }
     for cand in candidates {
-      if cand.has_suffix("/" + preferred_file) || cand == preferred_file {
+      let norm = cand.replace(old="\\", new="/")
+      if norm.has_suffix("/" + preferred_file) || norm == preferred_file {
         return cand
       }
     }
   }
-  if candidates.length() > 0 {
+  if candidates.length() == 1 {
     candidates[0]
   } else {
     ""
@@ -810,7 +935,13 @@ pub async fn execute_build(
         )
     }
     let artifact_path = if res.exit_code == 0 {
-      find_built_artifact(target_dir, "js", plan.release, plan.entry_pkg)
+      find_built_artifact(
+        plan.project_dir,
+        target_dir,
+        "js",
+        plan.release,
+        plan.entry_pkg,
+      )
     } else {
       ""
     }
@@ -912,6 +1043,21 @@ pub async fn execute_build(
         Some(zig) => (zig, zig)
         None =>
           if @async.platform is Linux {
+            let host_arch = detect_host_arch()
+            let req_arch = @Shim.target_arch(plan.target)
+            let norm_req = if req_arch == "aarch64" {
+              "arm64"
+            } else {
+              req_arch
+            }
+            if host_arch != norm_req {
+              return failed_result(
+                plan.target,
+                target_dir,
+                2,
+                "cross-arch Linux build '\{triple_id}' on '\{host_arch}' host requires zig (host cc cannot emit \{norm_req} binaries)",
+              )
+            }
             match discover_host_linux_cc() {
               Some(host_cc) =>
                 (host_cc, find_in_path("ar").unwrap_or("/usr/bin/ar"))
@@ -956,6 +1102,27 @@ pub async fn execute_build(
             Some(zig) => (zig, zig, "", "")
             None =>
               if @async.platform is Windows {
+                let req_arch = @Shim.target_arch(plan.target)
+                let host_win_arch = match
+                  @env.get_env_var("VSCMD_ARG_TGT_ARCH") {
+                  Some(v) if !v.trim().is_empty() => {
+                    let low = v.trim().to_lower()
+                    if low == "arm64" || low == "aarch64" {
+                      "arm64"
+                    } else {
+                      "x86_64"
+                    }
+                  }
+                  _ => detect_host_arch()
+                }
+                if host_win_arch != req_arch {
+                  return failed_result(
+                    plan.target,
+                    target_dir,
+                    2,
+                    "cross-arch Windows build '\{triple_id}' on '\{host_win_arch}' toolchain requires zig or xwin+clang",
+                  )
+                }
                 match discover_host_windows_cc() {
                   Some((cc, ar)) => (cc, ar, "", "")
                   None =>
@@ -985,6 +1152,17 @@ pub async fn execute_build(
     (plan.target is WindowsX86_64 || plan.target is WindowsArm64) &&
     is_msvc_cl_bin(cc_bin)
 
+  if use_host_msvc {
+    if plan.windows_subsystem.trim().to_lower() == "windows" {
+      let cur_link = @env.get_env_var("LINK").unwrap_or("")
+      let gui_flags = "/SUBSYSTEM:WINDOWS /ENTRY:mainCRTStartup"
+      extra_env["LINK"] = if cur_link.trim().is_empty() {
+        gui_flags
+      } else {
+        "\{cur_link} \{gui_flags}"
+      }
+    }
+  }
   if !use_host_msvc {
     let manifest = build_shim_manifest(
       plan, cc_bin, ar_bin, sdk_or_ndk_path, ccache_bin, compat_header,
@@ -1071,7 +1249,13 @@ pub async fn execute_build(
   }
 
   let artifact_path = if res.exit_code == 0 {
-    find_built_artifact(target_dir, "native", plan.release, plan.entry_pkg)
+    find_built_artifact(
+      plan.project_dir,
+      target_dir,
+      "native",
+      plan.release,
+      plan.entry_pkg,
+    )
   } else {
     ""
   }

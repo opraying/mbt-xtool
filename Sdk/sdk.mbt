@@ -734,14 +734,10 @@ async fn probe_linux_and_windows_sdks(home : String) -> Array[SdkEntry] {
     Some(p) => p
     None => resolve_out_dir_with_default(None, "winappsdk/1.8/x64")
   }
-  let wasdk_ok = (@CoreFfi.fs_is_file(
-      join_path(wasdk_path, "Microsoft.WindowsAppRuntime.dll"),
-    ) catch {
-      _ => false
-    }) ||
-    (@CoreFfi.fs_is_file(join_path(wasdk_path, "AppxManifest.xml")) catch {
-      _ => false
-    })
+  let wasdk_ok = match discover_winappsdk_dir() {
+    Some(_) => true
+    None => false
+  }
   entries.push({
     id: "windows-winappsdk",
     target: "windows-x86_64,windows-arm64",
@@ -1079,25 +1075,19 @@ pub fn discover_winappsdk_dir(
     version.trim().to_owned()
   }
   let norm_arch = normalize_winappsdk_arch(arch)
-  let candidates : Array[String] = []
+  let override_candidates : Array[String] = []
   if non_empty_env("WINAPPSDK_DIR") is Some(p) {
-    candidates.push(p)
+    override_candidates.push(p)
   }
   if non_empty_env("MBT_WINAPPSDK_DIR") is Some(p) {
-    candidates.push(p)
+    override_candidates.push(p)
   }
-  let home = match non_empty_env("HOME") {
-    Some(h) => h
-    None => non_empty_env("USERPROFILE").unwrap_or("")
-  }
-  if home.length() > 0 {
-    candidates.push(
-      join_path(home, ".cache/mbt/sdk/winappsdk/\{ver}/\{norm_arch}"),
-    )
-  }
-  for cand in candidates {
+  for cand in override_candidates {
     let dir_ok = @CoreFfi.fs_is_dir(cand) catch { _ => false }
     if dir_ok {
+      let has_meta = @CoreFfi.fs_is_file(join_path(cand, "winappsdk-meta.json")) catch {
+        _ => false
+      }
       let has_dll = @CoreFfi.fs_is_file(
         join_path(cand, "Microsoft.WindowsAppRuntime.dll"),
       ) catch {
@@ -1108,8 +1098,30 @@ pub fn discover_winappsdk_dir(
       ) catch {
         _ => false
       }
-      if has_dll || has_manifest {
+      if has_meta || has_dll || has_manifest {
         return Some(cand)
+      }
+    }
+  }
+  let home = match non_empty_env("HOME") {
+    Some(h) => h
+    None => non_empty_env("USERPROFILE").unwrap_or("")
+  }
+  if home.length() > 0 {
+    let managed = join_path(
+      home,
+      ".cache/mbt/sdk/winappsdk/\{ver}/\{norm_arch}",
+    )
+    let dir_ok = @CoreFfi.fs_is_dir(managed) catch { _ => false }
+    if dir_ok {
+      // Managed cache requires atomic completion marker winappsdk-meta.json
+      let has_meta = @CoreFfi.fs_is_file(
+        join_path(managed, "winappsdk-meta.json"),
+      ) catch {
+        _ => false
+      }
+      if has_meta {
+        return Some(managed)
       }
     }
   }

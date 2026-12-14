@@ -322,12 +322,16 @@ test "capability mapping covers all 11 caps across 5 targets and rejects unknown
   assert_true(
     mapped.android_permissions.contains("android.permission.POST_NOTIFICATIONS"),
   )
-  // Windows capabilities
+  // Windows capabilities (XSD-typed namespaces; no invalid toastNotifications/graphicsCapture)
   assert_true(mapped.windows_capabilities.contains("internetClient"))
-  assert_true(mapped.windows_capabilities.contains("webcam"))
-  assert_true(mapped.windows_capabilities.contains("microphone"))
-  assert_true(mapped.windows_capabilities.contains("location"))
-  assert_true(mapped.windows_capabilities.contains("proximity"))
+  assert_true(mapped.windows_capabilities.contains("uap:documentsLibrary"))
+  assert_true(mapped.windows_capabilities.contains("device:webcam"))
+  assert_true(mapped.windows_capabilities.contains("device:microphone"))
+  assert_true(mapped.windows_capabilities.contains("device:bluetooth"))
+  assert_true(mapped.windows_capabilities.contains("device:location"))
+  assert_true(mapped.windows_capabilities.contains("device:proximity"))
+  assert_false(mapped.windows_capabilities.contains("toastNotifications"))
+  assert_false(mapped.windows_capabilities.contains("graphicsCapture"))
   // Linux Flatpak args
   assert_true(mapped.flatpak_args.contains("--share=network"))
   assert_true(
@@ -546,4 +550,45 @@ test "render_mbt_cap_scope propagates invalid capability error" {
   }
   assert_true(err_reason.contains("locaton"))
   assert_true(err_reason.contains("location"))
+}
+
+///|
+test "parse_manifest accepts framework-bootstrap & subsystem and rejects invalid dpi_awareness / orientations" {
+  let valid_toml =
+    #|schema_version = 1
+    #|[app]
+    #|name = "WinUI Bootstrap"
+    #|id = "dev.opraying.winuibs"
+    #|[apple.ios]
+    #|orientations = ["portrait", "landscape-left", "landscape-right"]
+    #|[windows]
+    #|ui_backend = "winui3"
+    #|subsystem = "windows"
+    #|dpi_awareness = "per-monitor-v2"
+    #|winappsdk = "1.8"
+    #|winappsdk_mode = "framework-bootstrap"
+    #|
+  let parsed = @Manifest.parse_manifest(valid_toml)
+  assert_eq(parsed.windows.winappsdk_mode, "framework-bootstrap")
+  assert_eq(parsed.windows.subsystem, "windows")
+
+  let bad_dpi = try {
+    let _ = @Manifest.parse_manifest(
+      valid_toml.replace(old="per-monitor-v2", new="bogus-dpi"),
+    )
+    false
+  } catch {
+    ManifestError(m) => m.contains("dpi_awareness")
+  }
+  assert_true(bad_dpi)
+
+  let bad_orient = try {
+    let _ = @Manifest.parse_manifest(
+      valid_toml.replace(old="landscape-left", new="upside-sideways"),
+    )
+    false
+  } catch {
+    ManifestError(m) => m.contains("orientation")
+  }
+  assert_true(bad_orient)
 }

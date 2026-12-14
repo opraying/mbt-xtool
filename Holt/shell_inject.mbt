@@ -420,9 +420,43 @@ fn inject_shell_inner(
   let mut trailer_embedded = false
   let effective_binary = if spec.embed_trailer && jb_opt is Some(jb) {
     let staged_bin = join_path(stage_dir, slug)
+    let runner_for_trailer = if target == "windows" &&
+      spec.winappsdk_root is Some(rt_dir) &&
+      !rt_dir.trim().is_empty() &&
+      (
+        spec.winappsdk_mode.trim().is_empty() ||
+        spec.winappsdk_mode.trim().to_lower() == "self-contained"
+      ) {
+      let pre_bin = join_path(stage_dir, "\{slug}_manifest.exe")
+      let pre_spec = @Pack.WindowsPackSpec::new(
+        app_name=spec.app_name,
+        slug~,
+        identity_name=spec.bundle_id,
+        version~,
+        binary_path=spec.shell_binary,
+        out_dir=spec.out_dir,
+        icon_png=icon_opt,
+        min_os=spec.windows_min_os,
+        winappsdk_root=Some(rt_dir),
+        winappsdk_mode=spec.winappsdk_mode,
+        winappsdk_profile=spec.winappsdk_profile,
+      )
+      @Pack.prepare_windows_manifest_exe(
+        pre_spec,
+        spec.shell_binary,
+        pre_bin,
+        stage_dir,
+      ) catch {
+        err =>
+          raise HoltError("prepare Windows RT_MANIFEST before trailer: \{err}")
+      }
+      pre_bin
+    } else {
+      spec.shell_binary
+    }
     ignore(
       pack_trailer_file(
-        runner_path=spec.shell_binary,
+        runner_path=runner_for_trailer,
         manifest_json=merged_boot_json,
         hbc_path=jb,
         out_path=staged_bin,
@@ -597,6 +631,7 @@ fn inject_shell_inner(
         winappsdk_root=spec.winappsdk_root,
         winappsdk_mode=spec.winappsdk_mode,
         winappsdk_profile=spec.winappsdk_profile,
+        skip_manifest_embed=trailer_embedded,
       )
       let pack_out = match fmt {
         "" | "zip" | "windows-zip" =>

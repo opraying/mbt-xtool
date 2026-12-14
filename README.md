@@ -15,6 +15,7 @@ mbt-xtool devices [--json]
 mbt-xtool sdk list [--json]
 mbt-xtool sdk install linux-stubs --mbt-linux <dir> [--arch x86_64|aarch64]
 mbt-xtool sdk install windows --accept-ms-license [--arch x86_64]
+mbt-xtool sdk install winappsdk [--version 1.8] [--arch x64|arm64] --accept-ms-license
 mbt-xtool sdk extract-xcode <Xcode.xip> [--slim|--full]
 
 # Scaffold a new cross-platform MoonBit app with mbt-app.toml
@@ -23,7 +24,7 @@ mbt-xtool new <dir> [--name <Name>] [--id <com.example.app>]
 # Cross-compile, pack, sign, inject, watch, symbolize & generate capability scopes
 mbt-xtool build -t <target[,target...]> [--release] [--json]
 mbt-xtool pack -t <target[,target...]> [--format <fmt>] [--release] [--json]
-mbt-xtool inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--json]
+mbt-xtool inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--winappsdk-dir <dir>] [--winappsdk-mode self-contained|framework|framework-bootstrap] [--winappsdk-profile ui|full] [--json]
 mbt-xtool dev -t <target> [--poll-ms <ms>] [--once]
 mbt-xtool sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
 mbt-xtool run -t <target> [-d <device_id>] [--release]

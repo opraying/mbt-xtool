@@ -521,6 +521,38 @@ pub async fn discover_llvm_bin(tool_name : String) -> String? {
 }
 
 ///|
+/// Detects normalized host CPU architecture (`"arm64"` or `"x86_64"`).
+pub async fn detect_host_arch() -> String {
+  if @async.platform is Windows {
+    for env_key in ["PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432"] {
+      if @env.get_env_var(env_key) is Some(raw) && !raw.trim().is_empty() {
+        let low = raw.trim().to_lower()
+        if low.contains("arm64") || low.contains("aarch64") {
+          return "arm64"
+        }
+        if low.contains("amd64") ||
+          low.contains("x86_64") ||
+          low.contains("x64") {
+          return "x86_64"
+        }
+      }
+    }
+    return "x86_64"
+  }
+  let (code, out) = run_capture("uname", ["-m"])
+  if code == 0 {
+    let low = out.trim().to_lower()
+    if low == "arm64" || low == "aarch64" {
+      return "arm64"
+    }
+    if low == "x86_64" || low == "amd64" {
+      return "x86_64"
+    }
+  }
+  "x86_64"
+}
+
+///|
 /// Discovers `cc` / `gcc` / `clang` binary on native Linux hosts when `zig` is not installed.
 pub async fn discover_host_linux_cc() -> String? {
   for candidate in ["cc", "clang", "gcc"] {

@@ -24,6 +24,8 @@ pub fn fs_copy_file(String, String, mode? : Int32) -> Unit raise CoreError
 
 pub fn fs_exists(String) -> Bool raise CoreError
 
+pub fn fs_extract_zip(String, String) -> Unit raise CoreError
+
 pub fn fs_is_dir(String) -> Bool raise CoreError
 
 pub fn fs_is_file(String) -> Bool raise CoreError
@@ -40,11 +42,15 @@ pub fn fs_read_text(String) -> String raise CoreError
 
 pub fn fs_remove_all(String) -> Unit raise CoreError
 
+pub fn fs_rename(String, String) -> Unit raise CoreError
+
 pub fn fs_write_bytes(String, Bytes) -> Unit raise CoreError
 
 pub fn fs_write_text(String, String, mode? : Int32) -> Unit raise CoreError
 
 pub fn icon_generate(String) -> Array[String] raise CoreError
+
+pub fn inspect_elf(String) -> ElfInspectInfo raise CoreError
 
 pub fn ios_devices() -> String raise CoreError
 
@@ -74,6 +80,14 @@ pub(all) suberror CoreError {
 pub impl Show for CoreError
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct ElfInspectInfo {
+  is_elf : Bool
+  is_shared : Bool
+  machine : Int32
+  has_native_activity_on_create : Bool
+}
+
 #derive(@debug.Debug)
 pub(all) struct ExecOutput {
   exit_code : Int32

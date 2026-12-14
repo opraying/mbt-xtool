@@ -8,7 +8,7 @@ use std::ptr;
 use std::slice;
 
 use flate2::write::GzEncoder;
-use flate2::{Compression, GzBuilder};
+use flate2::{Compress, Compression, FlushCompress, GzBuilder};
 use image::imageops::FilterType;
 use image::{DynamicImage, ImageFormat};
 use serde::{Deserialize, Serialize};
@@ -960,6 +960,9 @@ enum FsOpReq {
     },
     Chmod { path: String, mode: u32 },
     ListDir { path: String },
+    Rename { src: String, dst: String },
+    InspectElf { path: String },
+    ExtractZip { zip_path: String, out_dir: String },
 }
 
 #[derive(Serialize)]
@@ -983,6 +986,15 @@ struct TextResp {
 struct ListDirResp {
     ok: bool,
     entries: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct InspectElfResp {
+    ok: bool,
+    is_elf: bool,
+    is_shared: bool,
+    machine: u16,
+    has_native_activity_on_create: bool,
 }
 
 #[no_mangle]
@@ -1095,8 +1107,117 @@ pub extern "C" fn xtool_fs_op(
             }
             Err(e) => return_err(&format!("list_dir '{path}': {e}"), out_len),
         },
+        FsOpReq::Rename { src, dst } => {
+            let src_p = Path::new(&src);
+            let dst_p = Path::new(&dst);
+            if let Err(e) = ensure_parent_dir(dst_p) {
+                return return_err(&e, out_len);
+            }
+            match fs::rename(src_p, dst_p) {
+                Ok(()) => return_json(&OkResp { ok: true }, out_len),
+                Err(_) => {
+                    let _ = fs::remove_file(dst_p);
+                    match fs::rename(src_p, dst_p) {
+                        Ok(()) => return_json(&OkResp { ok: true }, out_len),
+                        Err(e) => return_err(&format!("rename '{src}' -> '{dst}': {e}"), out_len),
+                    }
+                }
+            }
+        }
+        FsOpReq::InspectElf { path } => match inspect_elf_file(Path::new(&path)) {
+            Ok(resp) => return_json(&resp, out_len),
+            Err(e) => return_err(&e, out_len),
+        },
+        FsOpReq::ExtractZip { zip_path, out_dir } => {
+            match extract_zip_safe(Path::new(&zip_path), Path::new(&out_dir)) {
+                Ok(()) => return_json(&OkResp { ok: true }, out_len),
+                Err(e) => return_err(&e, out_len),
+            }
+        }
     }
     })
+}
+
+pub(crate) fn ieee_crc32(data: &[u8]) -> u32 {
+    let mut crc: u32 = 0xFFFF_FFFF;
+    for &b in data {
+        crc ^= b as u32;
+        for _ in 0..8 {
+            let mask = (crc & 1).wrapping_neg();
+            crc = (crc >> 1) ^ (0xEDB8_8320 & mask);
+        }
+    }
+    !crc
+}
+
+fn inspect_elf_file(path: &Path) -> Result<InspectElfResp, String> {
+    let bytes = fs::read(path).map_err(|e| format!("read ELF '{}': {e}", path.display()))?;
+    // Ignore tiny synthetic text stubs like "\x7fELF_FAKE_SO" that lack a real ELF32/ELF64 EI_CLASS header
+    if bytes.len() < 52 || &bytes[0..4] != b"\x7fELF" || (bytes[4] != 1 && bytes[4] != 2) {
+        return Ok(InspectElfResp {
+            ok: true,
+            is_elf: false,
+            is_shared: false,
+            machine: 0,
+            has_native_activity_on_create: false,
+        });
+    }
+    let elf = goblin::elf::Elf::parse(&bytes)
+        .map_err(|e| format!("parse ELF '{}': {e}", path.display()))?;
+    let has_native_activity_on_create = elf.dynsyms.iter().any(|sym| {
+        !sym.is_import()
+            && sym.st_shndx != 0
+            && elf
+                .dynstrtab
+                .get_at(sym.st_name)
+                .map(|n| n == "ANativeActivity_onCreate")
+                .unwrap_or(false)
+    });
+    Ok(InspectElfResp {
+        ok: true,
+        is_elf: true,
+        is_shared: elf.header.e_type == goblin::elf::header::ET_DYN,
+        machine: elf.header.e_machine,
+        has_native_activity_on_create,
+    })
+}
+
+fn extract_zip_safe(zip_path: &Path, out_dir: &Path) -> Result<(), String> {
+    let f = File::open(zip_path)
+        .map_err(|e| format!("open zip '{}': {e}", zip_path.display()))?;
+    let mut archive = ZipArchive::new(BufReader::new(f))
+        .map_err(|e| format!("parse zip '{}': {e}", zip_path.display()))?;
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("mkdir '{}': {e}", out_dir.display()))?;
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("read zip entry {i}: {e}"))?;
+        let raw_name = entry.name().replace('\\', "/");
+        let trimmed = raw_name.trim_end_matches('/');
+        if trimmed.is_empty() {
+            continue;
+        }
+        let rel = normalize_rel_path(trimmed)?;
+        let dst = out_dir.join(&rel);
+        if entry.is_dir() {
+            fs::create_dir_all(&dst)
+                .map_err(|e| format!("mkdir '{}': {e}", dst.display()))?;
+            continue;
+        }
+        ensure_parent_dir(&dst)?;
+        let mut buf = Vec::new();
+        entry
+            .read_to_end(&mut buf)
+            .map_err(|e| format!("extract '{rel}': {e}"))?;
+        fs::write(&dst, &buf).map_err(|e| format!("write '{}': {e}", dst.display()))?;
+        if let Some(mode) = entry.unix_mode() {
+            if mode & 0o111 != 0 {
+                set_unix_mode(&dst, 0o755)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
@@ -1278,6 +1399,8 @@ struct IconGenerateSpec {
     ios_icon_dir: Option<String>,
     #[serde(default)]
     msix_icon_dir: Option<String>,
+    #[serde(default)]
+    linux_icon_256_path: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -1475,6 +1598,15 @@ fn icon_generate_impl(spec: IconGenerateSpec) -> Result<Vec<String>, String> {
         }
     }
 
+    if let Some(linux_path) = spec
+        .linux_icon_256_path
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        let png = render_png_size(&src_rgba, 256, &mut cache)?;
+        write_icon_file(Path::new(linux_path), &png, &mut files)?;
+    }
+
     Ok(files)
 }
 
@@ -1613,22 +1745,32 @@ fn build_appx_manifest(
     };
     let exe = spec.executable.trim_start_matches(&['/', '\\'][..]).replace('/', "\\");
 
-    let mut caps_xml = String::new();
+    let mut base_caps: BTreeSet<String> = BTreeSet::new();
+    let mut uap_caps: BTreeSet<String> = BTreeSet::new();
+    let mut rescap_caps: BTreeSet<String> = BTreeSet::new();
+    let mut device_caps: BTreeSet<String> = BTreeSet::new();
+
     for cap in &spec.capabilities {
         let c = cap.trim();
         if c.is_empty() {
             continue;
         }
+        // Ignore capabilities invalid in MSIX CT_Capabilities XSD
+        if matches!(c, "toastNotifications" | "graphicsCapture") {
+            continue;
+        }
         if let Some(rest) = c.strip_prefix("rescap:") {
-            caps_xml.push_str(&format!(
-                "    <rescap:Capability Name=\"{}\" />\n",
-                xml_escape(rest)
-            ));
+            if !rest.is_empty() {
+                rescap_caps.insert(rest.to_string());
+            }
         } else if let Some(rest) = c.strip_prefix("uap:") {
-            caps_xml.push_str(&format!(
-                "    <uap:Capability Name=\"{}\" />\n",
-                xml_escape(rest)
-            ));
+            if !rest.is_empty() {
+                uap_caps.insert(rest.to_string());
+            }
+        } else if let Some(rest) = c.strip_prefix("device:") {
+            if !rest.is_empty() {
+                device_caps.insert(rest.to_string());
+            }
         } else if matches!(
             c,
             "runFullTrust"
@@ -1636,14 +1778,62 @@ fn build_appx_manifest(
                 | "broadFileSystemAccess"
                 | "packageManagement"
                 | "packageQuery"
+                | "confirmAppClose"
+                | "unvirtualizedResources"
         ) {
-            caps_xml.push_str(&format!(
-                "    <rescap:Capability Name=\"{}\" />\n",
-                xml_escape(c)
-            ));
+            rescap_caps.insert(c.to_string());
+        } else if matches!(
+            c,
+            "documentsLibrary"
+                | "picturesLibrary"
+                | "videosLibrary"
+                | "musicLibrary"
+                | "removableStorage"
+                | "appointments"
+                | "contacts"
+        ) {
+            uap_caps.insert(c.to_string());
+        } else if matches!(
+            c,
+            "webcam"
+                | "microphone"
+                | "location"
+                | "bluetooth"
+                | "proximity"
+                | "humaninterfacedevice"
+                | "usb"
+                | "serialcommunication"
+                | "pointOfService"
+        ) {
+            device_caps.insert(c.to_string());
         } else {
-            caps_xml.push_str(&format!("    <Capability Name=\"{}\" />\n", xml_escape(c)));
+            base_caps.insert(c.to_string());
         }
+    }
+
+    // Microsoft MSIX XSD requires strict element order:
+    // <Capability> -> <uap:Capability> -> <rescap:Capability> -> <DeviceCapability>
+    let mut caps_xml = String::new();
+    for c in &base_caps {
+        caps_xml.push_str(&format!("    <Capability Name=\"{}\" />\n", xml_escape(c)));
+    }
+    for c in &uap_caps {
+        caps_xml.push_str(&format!(
+            "    <uap:Capability Name=\"{}\" />\n",
+            xml_escape(c)
+        ));
+    }
+    for c in &rescap_caps {
+        caps_xml.push_str(&format!(
+            "    <rescap:Capability Name=\"{}\" />\n",
+            xml_escape(c)
+        ));
+    }
+    for c in &device_caps {
+        caps_xml.push_str(&format!(
+            "    <DeviceCapability Name=\"{}\" />\n",
+            xml_escape(c)
+        ));
     }
 
     let capabilities_block = if caps_xml.is_empty() {
@@ -1735,16 +1925,102 @@ fn build_appx_manifest(
     )
 }
 
-fn build_appx_blockmap(files: &BTreeMap<String, Vec<u8>>) -> String {
+struct CompressedMsixEntry {
+    raw_data_len: usize,
+    compressed_stream: Vec<u8>,
+    crc32: u32,
+    method: u16, // 8 = Deflate, 0 = Stored
+    blocks: Vec<(String, usize)>,
+}
+
+fn deflate_msix_64k_blocks(data: &[u8]) -> Result<CompressedMsixEntry, String> {
     const BLOCK_SIZE: usize = 65536;
+    if data.is_empty() {
+        return Ok(CompressedMsixEntry {
+            raw_data_len: 0,
+            compressed_stream: Vec::new(),
+            crc32: 0,
+            method: 0,
+            blocks: Vec::new(),
+        });
+    }
+
+    let crc32 = ieee_crc32(data);
+    let mut comp = Compress::new(Compression::default(), false);
+    let mut stream = Vec::new();
+    let mut blocks = Vec::new();
+    let chunks: Vec<&[u8]> = data.chunks(BLOCK_SIZE).collect();
+
+    for (idx, chunk) in chunks.iter().enumerate() {
+        let hash_b64 = encode_base64(&Sha256::digest(chunk));
+        let is_last = idx + 1 == chunks.len();
+        let flush = if is_last {
+            FlushCompress::Finish
+        } else {
+            FlushCompress::Sync
+        };
+
+        let start_out = stream.len();
+        let start_in_total = comp.total_in();
+        let mut consumed = 0usize;
+        let mut temp = [0u8; 32768];
+        loop {
+            let before_in = comp.total_in();
+            let before_out = comp.total_out();
+            let status = comp
+                .compress(&chunk[consumed..], &mut temp, flush)
+                .map_err(|e| format!("deflate MSIX 64KB block: {e}"))?;
+            consumed += (comp.total_in() - before_in) as usize;
+            let produced = (comp.total_out() - before_out) as usize;
+            if produced > 0 {
+                stream.extend_from_slice(&temp[..produced]);
+            }
+            match status {
+                flate2::Status::StreamEnd => break,
+                flate2::Status::Ok => {
+                    if !is_last && consumed == chunk.len() && produced == 0 {
+                        break;
+                    }
+                    if consumed == chunk.len() && produced == 0 {
+                        if is_last {
+                            continue;
+                        }
+                        break;
+                    }
+                }
+                flate2::Status::BufError => {
+                    if !is_last && consumed == chunk.len() && produced == 0 {
+                        break;
+                    }
+                    if is_last && produced == 0 && consumed == chunk.len() {
+                        break;
+                    }
+                }
+            }
+        }
+        let _ = start_in_total;
+        let block_compressed_len = stream.len() - start_out;
+        blocks.push((hash_b64, block_compressed_len));
+    }
+
+    Ok(CompressedMsixEntry {
+        raw_data_len: data.len(),
+        compressed_stream: stream,
+        crc32,
+        method: 8,
+        blocks,
+    })
+}
+
+fn build_appx_blockmap(entries: &BTreeMap<String, CompressedMsixEntry>) -> String {
     let mut xml = String::from(
         "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
 <BlockMap xmlns=\"http://schemas.microsoft.com/appx/2010/blockmap\" HashMethod=\"http://www.w3.org/2001/04/xmlenc#sha256\">\n",
     );
-    for (zip_path, data) in files {
+    for (zip_path, entry) in entries {
         let win_name = zip_path.replace('/', "\\");
         let lfh_size = 30 + zip_path.len();
-        if data.is_empty() {
+        if entry.raw_data_len == 0 {
             xml.push_str(&format!(
                 "  <File Name=\"{}\" Size=\"0\" LfhSize=\"{lfh_size}\" />\n",
                 xml_escape(&win_name)
@@ -1754,17 +2030,90 @@ fn build_appx_blockmap(files: &BTreeMap<String, Vec<u8>>) -> String {
         xml.push_str(&format!(
             "  <File Name=\"{}\" Size=\"{}\" LfhSize=\"{lfh_size}\">\n",
             xml_escape(&win_name),
-            data.len()
+            entry.raw_data_len
         ));
-        for chunk in data.chunks(BLOCK_SIZE) {
-            let digest = Sha256::digest(chunk);
-            let hash_b64 = encode_base64(&digest);
-            xml.push_str(&format!("    <Block Hash=\"{hash_b64}\" />\n"));
+        for (hash_b64, comp_len) in &entry.blocks {
+            if entry.method == 8 {
+                xml.push_str(&format!(
+                    "    <Block Hash=\"{hash_b64}\" Size=\"{comp_len}\" />\n"
+                ));
+            } else {
+                xml.push_str(&format!("    <Block Hash=\"{hash_b64}\" />\n"));
+            }
         }
         xml.push_str("  </File>\n");
     }
     xml.push_str("</BlockMap>\n");
     xml
+}
+
+fn write_msix_zip_deterministic(files: &BTreeMap<String, CompressedMsixEntry>) -> Vec<u8> {
+    // DOS time for 1980-01-01 00:00:00 (time=0, date=0x0021)
+    let dos_time: u16 = 0;
+    let dos_date: u16 = 0x0021;
+    let mut out = Vec::new();
+    let mut cd = Vec::new();
+    let mut count: u16 = 0;
+
+    for (name, entry) in files {
+        let name_bytes = name.as_bytes();
+        let lfh_offset = out.len() as u32;
+        let payload = &entry.compressed_stream;
+        let comp_size = payload.len() as u32;
+        let uncomp_size = entry.raw_data_len as u32;
+
+        // Local File Header (exact 30 + name.len(), elen = 0 matching LfhSize)
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // general purpose flag
+        out.extend_from_slice(&entry.method.to_le_bytes());
+        out.extend_from_slice(&dos_time.to_le_bytes());
+        out.extend_from_slice(&dos_date.to_le_bytes());
+        out.extend_from_slice(&entry.crc32.to_le_bytes());
+        out.extend_from_slice(&comp_size.to_le_bytes());
+        out.extend_from_slice(&uncomp_size.to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len = 0
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(payload);
+
+        // Central Directory Header
+        cd.extend_from_slice(b"PK\x01\x02");
+        cd.extend_from_slice(&0x031Eu16.to_le_bytes()); // version made by: Unix, 3.0
+        cd.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        cd.extend_from_slice(&0u16.to_le_bytes()); // flag
+        cd.extend_from_slice(&entry.method.to_le_bytes());
+        cd.extend_from_slice(&dos_time.to_le_bytes());
+        cd.extend_from_slice(&dos_date.to_le_bytes());
+        cd.extend_from_slice(&entry.crc32.to_le_bytes());
+        cd.extend_from_slice(&comp_size.to_le_bytes());
+        cd.extend_from_slice(&uncomp_size.to_le_bytes());
+        cd.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        cd.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        cd.extend_from_slice(&0u16.to_le_bytes()); // comment len
+        cd.extend_from_slice(&0u16.to_le_bytes()); // disk number
+        cd.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+        cd.extend_from_slice(&((0o100644u32) << 16).to_le_bytes()); // external attrs
+        cd.extend_from_slice(&lfh_offset.to_le_bytes());
+        cd.extend_from_slice(name_bytes);
+
+        count = count.wrapping_add(1);
+    }
+
+    let cd_offset = out.len() as u32;
+    let cd_size = cd.len() as u32;
+    out.extend_from_slice(&cd);
+
+    // End of Central Directory
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&count.to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
 }
 
 fn build_content_types(files: &BTreeMap<String, Vec<u8>>) -> String {
@@ -1864,35 +2213,24 @@ fn msix_pack_impl(spec: MsixPackSpec) -> Result<(String, String), String> {
     let manifest_xml = build_appx_manifest(&spec, &version_4part, arch);
     payload_and_manifest.insert("AppxManifest.xml".to_string(), manifest_xml.into_bytes());
 
-    let blockmap_xml = build_appx_blockmap(&payload_and_manifest);
     let content_types_xml = build_content_types(&payload_and_manifest);
 
-    let mut all_zip_files = payload_and_manifest;
-    all_zip_files.insert("AppxBlockMap.xml".to_string(), blockmap_xml.into_bytes());
-    all_zip_files.insert("[Content_Types].xml".to_string(), content_types_xml.into_bytes());
-
-    let mut buffer = Cursor::new(Vec::new());
-    {
-        let mut writer = ZipWriter::new(&mut buffer);
-        let fixed_dt = fixed_zip_datetime();
-        for (name, data) in &all_zip_files {
-            let opts = SimpleFileOptions::default()
-                .compression_method(CompressionMethod::Stored)
-                .last_modified_time(fixed_dt)
-                .unix_permissions(0o644);
-            writer
-                .start_file(name, opts)
-                .map_err(|e| format!("msix zip start_file '{name}': {e}"))?;
-            writer
-                .write_all(data)
-                .map_err(|e| format!("msix zip write '{name}': {e}"))?;
-        }
-        writer
-            .finish()
-            .map_err(|e| format!("msix zip finish: {e}"))?;
+    let mut compressed_files: BTreeMap<String, CompressedMsixEntry> = BTreeMap::new();
+    for (name, data) in &payload_and_manifest {
+        compressed_files.insert(name.clone(), deflate_msix_64k_blocks(data)?);
     }
 
-    let zip_bytes = buffer.into_inner();
+    let blockmap_xml = build_appx_blockmap(&compressed_files);
+    compressed_files.insert(
+        "AppxBlockMap.xml".to_string(),
+        deflate_msix_64k_blocks(blockmap_xml.as_bytes())?,
+    );
+    compressed_files.insert(
+        "[Content_Types].xml".to_string(),
+        deflate_msix_64k_blocks(content_types_xml.as_bytes())?,
+    );
+
+    let zip_bytes = write_msix_zip_deterministic(&compressed_files);
     let sha256 = sha256_hex_bytes(&zip_bytes);
     fs::write(&out_path, &zip_bytes)
         .map_err(|e| format!("write '{}': {e}", out_path.display()))?;
@@ -2283,6 +2621,7 @@ mod tests {
         let web_dir = dir.join("web");
         let ios_dir = dir.join("ios");
         let msix_dir = dir.join("msix");
+        let linux_256_path = dir.join("linux_256.png");
 
         let files = icon_generate_impl(IconGenerateSpec {
             src_png: src_png.to_string_lossy().into_owned(),
@@ -2292,10 +2631,13 @@ mod tests {
             web_dir: Some(web_dir.to_string_lossy().into_owned()),
             ios_icon_dir: Some(ios_dir.to_string_lossy().into_owned()),
             msix_icon_dir: Some(msix_dir.to_string_lossy().into_owned()),
+            linux_icon_256_path: Some(linux_256_path.to_string_lossy().into_owned()),
         })
         .unwrap();
 
-        assert_eq!(files.len(), 1 + 1 + 5 + 4 + 5 + 3);
+        assert_eq!(files.len(), 1 + 1 + 5 + 4 + 5 + 3 + 1);
+        let linux_img = image::open(&linux_256_path).unwrap();
+        assert_eq!((linux_img.width(), linux_img.height()), (256, 256));
         let ico_bytes = fs::read(&ico_path).unwrap();
         assert_eq!(&ico_bytes[0..4], &[0, 0, 1, 0]);
         assert_eq!(u16::from_le_bytes([ico_bytes[4], ico_bytes[5]]), 7);
@@ -2347,7 +2689,17 @@ mod tests {
             publisher_display_name: "Example Inc".to_string(),
             description: "Demo MSIX".to_string(),
             executable: "bin/demo.exe".to_string(),
-            capabilities: vec!["runFullTrust".to_string(), "internetClient".to_string()],
+            capabilities: vec![
+                "runFullTrust".to_string(),
+                "internetClient".to_string(),
+                "uap:documentsLibrary".to_string(),
+                "device:webcam".to_string(),
+                "device:microphone".to_string(),
+                "device:bluetooth".to_string(),
+                "device:location".to_string(),
+                "device:proximity".to_string(),
+                "toastNotifications".to_string(),
+            ],
             min_os: "10.0.19041".to_string(),
             max_version_tested: String::new(),
             package_dependencies: vec![MsixPackageDep {
@@ -2384,8 +2736,16 @@ mod tests {
             .unwrap();
         assert!(manifest.contains("Version=\"0.1.0.0\""));
         assert!(manifest.contains("Executable=\"bin\\demo.exe\""));
-        assert!(manifest.contains("<rescap:Capability Name=\"runFullTrust\" />"));
-        assert!(manifest.contains("<Capability Name=\"internetClient\" />"));
+        assert!(!manifest.contains("toastNotifications"));
+        let idx_base = manifest.find("<Capability Name=\"internetClient\" />").unwrap();
+        let idx_uap = manifest.find("<uap:Capability Name=\"documentsLibrary\" />").unwrap();
+        let idx_res = manifest.find("<rescap:Capability Name=\"runFullTrust\" />").unwrap();
+        let idx_dev = manifest.find("<DeviceCapability Name=\"webcam\" />").unwrap();
+        assert!(idx_base < idx_uap && idx_uap < idx_res && idx_res < idx_dev);
+        assert!(manifest.contains("<DeviceCapability Name=\"microphone\" />"));
+        assert!(manifest.contains("<DeviceCapability Name=\"bluetooth\" />"));
+        assert!(manifest.contains("<DeviceCapability Name=\"location\" />"));
+        assert!(manifest.contains("<DeviceCapability Name=\"proximity\" />"));
         assert!(manifest.contains("<TargetDeviceFamily Name=\"Windows.Desktop\" MinVersion=\"10.0.19041.0\" MaxVersionTested=\"10.0.26100.0\" />"));
         assert!(manifest.contains("<PackageDependency Name=\"Microsoft.WindowsAppRuntime.1.8\" MinVersion=\"8000.994.2142.0\" Publisher=\"CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US\" />"));
 
@@ -2397,15 +2757,20 @@ mod tests {
             .unwrap();
         let expected_b1 = encode_base64(&Sha256::digest(&payload_70kb[..65536]));
         let expected_b2 = encode_base64(&Sha256::digest(&payload_70kb[65536..]));
-        assert!(blockmap.contains(&format!("Hash=\"{expected_b1}\" />")));
-        assert!(blockmap.contains(&format!("Hash=\"{expected_b2}\" />")));
+        assert!(blockmap.contains(&format!("Hash=\"{expected_b1}\" Size=\"")));
+        assert!(blockmap.contains(&format!("Hash=\"{expected_b2}\" Size=\"")));
         assert!(archive.by_name("Assets/StoreLogo.png").is_ok());
         assert!(archive.by_name("Assets/Square44x44Logo.png").is_ok());
         assert!(archive.by_name("Assets/Square150x150Logo.png").is_ok());
         {
-            let demo_entry = archive.by_name("bin/demo.exe").unwrap();
-            assert_eq!(demo_entry.compression(), CompressionMethod::Stored);
+            let mut demo_entry = archive.by_name("bin/demo.exe").unwrap();
+            assert_eq!(demo_entry.compression(), CompressionMethod::Deflated);
+            let mut roundtrip = Vec::new();
+            demo_entry.read_to_end(&mut roundtrip).unwrap();
+            assert_eq!(roundtrip, payload_70kb);
         }
+        // Deflated 70KB constant 'A' payload compresses well below raw 70KB
+        assert!(fs::metadata(&msix_path).unwrap().len() < 20_000);
 
         let mut ctypes = String::new();
         archive

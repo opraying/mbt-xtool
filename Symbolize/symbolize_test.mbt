@@ -265,3 +265,18 @@ async test "symbolize_log batch-resolves real binary symbols and file:line" {
   assert_eq(missing.length(), 1)
   assert_eq(missing[0].resolved_symbol, "")
 }
+
+///|
+test "extract_atos_target_context selects target module load_addr from multi-module crash log" {
+  let multi_module_log =
+    #|0   MyApp              0x100004abc 0x100000000 + 19132
+    #|1   UIKitCore          0x1a2345678 0x1a2000000 + 3430008
+    #|2   MyApp              0x100008def 0x100000000 + 36335
+    #|3   libsystem_c.dylib  0x1b0001111 0x1b0000000 + 4369
+    #|
+  let (load_addr, addrs) = @Symbolize.extract_atos_target_context(
+    multi_module_log, "dist/macos-arm64/MyApp.app/Contents/MacOS/MyApp",
+  )
+  assert_eq(load_addr, Some("0x100000000"))
+  assert_eq(addrs, ["0x100004abc", "0x100008def"])
+}

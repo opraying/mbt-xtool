@@ -101,7 +101,7 @@ pub fn map_capabilities(
             .trim()
             .to_owned()
         }
-        push_unique(windows_capabilities, "documentsLibrary")
+        push_unique(windows_capabilities, "uap:documentsLibrary")
         push_unique(
           flatpak_args, "--talk-name=org.freedesktop.portal.FileChooser",
         )
@@ -112,7 +112,7 @@ pub fn map_capabilities(
         )
         apple_entitlements["com.apple.security.device.camera"] = true
         push_unique(android_permissions, "android.permission.CAMERA")
-        push_unique(windows_capabilities, "webcam")
+        push_unique(windows_capabilities, "device:webcam")
         push_unique(flatpak_args, "--talk-name=org.freedesktop.portal.Camera")
       }
       "microphone" => {
@@ -121,7 +121,7 @@ pub fn map_capabilities(
         )
         apple_entitlements["com.apple.security.device.audio-input"] = true
         push_unique(android_permissions, "android.permission.RECORD_AUDIO")
-        push_unique(windows_capabilities, "microphone")
+        push_unique(windows_capabilities, "device:microphone")
         push_unique(flatpak_args, "--socket=pulseaudio")
       }
       "recorder" => {
@@ -133,7 +133,6 @@ pub fn map_capabilities(
         push_unique(
           android_permissions, "android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION",
         )
-        push_unique(windows_capabilities, "graphicsCapture")
         push_unique(
           flatpak_args, "--talk-name=org.freedesktop.portal.ScreenCast",
         )
@@ -145,7 +144,7 @@ pub fn map_capabilities(
         apple_entitlements["com.apple.security.device.bluetooth"] = true
         push_unique(android_permissions, "android.permission.BLUETOOTH_CONNECT")
         push_unique(android_permissions, "android.permission.BLUETOOTH_SCAN")
-        push_unique(windows_capabilities, "bluetooth")
+        push_unique(windows_capabilities, "device:bluetooth")
         push_unique(flatpak_args, "--allow=bluetooth")
       }
       "location" => {
@@ -159,7 +158,7 @@ pub fn map_capabilities(
         push_unique(
           android_permissions, "android.permission.ACCESS_COARSE_LOCATION",
         )
-        push_unique(windows_capabilities, "location")
+        push_unique(windows_capabilities, "device:location")
         push_unique(flatpak_args, "--talk-name=org.freedesktop.portal.Location")
       }
       "nfc" => {
@@ -168,13 +167,12 @@ pub fn map_capabilities(
         )
         apple_entitlements["com.apple.developer.nfc.readersession.formats"] = true
         push_unique(android_permissions, "android.permission.NFC")
-        push_unique(windows_capabilities, "proximity")
+        push_unique(windows_capabilities, "device:proximity")
       }
       "notifications" => {
         push_unique(
           android_permissions, "android.permission.POST_NOTIFICATIONS",
         )
-        push_unique(windows_capabilities, "toastNotifications")
         push_unique(
           flatpak_args, "--talk-name=org.freedesktop.portal.Notification",
         )

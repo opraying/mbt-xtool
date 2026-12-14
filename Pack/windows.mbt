@@ -21,6 +21,7 @@ pub(all) struct WindowsPackSpec {
   winappsdk_root : String?
   winappsdk_mode : String
   winappsdk_profile : String
+  skip_manifest_embed : Bool
 }
 
 ///|
@@ -45,6 +46,7 @@ pub fn WindowsPackSpec::new(
   winappsdk_root~ : String? = None,
   winappsdk_mode~ : String = "self-contained",
   winappsdk_profile~ : String = "ui",
+  skip_manifest_embed~ : Bool = false,
 ) -> WindowsPackSpec {
   let resolved_slug = if slug.is_empty() {
     sanitize_slug(app_name)
@@ -87,6 +89,7 @@ pub fn WindowsPackSpec::new(
     winappsdk_root,
     winappsdk_mode,
     winappsdk_profile,
+    skip_manifest_embed,
   }
 }
 
@@ -189,6 +192,21 @@ priv struct WinAppSdkMetadata {
 }
 
 ///|
+pub fn normalize_win32_dpi_awareness(raw : String) -> String {
+  let t = raw.trim().to_owned()
+  if t.is_empty() {
+    return ""
+  }
+  match t.to_lower().replace_all(old="_", new="-") {
+    "per-monitor-v2" | "permonitorv2" => "PerMonitorV2"
+    "per-monitor" | "permonitor" => "PerMonitor"
+    "system" => "System"
+    "unaware" => "unaware"
+    _ => t
+  }
+}
+
+///|
 fn should_drop_winappsdk_root_entry(name : String, profile : String) -> Bool {
   let low = name.trim().to_lower()
   if low == "appxmanifest.xml" ||
@@ -196,7 +214,8 @@ fn should_drop_winappsdk_root_entry(name : String, profile : String) -> Bool {
     low == "appxblockmap.xml" ||
     low == "[content_types].xml" ||
     low == "appxmetadata" ||
-    low == "winappsdk-meta.json" {
+    low == "winappsdk-meta.json" ||
+    low == "microsoft.windowsappruntime.bootstrap.dll" {
     return true
   }
   if profile.trim().to_lower() != "full" {
@@ -348,6 +367,10 @@ fn collect_winappsdk_runtime_files_rec(
     if is_root && should_drop_winappsdk_root_entry(name, profile) {
       continue
     }
+    if profile.trim().to_lower() != "full" &&
+      name.trim().to_lower().has_suffix(".winmd") {
+      continue
+    }
     let src_p = join_path(src_dir, name)
     let rel_p = if rel_prefix.is_empty() {
       name
@@ -446,11 +469,12 @@ pub fn render_windows_manifest_with_servers(
   )
   buf.write_string("    <windowsSettings>\n")
   if !spec.dpi_awareness.is_empty() {
+    let dpi = normalize_win32_dpi_awareness(spec.dpi_awareness)
     buf.write_string(
       "      <dpiAware xmlns=\"http://schemas.microsoft.com/SMI/2005/WindowsSettings\">true/pm</dpiAware>\n",
     )
     buf.write_string(
-      "      <dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">\{xml_escape(spec.dpi_awareness)}</dpiAwareness>\n",
+      "      <dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">\{xml_escape(dpi)}</dpiAwareness>\n",
     )
   }
   if spec.utf8_codepage {
@@ -520,6 +544,7 @@ pub fn render_windows_rc(
   spec : WindowsPackSpec,
   ico_path : String?,
   manifest_path : String,
+  include_manifest~ : Bool = true,
 ) -> String {
   let (v0, v1, v2, v3) = parse_windows_version_parts(spec.version)
   let slug = resolve_windows_slug(spec)
@@ -545,7 +570,11 @@ pub fn render_windows_rc(
   if ico_path is Some(ico) && !ico.is_empty() {
     buf.write_string("IDI_APP_ICON ICON \"\{rc_escape(ico)}\"\n")
   }
-  buf.write_string("1 RT_MANIFEST \"\{rc_escape(manifest_path)}\"\n\n")
+  if include_manifest {
+    buf.write_string("1 RT_MANIFEST \"\{rc_escape(manifest_path)}\"\n\n")
+  } else {
+    buf.write_string("\n")
+  }
   buf.write_string("VS_VERSION_INFO VERSIONINFO\n")
   buf.write_string("  FILEVERSION \{v0},\{v1},\{v2},\{v3}\n")
   buf.write_string("  PRODUCTVERSION \{v0},\{v1},\{v2},\{v3}\n")
@@ -584,6 +613,7 @@ pub fn render_windows_rc(
 pub fn compile_windows_res(
   spec : WindowsPackSpec,
   stage_dir : String,
+  include_manifest~ : Bool = true,
 ) -> String? raise PackError {
   if stage_dir.is_empty() {
     raise PackError("Windows stage_dir must not be empty")
@@ -601,13 +631,19 @@ pub fn compile_windows_res(
     None
   }
   let manifest_path = join_path(stage_dir, "\{slug}.exe.manifest")
-  @CoreFfi.fs_write_text(manifest_path, render_windows_manifest(spec), mode=420) catch {
-    err => raise PackError("write Windows manifest: \{err}")
+  if include_manifest {
+    @CoreFfi.fs_write_text(
+      manifest_path,
+      render_windows_manifest(spec),
+      mode=420,
+    ) catch {
+      err => raise PackError("write Windows manifest: \{err}")
+    }
   }
   let rc_path = join_path(stage_dir, "\{slug}.rc")
   @CoreFfi.fs_write_text(
     rc_path,
-    render_windows_rc(spec, ico_opt, manifest_path),
+    render_windows_rc(spec, ico_opt, manifest_path, include_manifest~),
     mode=420,
   ) catch {
     err => raise PackError("write Windows rc: \{err}")
@@ -633,6 +669,33 @@ pub fn compile_windows_res(
 }
 
 ///|
+pub fn prepare_windows_manifest_exe(
+  spec : WindowsPackSpec,
+  src_exe : String,
+  dst_exe : String,
+  stage_dir : String,
+) -> Unit raise PackError {
+  let mode_norm = spec.winappsdk_mode.trim().to_lower()
+  let manifest_xml = if spec.winappsdk_root is Some(rt_dir) &&
+    !rt_dir.trim().is_empty() &&
+    (mode_norm.is_empty() || mode_norm == "self-contained") {
+    let meta = load_winappsdk_meta(rt_dir)
+    let servers = filter_winappsdk_servers(
+      rt_dir,
+      spec.winappsdk_profile,
+      meta.in_process_servers,
+    )
+    render_windows_manifest_with_servers(spec, servers)
+  } else {
+    render_windows_manifest(spec)
+  }
+  @CoreFfi.fs_copy_file(src_exe, dst_exe, mode=493) catch {
+    err => raise PackError("stage '\{dst_exe}': \{err}")
+  }
+  embed_manifest_into_exe(dst_exe, manifest_xml, stage_dir)
+}
+
+///|
 pub fn pack_windows_zip(spec : WindowsPackSpec) -> PackOutput raise PackError {
   if spec.app_name.is_empty() {
     raise PackError("Windows app_name must not be empty")
@@ -652,7 +715,7 @@ pub fn pack_windows_zip(spec : WindowsPackSpec) -> PackOutput raise PackError {
 
   let slug = resolve_windows_slug(spec)
   let arch = normalize_windows_arch(spec.arch)
-  let stage_dir = join_path(spec.out_dir, ".win_zip_stage_\{slug}")
+  let stage_dir = join_path(spec.out_dir, ".win_zip_stage_\{slug}_\{arch}")
   @CoreFfi.fs_remove_all(stage_dir) catch {
     err => raise PackError("clean '\{stage_dir}': \{err}")
   }
@@ -666,28 +729,80 @@ pub fn pack_windows_zip(spec : WindowsPackSpec) -> PackOutput raise PackError {
   seen_archive[exe_archive_name.to_lower()] = true
 
   let mode_norm = spec.winappsdk_mode.trim().to_lower()
-  if spec.winappsdk_root is Some(rt_dir) &&
-    !rt_dir.trim().is_empty() &&
-    (mode_norm.is_empty() || mode_norm == "self-contained") {
-    let meta = load_winappsdk_meta(rt_dir)
-    let servers = filter_winappsdk_servers(
-      rt_dir,
-      spec.winappsdk_profile,
-      meta.in_process_servers,
+  if mode_norm == "framework" {
+    raise PackError(
+      "winappsdk_mode='framework' requires MSIX format (-f msix); use 'self-contained' or 'framework-bootstrap' for zip",
     )
-    let manifest_xml = render_windows_manifest_with_servers(spec, servers)
-    let staged_exe = join_path(stage_dir, exe_archive_name)
-    @CoreFfi.fs_copy_file(spec.binary_path, staged_exe, mode=493) catch {
-      err => raise PackError("stage '\{staged_exe}': \{err}")
+  }
+  if mode_norm == "framework-bootstrap" {
+    guard spec.winappsdk_root is Some(rt_dir) && !rt_dir.trim().is_empty() else {
+      raise PackError(
+        "winappsdk_mode='framework-bootstrap' requires winappsdk_root containing Microsoft.WindowsAppRuntime.Bootstrap.dll",
+      )
     }
-    embed_manifest_into_exe(staged_exe, manifest_xml, stage_dir)
+    let bs_name = "Microsoft.WindowsAppRuntime.Bootstrap.dll"
+    let bs_path = join_path(rt_dir, bs_name)
+    let has_bs = @CoreFfi.fs_is_file(bs_path) catch { _ => false }
+    if !has_bs {
+      raise PackError(
+        "Microsoft.WindowsAppRuntime.Bootstrap.dll not found under '\{rt_dir}'; reinstall Windows App SDK via `mbt-xtool sdk install winappsdk --accept-ms-license`",
+      )
+    }
     entries.push(
       Json::object({
         "archive_path": Json::string(exe_archive_name),
-        "src_path": Json::string(staged_exe),
+        "src_path": Json::string(spec.binary_path),
         "mode": Json::number(493.0),
       }),
     )
+    entries.push(
+      Json::object({
+        "archive_path": Json::string("\{slug}.exe.manifest"),
+        "content_utf8": Json::string(render_windows_manifest(spec)),
+        "mode": Json::number(420.0),
+      }),
+    )
+    seen_archive["\{slug}.exe.manifest".to_lower()] = true
+    seen_archive[bs_name.to_lower()] = true
+    entries.push(
+      Json::object({
+        "archive_path": Json::string(bs_name),
+        "src_path": Json::string(bs_path),
+        "mode": Json::number(493.0),
+      }),
+    )
+  } else if spec.winappsdk_root is Some(rt_dir) &&
+    !rt_dir.trim().is_empty() &&
+    (mode_norm.is_empty() || mode_norm == "self-contained") {
+    let meta = load_winappsdk_meta(rt_dir)
+    if spec.skip_manifest_embed {
+      entries.push(
+        Json::object({
+          "archive_path": Json::string(exe_archive_name),
+          "src_path": Json::string(spec.binary_path),
+          "mode": Json::number(493.0),
+        }),
+      )
+    } else {
+      let servers = filter_winappsdk_servers(
+        rt_dir,
+        spec.winappsdk_profile,
+        meta.in_process_servers,
+      )
+      let manifest_xml = render_windows_manifest_with_servers(spec, servers)
+      let staged_exe = join_path(stage_dir, exe_archive_name)
+      @CoreFfi.fs_copy_file(spec.binary_path, staged_exe, mode=493) catch {
+        err => raise PackError("stage '\{staged_exe}': \{err}")
+      }
+      embed_manifest_into_exe(staged_exe, manifest_xml, stage_dir)
+      entries.push(
+        Json::object({
+          "archive_path": Json::string(exe_archive_name),
+          "src_path": Json::string(staged_exe),
+          "mode": Json::number(493.0),
+        }),
+      )
+    }
     for
       rt_pair in collect_winappsdk_runtime_files(rt_dir, spec.winappsdk_profile) {
       let (src, rel) = rt_pair
@@ -801,7 +916,18 @@ pub fn pack_windows_msix(spec : WindowsPackSpec) -> PackOutput raise PackError {
 
   let slug = resolve_windows_slug(spec)
   let arch = normalize_windows_arch(spec.arch)
-  let stage_dir = join_path(spec.out_dir, ".win_msix_stage_\{slug}")
+  let mode_norm = spec.winappsdk_mode.trim().to_lower()
+  if mode_norm == "framework-bootstrap" {
+    raise PackError(
+      "winappsdk_mode='framework-bootstrap' produces zip packages (-f zip), not MSIX; use 'framework' or 'self-contained' for MSIX",
+    )
+  }
+  if mode_norm == "framework-unpackaged" {
+    raise PackError(
+      "winappsdk_mode='framework-unpackaged' is for local unpackaged dev runs, not MSIX; use 'framework' or 'self-contained' for MSIX",
+    )
+  }
+  let stage_dir = join_path(spec.out_dir, ".win_msix_stage_\{slug}_\{arch}")
   @CoreFfi.fs_remove_all(stage_dir) catch {
     err => raise PackError("clean '\{stage_dir}': \{err}")
   }
@@ -815,7 +941,6 @@ pub fn pack_windows_msix(spec : WindowsPackSpec) -> PackOutput raise PackError {
   seen_paths[exe_archive_name.to_lower()] = true
 
   let pkg_deps : Array[Json] = []
-  let mode_norm = spec.winappsdk_mode.trim().to_lower()
   if spec.winappsdk_root is Some(rt_dir) && !rt_dir.trim().is_empty() {
     let meta = load_winappsdk_meta(rt_dir)
     if mode_norm == "framework" {

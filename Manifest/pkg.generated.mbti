@@ -160,6 +160,7 @@ pub(all) struct WindowsSection {
   dpi_awareness : String
   utf8_codepage : Bool
   formats : Array[String]
+  subsystem : String
   winappsdk : String
   winappsdk_mode : String
   winappsdk_profile : String

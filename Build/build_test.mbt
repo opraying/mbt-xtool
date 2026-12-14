@@ -36,6 +36,7 @@ test "BuildPlan validation" {
     min_os: "14.0",
     min_glibc: "2.28",
     android_min_sdk: 26,
+    windows_subsystem: "",
     stub_libs: [],
     use_ccache: true,
   }
@@ -65,6 +66,7 @@ test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
     min_os: "14.0",
     min_glibc: "2.28",
     android_min_sdk: 26,
+    windows_subsystem: "",
     stub_libs: [],
     use_ccache: true,
   }
@@ -87,6 +89,7 @@ test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
     min_os: "",
     min_glibc: "2.28",
     android_min_sdk: 26,
+    windows_subsystem: "",
     stub_libs: [],
     use_ccache: false,
   }
@@ -110,6 +113,7 @@ test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
     min_os: "",
     min_glibc: "2.28",
     android_min_sdk: 26,
+    windows_subsystem: "",
     stub_libs: ["/cache/stubs/libgtk-4.so.1"],
     use_ccache: true,
   }

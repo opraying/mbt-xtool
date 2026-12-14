@@ -98,6 +98,7 @@ pub(all) struct WindowsSection {
   dpi_awareness : String
   utf8_codepage : Bool
   formats : Array[String]
+  subsystem : String
   winappsdk : String
   winappsdk_mode : String
   winappsdk_profile : String
@@ -507,12 +508,31 @@ fn parse_apple_ios_section(
   let entitlements = get_opt_table(
     "apple.ios.entitlements", tbl, "entitlements",
   )
+  let orientations = get_opt_str_array("apple.ios", tbl, "orientations", [
+    "portrait",
+  ])
+  for orient in orientations {
+    let norm = orient.trim().to_lower().replace_all(old="-", new="_")
+    match norm {
+      "portrait"
+      | "portrait_upside_down"
+      | "upside_down"
+      | "landscape_left"
+      | "landscape_right"
+      | "uiinterfaceorientationportrait"
+      | "uiinterfaceorientationportraitupsidedown"
+      | "uiinterfaceorientationlandscapeleft"
+      | "uiinterfaceorientationlandscaperight" => ()
+      other =>
+        raise ManifestError(
+          "Unknown iOS orientation '\{orient}' in [apple.ios].orientations (normalized '\{other}'; expected portrait, portrait-upside-down, landscape-left, or landscape-right)",
+        )
+    }
+  }
   {
     min_os: get_opt_str("apple.ios", tbl, "min_os", "17.0"),
     devices: get_opt_str_array("apple.ios", tbl, "devices", ["iphone", "ipad"]),
-    orientations: get_opt_str_array("apple.ios", tbl, "orientations", [
-      "portrait",
-    ]),
+    orientations,
     entitlements,
   }
 }
@@ -586,16 +606,44 @@ fn parse_windows_section(
 ) -> WindowsSection raise ManifestError {
   check_allowed_keys("windows", tbl, [
     "ui_backend", "arch", "min_os", "dpi_awareness", "utf8_codepage", "formats",
-    "winappsdk", "winappsdk_mode", "winappsdk_profile",
+    "subsystem", "winappsdk", "winappsdk_mode", "winappsdk_profile",
   ])
+  let subsystem = get_opt_str("windows", tbl, "subsystem", "")
+  match subsystem.trim().to_lower() {
+    "" | "windows" | "console" => ()
+    other =>
+      raise ManifestError(
+        "windows.subsystem must be 'windows' or 'console', got '\{other}'",
+      )
+  }
+  let dpi_awareness = get_opt_str(
+    "windows", tbl, "dpi_awareness", "per-monitor-v2",
+  )
+  let dpi_norm = dpi_awareness.trim().to_lower().replace_all(old="_", new="-")
+  match dpi_norm {
+    ""
+    | "per-monitor-v2"
+    | "permonitorv2"
+    | "per-monitor"
+    | "permonitor"
+    | "system"
+    | "unaware" => ()
+    _ =>
+      raise ManifestError(
+        "windows.dpi_awareness must be 'per-monitor-v2', 'per-monitor', 'system', or 'unaware', got '\{dpi_awareness}'",
+      )
+  }
   let winappsdk_mode = get_opt_str(
     "windows", tbl, "winappsdk_mode", "self-contained",
   )
   match winappsdk_mode {
-    "self-contained" | "framework" | "framework-unpackaged" => ()
+    "self-contained"
+    | "framework"
+    | "framework-bootstrap"
+    | "framework-unpackaged" => ()
     other =>
       raise ManifestError(
-        "windows.winappsdk_mode must be 'self-contained', 'framework', or 'framework-unpackaged', got '\{other}'",
+        "windows.winappsdk_mode must be 'self-contained', 'framework', 'framework-bootstrap', or 'framework-unpackaged', got '\{other}'",
       )
   }
   let winappsdk_profile = get_opt_str("windows", tbl, "winappsdk_profile", "ui")
@@ -610,11 +658,10 @@ fn parse_windows_section(
     ui_backend: get_opt_str("windows", tbl, "ui_backend", "win32"),
     arch: get_opt_str("windows", tbl, "arch", "x86_64"),
     min_os: get_opt_str("windows", tbl, "min_os", "10.0.19041"),
-    dpi_awareness: get_opt_str(
-      "windows", tbl, "dpi_awareness", "per-monitor-v2",
-    ),
+    dpi_awareness,
     utf8_codepage: get_opt_bool("windows", tbl, "utf8_codepage", true),
     formats: get_opt_str_array("windows", tbl, "formats", ["exe", "zip"]),
+    subsystem: subsystem.trim().to_lower().to_owned(),
     winappsdk: get_opt_str("windows", tbl, "winappsdk", ""),
     winappsdk_mode,
     winappsdk_profile,

@@ -18,6 +18,8 @@ pub fn format_build_results_json(Array[@Build.BuildResult]) -> String
 
 pub fn format_pack_summaries_json(Array[PackSummary]) -> String
 
+pub fn render_entitlements_plist(Map[String, Bool], Map[String, @Manifest.TomlValue]) -> String?
+
 // Errors
 #derive(@debug.Debug)
 pub(all) suberror XtoolError {

@@ -13,6 +13,7 @@ pub(all) struct LinuxPackSpec {
   description : String
   desktop_id : String
   categories : String
+  startup_wm_class : String
   terminal : Bool
   icon_path : String?
   icon_png : String?
@@ -35,6 +36,7 @@ pub fn LinuxPackSpec::new(
   description~ : String = "MoonBit native application",
   desktop_id~ : String = "",
   categories~ : String = "Utility;",
+  startup_wm_class~ : String = "",
   terminal~ : Bool = false,
   icon_path~ : String? = None,
   icon_png~ : String? = None,
@@ -62,6 +64,7 @@ pub fn LinuxPackSpec::new(
     description,
     desktop_id: resolved_desktop,
     categories,
+    startup_wm_class,
     terminal,
     icon_path,
     icon_png,
@@ -195,7 +198,42 @@ pub fn render_linux_desktop(spec : LinuxPackSpec) -> String {
   }
   buf.write_string("Terminal=\{term_str}\n")
   buf.write_string("Categories=\{cats}\n")
+  let wm_class = sanitize_desktop_line(spec.startup_wm_class)
+  if !wm_class.is_empty() {
+    buf.write_string("StartupWMClass=\{wm_class}\n")
+  }
   buf.to_string()
+}
+
+///|
+fn stage_linux_icon_file(
+  spec : LinuxPackSpec,
+  stage_dir : String,
+) -> (String, Bool)? raise PackError {
+  match resolve_linux_icon(spec) {
+    None => None
+    Some(icon_src) =>
+      if icon_src.to_lower().has_suffix(".svg") {
+        Some((icon_src, true))
+      } else {
+        let out_256 = join_path(stage_dir, "icon_256.png")
+        generate_icons(
+          IconGenerateSpec::new(
+            src_png=icon_src,
+            linux_icon_256_path=Some(out_256),
+          ),
+        )
+        |> ignore
+        Some((out_256, false))
+      }
+  }
+}
+
+///|
+fn render_linux_lib_wrapper(pkg_name : String, exec_name : String) -> String {
+  let lib_dir = sh_single_quote("/usr/lib/\{pkg_name}")
+  let bin_path = sh_single_quote("/usr/lib/\{pkg_name}/\{exec_name}")
+  "#!/bin/sh\nexport LD_LIBRARY_PATH=\{lib_dir}${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}\nexec \{bin_path} \"$@\"\n"
 }
 
 ///|
@@ -272,18 +310,43 @@ pub fn pack_linux_deb(spec : LinuxPackSpec) -> PackOutput raise PackError {
     "Linux desktop_id",
   )
 
-  let entries : Array[Json] = [
-    Json::object({
-      "deb_path": Json::string("usr/bin/\{exec_name}"),
-      "src_path": Json::string(spec.binary_path),
-      "mode": Json::number(493.0),
-    }),
-    Json::object({
-      "deb_path": Json::string("usr/share/applications/\{desktop_id}.desktop"),
-      "content_utf8": Json::string(render_linux_desktop(spec)),
-      "mode": Json::number(420.0),
-    }),
-  ]
+  let icon_stage = join_path(spec.out_dir, ".deb_icon_stage_\{pkg_name}")
+  defer (@CoreFfi.fs_remove_all(icon_stage) catch { _ => () })
+
+  let entries : Array[Json] = if spec.extra_libs.is_empty() {
+    [
+      Json::object({
+        "deb_path": Json::string("usr/bin/\{exec_name}"),
+        "src_path": Json::string(spec.binary_path),
+        "mode": Json::number(493.0),
+      }),
+      Json::object({
+        "deb_path": Json::string("usr/share/applications/\{desktop_id}.desktop"),
+        "content_utf8": Json::string(render_linux_desktop(spec)),
+        "mode": Json::number(420.0),
+      }),
+    ]
+  } else {
+    [
+      Json::object({
+        "deb_path": Json::string("usr/lib/\{pkg_name}/\{exec_name}"),
+        "src_path": Json::string(spec.binary_path),
+        "mode": Json::number(493.0),
+      }),
+      Json::object({
+        "deb_path": Json::string("usr/bin/\{exec_name}"),
+        "content_utf8": Json::string(
+          render_linux_lib_wrapper(pkg_name, exec_name),
+        ),
+        "mode": Json::number(493.0),
+      }),
+      Json::object({
+        "deb_path": Json::string("usr/share/applications/\{desktop_id}.desktop"),
+        "content_utf8": Json::string(render_linux_desktop(spec)),
+        "mode": Json::number(420.0),
+      }),
+    ]
+  }
 
   for lib_pair in spec.extra_libs {
     let (src, raw_name) = lib_pair
@@ -297,9 +360,8 @@ pub fn pack_linux_deb(spec : LinuxPackSpec) -> PackOutput raise PackError {
     )
   }
 
-  if resolve_linux_icon(spec) is Some(icon_src) {
-    let ext = if icon_src.has_suffix(".svg") { ".svg" } else { ".png" }
-    let icon_rel = if ext == ".svg" {
+  if stage_linux_icon_file(spec, icon_stage) is Some((icon_src, is_svg)) {
+    let icon_rel = if is_svg {
       "usr/share/icons/hicolor/scalable/apps/\{desktop_id}.svg"
     } else {
       "usr/share/icons/hicolor/256x256/apps/\{desktop_id}.png"
@@ -425,9 +487,11 @@ pub fn pack_linux_targz(spec : LinuxPackSpec) -> PackOutput raise PackError {
     )
   }
 
-  if resolve_linux_icon(spec) is Some(icon_src) {
-    let ext = if icon_src.has_suffix(".svg") { ".svg" } else { ".png" }
-    let icon_rel = if ext == ".svg" {
+  let icon_stage = join_path(spec.out_dir, ".targz_icon_stage_\{pkg_name}")
+  defer (@CoreFfi.fs_remove_all(icon_stage) catch { _ => () })
+
+  if stage_linux_icon_file(spec, icon_stage) is Some((icon_src, is_svg)) {
+    let icon_rel = if is_svg {
       "\{root_prefix}/share/icons/hicolor/scalable/apps/\{desktop_id}.svg"
     } else {
       "\{root_prefix}/share/icons/hicolor/256x256/apps/\{desktop_id}.png"
@@ -497,18 +561,47 @@ pub fn pack_linux_rpm(spec : LinuxPackSpec) -> PackOutput raise PackError {
     spec.description
   }
 
-  let entries : Array[Json] = [
-    Json::object({
-      "rpm_path": Json::string("/usr/bin/\{exec_name}"),
-      "src_path": Json::string(spec.binary_path),
-      "mode": Json::number(493.0),
-    }),
-    Json::object({
-      "rpm_path": Json::string("/usr/share/applications/\{desktop_id}.desktop"),
-      "content_utf8": Json::string(render_linux_desktop(spec)),
-      "mode": Json::number(420.0),
-    }),
-  ]
+  let icon_stage = join_path(spec.out_dir, ".rpm_icon_stage_\{pkg_name}")
+  defer (@CoreFfi.fs_remove_all(icon_stage) catch { _ => () })
+
+  let entries : Array[Json] = if spec.extra_libs.is_empty() {
+    [
+      Json::object({
+        "rpm_path": Json::string("/usr/bin/\{exec_name}"),
+        "src_path": Json::string(spec.binary_path),
+        "mode": Json::number(493.0),
+      }),
+      Json::object({
+        "rpm_path": Json::string(
+          "/usr/share/applications/\{desktop_id}.desktop",
+        ),
+        "content_utf8": Json::string(render_linux_desktop(spec)),
+        "mode": Json::number(420.0),
+      }),
+    ]
+  } else {
+    [
+      Json::object({
+        "rpm_path": Json::string("/usr/lib/\{pkg_name}/\{exec_name}"),
+        "src_path": Json::string(spec.binary_path),
+        "mode": Json::number(493.0),
+      }),
+      Json::object({
+        "rpm_path": Json::string("/usr/bin/\{exec_name}"),
+        "content_utf8": Json::string(
+          render_linux_lib_wrapper(pkg_name, exec_name),
+        ),
+        "mode": Json::number(493.0),
+      }),
+      Json::object({
+        "rpm_path": Json::string(
+          "/usr/share/applications/\{desktop_id}.desktop",
+        ),
+        "content_utf8": Json::string(render_linux_desktop(spec)),
+        "mode": Json::number(420.0),
+      }),
+    ]
+  }
 
   for lib_pair in spec.extra_libs {
     let (src, raw_name) = lib_pair
@@ -522,9 +615,8 @@ pub fn pack_linux_rpm(spec : LinuxPackSpec) -> PackOutput raise PackError {
     )
   }
 
-  if resolve_linux_icon(spec) is Some(icon_src) {
-    let ext = if icon_src.has_suffix(".svg") { ".svg" } else { ".png" }
-    let icon_rel = if ext == ".svg" {
+  if stage_linux_icon_file(spec, icon_stage) is Some((icon_src, is_svg)) {
+    let icon_rel = if is_svg {
       "/usr/share/icons/hicolor/scalable/apps/\{desktop_id}.svg"
     } else {
       "/usr/share/icons/hicolor/256x256/apps/\{desktop_id}.png"
@@ -658,8 +750,11 @@ pub fn pack_linux_appimage(spec : LinuxPackSpec) -> PackOutput raise PackError {
     )
   }
 
-  if resolve_linux_icon(spec) is Some(icon_src) {
-    let ext = if icon_src.has_suffix(".svg") { ".svg" } else { ".png" }
+  let icon_stage = join_path(spec.out_dir, ".appimage_icon_stage_\{pkg_name}")
+  defer (@CoreFfi.fs_remove_all(icon_stage) catch { _ => () })
+
+  if stage_linux_icon_file(spec, icon_stage) is Some((icon_src, is_svg)) {
+    let ext = if is_svg { ".svg" } else { ".png" }
     entries.push(
       Json::object({
         "path": Json::string("\{desktop_id}\{ext}"),

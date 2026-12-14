@@ -15,6 +15,8 @@ pub(all) struct MacosPackSpec {
   icon_file : String?
   icon_png : String?
   codesign_identity : String?
+  entitlements_plist : String?
+  hardened_runtime : Bool
   skip_codesign : Bool
 }
 
@@ -34,6 +36,8 @@ pub fn MacosPackSpec::new(
   icon_file~ : String? = None,
   icon_png~ : String? = None,
   codesign_identity~ : String? = None,
+  entitlements_plist~ : String? = None,
+  hardened_runtime~ : Bool = false,
   skip_codesign~ : Bool = false,
 ) -> MacosPackSpec {
   let resolved_exec = if exec_name.is_empty() { app_name } else { exec_name }
@@ -52,6 +56,8 @@ pub fn MacosPackSpec::new(
     icon_file,
     icon_png,
     codesign_identity,
+    entitlements_plist,
+    hardened_runtime,
     skip_codesign,
   }
 }
@@ -202,19 +208,32 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
       _ => "-"
     }
     if identity == "-" || identity == "adhoc" {
-      let sign_spec = Json::object({
+      let sign_fields : Map[String, Json] = {
         "path": Json::string(app_dir),
         "identity": Json::string("adhoc"),
         "identifier": Json::string(spec.bundle_id),
-        "hardened_runtime": Json::boolean(false),
-      })
+        "hardened_runtime": Json::boolean(spec.hardened_runtime),
+      }
+      if spec.entitlements_plist is Some(ep) && !ep.is_empty() {
+        sign_fields["entitlements_path"] = Json::string(ep)
+      }
+      let sign_spec = Json::object(sign_fields)
       let _ = @CoreFfi.apple_sign(sign_spec.stringify()) catch {
         err => raise PackError("apple_sign '\{app_dir}': \{err}")
       }
     } else if !is_windows_host() &&
       (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
-      run_checked("/usr/bin/codesign", ["--force", "--sign", identity, app_dir])
-      |> ignore
+      let cs_args : Array[String] = ["--force", "--sign", identity]
+      if spec.hardened_runtime {
+        cs_args.push("--options")
+        cs_args.push("runtime")
+      }
+      if spec.entitlements_plist is Some(ep) && !ep.is_empty() {
+        cs_args.push("--entitlements")
+        cs_args.push(ep)
+      }
+      cs_args.push(app_dir)
+      run_checked("/usr/bin/codesign", cs_args) |> ignore
     } else {
       raise PackError(
         "macOS Keychain signing identity '\{identity}' requires a macOS host; pass ad-hoc identity '-' or use `mbt-xtool sign --p12/--cert-pem`",

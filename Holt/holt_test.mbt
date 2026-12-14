@@ -391,3 +391,116 @@ test "inject_shell macos with skip_codesign=true embeds 16KB-aligned HOLTHBC1 tr
 
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+fn holt_test_pe64_stub() -> Bytes {
+  let buf : FixedArray[Byte] = FixedArray::make(0x400, b'\x00')
+  buf[0] = b'M'
+  buf[1] = b'Z'
+  buf[60] = b'\x80'
+  buf[0x80] = b'P'
+  buf[0x81] = b'E'
+  let coff = 0x84
+  buf[coff] = b'\x64'
+  buf[coff + 1] = b'\x86'
+  buf[coff + 2] = b'\x01'
+  buf[coff + 16] = b'\xf0'
+  buf[coff + 18] = b'\x22'
+  let opt = coff + 20
+  buf[opt] = b'\x0b'
+  buf[opt + 1] = b'\x02'
+  buf[opt + 16 + 1] = b'\x10'
+  buf[opt + 32 + 1] = b'\x10'
+  buf[opt + 36 + 1] = b'\x02'
+  buf[opt + 56 + 1] = b'\x20'
+  buf[opt + 60 + 1] = b'\x02'
+  buf[opt + 68] = b'\x03'
+  buf[opt + 108] = b'\x10'
+  let sec0 = opt + 0xF0
+  buf[sec0] = b'.'
+  buf[sec0 + 1] = b't'
+  buf[sec0 + 2] = b'e'
+  buf[sec0 + 3] = b'x'
+  buf[sec0 + 4] = b't'
+  buf[sec0 + 8 + 1] = b'\x02'
+  buf[sec0 + 12 + 1] = b'\x10'
+  buf[sec0 + 16 + 1] = b'\x02'
+  buf[sec0 + 20 + 1] = b'\x02'
+  buf[sec0 + 36] = b'\x20'
+  buf[sec0 + 39] = b'\x60'
+  buf[0x200] = b'\xc3'
+  Bytes::from_array(buf)
+}
+
+///|
+fn bytes_has_ascii(haystack : Bytes, needle : String) -> Bool {
+  let nlen = needle.length()
+  if nlen == 0 || haystack.length() < nlen {
+    return false
+  }
+  for i = 0; i <= haystack.length() - nlen; i = i + 1 {
+    let mut matched = true
+    for j = 0; j < nlen; j = j + 1 {
+      if haystack[i + j].to_int() != needle[j].to_int() {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      return true
+    }
+  }
+  false
+}
+
+///|
+test "inject_shell windows with both embed_trailer=true and self-contained winappsdk preserves HOLTHBC1 and RT_MANIFEST" {
+  let base = "scratchpad/holt_winui_trailer_test"
+  @CoreFfi.fs_remove_all(base)
+  let rt = "\{base}/rt"
+  @CoreFfi.fs_mkdir_all(rt)
+  let appx = "<?xml version=\"1.0\" encoding=\"utf-8\"?><Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"><Identity Name=\"Microsoft.WindowsAppRuntime.1.8\" Publisher=\"CN=Microsoft\" Version=\"8000.994.2142.0\" ProcessorArchitecture=\"x64\" /><Extensions><Extension Category=\"windows.activatableClass.inProcessServer\"><InProcessServer><Path>Microsoft.ui.xaml.dll</Path><ActivatableClass ActivatableClassId=\"Microsoft.UI.Xaml.Application\" ThreadingModel=\"Both\" /></InProcessServer></Extension></Extensions></Package>"
+  @CoreFfi.fs_write_text("\{rt}/AppxManifest.xml", appx)
+  @CoreFfi.fs_write_bytes("\{rt}/Microsoft.WindowsAppRuntime.dll", b"MZ_RT")
+  @CoreFfi.fs_write_bytes("\{rt}/Microsoft.ui.xaml.dll", b"MZ_XAML")
+  @CoreFfi.fs_write_bytes("\{rt}/resources.pri", b"PRI")
+
+  let pe_stub = "\{base}/shell.exe"
+  @CoreFfi.fs_write_bytes(pe_stub, holt_test_pe64_stub())
+  let hbc_path = "\{base}/app.hbc"
+  @CoreFfi.fs_write_bytes(hbc_path, b"HBC_TEST_PAYLOAD_FOR_WINUI")
+
+  let res = @Holt.inject_shell(
+    @Holt.ShellInjectSpec::new(
+      shell_binary=pe_stub,
+      target="windows",
+      app_name="HoltWinUI",
+      slug="holt-winui",
+      bundle_id="dev.opraying.holtwinui",
+      boot_json="{\"schemaVersion\":1}",
+      jsbundle_path=Some(hbc_path),
+      embed_trailer=true,
+      out_dir="\{base}/out",
+      format="zip",
+      winappsdk_root=Some(rt),
+      winappsdk_mode="self-contained",
+      winappsdk_profile="ui",
+    ),
+  )
+  assert_true(res.trailer_embedded)
+  let unpacked = "\{base}/unpacked"
+  @CoreFfi.fs_extract_zip(res.artifact_path, unpacked)
+  let packed_exe = "\{unpacked}/holt-winui.exe"
+  assert_true(@CoreFfi.fs_is_file(packed_exe))
+
+  let exe_bytes = @CoreFfi.fs_read_bytes(packed_exe)
+  let (_, got_manifest, got_hbc) = @Holt.inspect_trailer_bytes(
+    exe_bytes,
+    require_page_aligned=true,
+  )
+  assert_true(@utf8.decode_lossy(got_manifest[:]).contains("schemaVersion"))
+  assert_eq(got_hbc, b"HBC_TEST_PAYLOAD_FOR_WINUI")
+
+  assert_true(bytes_has_ascii(exe_bytes, "Microsoft.UI.Xaml.Application"))
+  @CoreFfi.fs_remove_all(base)
+}

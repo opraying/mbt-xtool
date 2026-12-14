@@ -392,8 +392,68 @@ fn create_symlink(target: &str, dest: &Path) -> Result<(), String> {
 
 #[cfg(not(unix))]
 fn create_symlink(target: &str, dest: &Path) -> Result<(), String> {
-    fs::write(dest, target.as_bytes())
-        .map_err(|e| format!("write symlink placeholder '{}': {e}", dest.display()))
+    // Non-Unix platforms materialize pending symlinks in a post-CPIO pass
+    let _ = (target, dest);
+    Ok(())
+}
+
+fn copy_dir_recursive_bounded(src: &Path, dst: &Path, depth: usize) -> Result<(), String> {
+    if depth > 16 {
+        return Err(format!("symlink directory copy exceeded depth limit at '{}'", src.display()));
+    }
+    fs::create_dir_all(dst).map_err(|e| format!("mkdir '{}': {e}", dst.display()))?;
+    for entry in fs::read_dir(src).map_err(|e| format!("readdir '{}': {e}", src.display()))? {
+        let entry = entry.map_err(|e| format!("readdir entry: {e}"))?;
+        let sp = entry.path();
+        let dp = dst.join(entry.file_name());
+        if sp.is_dir() {
+            copy_dir_recursive_bounded(&sp, &dp, depth + 1)?;
+        } else if sp.is_file() {
+            fs::copy(&sp, &dp).map_err(|e| format!("copy '{}' -> '{}': {e}", sp.display(), dp.display()))?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(dead_code)]
+fn materialize_pending_symlinks(pending: &[(PathBuf, String)]) -> Result<(), String> {
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut remaining: Vec<(PathBuf, String)> = pending.to_vec();
+    for _pass in 0..4 {
+        if remaining.is_empty() {
+            break;
+        }
+        let mut next = Vec::new();
+        let mut progress = false;
+        for (dest, target) in remaining {
+            let parent = dest.parent().unwrap_or_else(|| Path::new("."));
+            let resolved = parent.join(&target);
+            if resolved.is_dir() {
+                if let Some(p) = dest.parent() {
+                    let _ = fs::create_dir_all(p);
+                }
+                copy_dir_recursive_bounded(&resolved, &dest, 0)?;
+                progress = true;
+            } else if resolved.is_file() {
+                if let Some(p) = dest.parent() {
+                    let _ = fs::create_dir_all(p);
+                }
+                fs::copy(&resolved, &dest).map_err(|e| {
+                    format!("copy symlink target '{}' -> '{}': {e}", resolved.display(), dest.display())
+                })?;
+                progress = true;
+            } else {
+                next.push((dest, target));
+            }
+        }
+        remaining = next;
+        if !progress {
+            break;
+        }
+    }
+    Ok(())
 }
 
 fn validate_symlink_target(out_dir: &Path, rel: &str, target: &str) -> Result<(), String> {
@@ -452,6 +512,7 @@ fn extract_cpio_stream<R: Read>(
 ) -> Result<(usize, Vec<String>), String> {
     let mut extracted_files = 0usize;
     let mut sdk_dirs: BTreeSet<String> = BTreeSet::new();
+    let mut _pending_symlinks: Vec<(PathBuf, String)> = Vec::new();
 
     loop {
         let mut magic = [0u8; 6];
@@ -557,7 +618,15 @@ fn extract_cpio_stream<R: Read>(
                     .map_err(|e| format!("invalid UTF-8 symlink target: {e}"))?;
                 validate_symlink_target(out_dir, &rel, &target)?;
                 ensure_parent_dir(&dest)?;
-                create_symlink(&target, &dest)?;
+                #[cfg(unix)]
+                {
+                    create_symlink(&target, &dest)?;
+                }
+                #[cfg(not(unix))]
+                {
+                    let _ = create_symlink(&target, &dest);
+                    _pending_symlinks.push((dest, target));
+                }
                 extracted_files += 1;
             } else if is_reg {
                 ensure_parent_dir(&dest)?;
@@ -584,6 +653,9 @@ fn extract_cpio_stream<R: Read>(
             }
         }
     }
+
+    #[cfg(not(unix))]
+    materialize_pending_symlinks(&_pending_symlinks)?;
 
     Ok((extracted_files, sdk_dirs.into_iter().collect()))
 }
@@ -817,6 +889,18 @@ mod tests {
         })
         .unwrap_err();
         assert!(sym_err.contains("escapes extraction root"));
+
+        // Verify two-hop symlink materialization helper (used on Windows for .framework/Headers)
+        let mat_root = dir.join("mat_fw");
+        let hdr_dir = mat_root.join("Versions/A/Headers");
+        fs::create_dir_all(&hdr_dir).unwrap();
+        fs::write(hdr_dir.join("Cocoa.h"), b"// Cocoa\n").unwrap();
+        let pending = vec![
+            (mat_root.join("Headers"), "Versions/Current/Headers".to_string()),
+            (mat_root.join("Versions/Current"), "A".to_string()),
+        ];
+        materialize_pending_symlinks(&pending).unwrap();
+        assert!(mat_root.join("Headers/Cocoa.h").is_file());
 
         let _ = fs::remove_dir_all(&dir);
     }

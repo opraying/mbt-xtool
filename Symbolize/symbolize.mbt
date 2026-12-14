@@ -819,6 +819,73 @@ fn parse_atos_output(
 }
 
 ///|
+fn target_module_basename(binary_path : String) -> String {
+  let norm = binary_path.trim().to_owned().replace_all(old="\\", new="/")
+  let cleaned = if norm.has_suffix("/") && norm.length() > 1 {
+    slice_str(norm, 0, norm.length() - 1)
+  } else {
+    norm
+  }
+  let base = match cleaned.rev_find("/") {
+    Some(i) => slice_str(cleaned, i + 1, cleaned.length())
+    None => cleaned
+  }
+  base.trim().to_owned()
+}
+
+///|
+fn resolve_target_load_address_and_addrs(
+  parsed : Array[ParsedFrame],
+  binary_path : String,
+) -> (String?, Array[String]) {
+  let target_mod = target_module_basename(binary_path).to_lower()
+  if !target_mod.is_empty() {
+    let mut mod_load : String? = None
+    let mod_addrs : Array[String] = []
+    let seen : Map[String, Bool] = Map([])
+    let mut consistent = true
+    for p in parsed {
+      let m = p.frame.module_name.trim().to_lower()
+      if m == target_mod {
+        if p.load_addr is Some(la) {
+          match mod_load {
+            None => mod_load = Some(la)
+            Some(prev) => if prev != la { consistent = false }
+          }
+        }
+        if !p.frame.address.is_empty() && seen.get(p.frame.address) is None {
+          seen[p.frame.address] = true
+          mod_addrs.push(p.frame.address)
+        }
+      }
+    }
+    if consistent && !mod_addrs.is_empty() {
+      return (mod_load, mod_addrs)
+    }
+  }
+  let seen : Map[String, Bool] = Map([])
+  let all_addrs : Array[String] = []
+  for p in parsed {
+    if !p.frame.address.is_empty() && seen.get(p.frame.address) is None {
+      seen[p.frame.address] = true
+      all_addrs.push(p.frame.address)
+    }
+  }
+  (uniform_load_address(parsed), all_addrs)
+}
+
+///|
+pub fn extract_atos_target_context(
+  log_text : String,
+  binary_path : String,
+) -> (String?, Array[String]) {
+  resolve_target_load_address_and_addrs(
+    parse_crash_frames_internal(log_text),
+    binary_path,
+  )
+}
+
+///|
 fn uniform_load_address(parsed : Array[ParsedFrame]) -> String? {
   let mut common : String? = None
   for p in parsed {
@@ -925,13 +992,12 @@ pub async fn symbolize_log(
   }
   let resolved = match tool.kind {
     LlvmSymbolizer => resolve_batch_with_llvm(tool.path, bin, unique_addrs)
-    Atos =>
-      resolve_batch_with_atos(
-        tool.path,
-        bin,
-        uniform_load_address(parsed),
-        unique_addrs,
+    Atos => {
+      let (target_load, target_addrs) = resolve_target_load_address_and_addrs(
+        parsed, bin,
       )
+      resolve_batch_with_atos(tool.path, bin, target_load, target_addrs)
+    }
   }
   let out : Array[CrashFrame] = []
   for f in base_frames {

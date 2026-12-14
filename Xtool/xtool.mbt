@@ -306,6 +306,19 @@ pub async fn XtoolContext::build(
     IosArm64 | IosSimArm64 => self.manifest.apple.ios.min_os
     _ => ""
   }
+  let windows_subsystem = match target {
+    WindowsX86_64 | WindowsArm64 => {
+      let s = self.manifest.windows.subsystem.trim().to_lower()
+      if !s.is_empty() {
+        s.to_owned()
+      } else if self.manifest.windows.ui_backend.trim().to_lower() == "winui3" {
+        "windows"
+      } else {
+        ""
+      }
+    }
+    _ => ""
+  }
   let plan = @Build.BuildPlan::new(
     project_dir=self.project_dir,
     entry_pkg~,
@@ -314,6 +327,7 @@ pub async fn XtoolContext::build(
     min_os~,
     min_glibc=self.manifest.linux.min_glibc,
     android_min_sdk=self.manifest.android.min_sdk,
+    windows_subsystem~,
     stub_libs~,
     use_ccache=self.use_ccache,
   )
@@ -327,6 +341,164 @@ pub async fn XtoolContext::build(
     )
   }
   res
+}
+
+///|
+fn resolve_manifest_assets(
+  project_dir : String,
+  assets : Array[String],
+) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for raw in assets {
+    let trimmed = raw.trim().to_owned()
+    if trimmed.is_empty() {
+      continue
+    }
+    let clean_rel = trimmed
+      .replace_all(old="\\", new="/")
+      .trim_start(chars="/")
+      .trim_end(chars="/")
+      .to_owned()
+    if clean_rel.is_empty() || clean_rel == "." {
+      continue
+    }
+    let abs = if is_abs_path(trimmed) {
+      trimmed
+    } else {
+      join_path(project_dir, clean_rel)
+    }
+    let exists = (@CoreFfi.fs_is_dir(abs) catch { _ => false }) ||
+      (@CoreFfi.fs_is_file(abs) catch { _ => false })
+    if exists {
+      let rel = if is_abs_path(trimmed) { basename_str(abs) } else { clean_rel }
+      out.push((abs, rel))
+    }
+  }
+  out
+}
+
+///|
+fn plist_xml_escape(s : String) -> String {
+  let buf = StringBuilder()
+  for ch in s {
+    match ch {
+      '&' => buf.write_string("&amp;")
+      '<' => buf.write_string("&lt;")
+      '>' => buf.write_string("&gt;")
+      '"' => buf.write_string("&quot;")
+      '\'' => buf.write_string("&apos;")
+      _ => buf.write_char(ch)
+    }
+  }
+  buf.to_string()
+}
+
+///|
+fn write_plist_toml_value(
+  buf : StringBuilder,
+  val : @Manifest.TomlValue,
+) -> Unit {
+  match val {
+    TBool(b) =>
+      if b {
+        buf.write_string("  <true/>\n")
+      } else {
+        buf.write_string("  <false/>\n")
+      }
+    TStr(s) => buf.write_string("  <string>\{plist_xml_escape(s)}</string>\n")
+    TInt(n) => buf.write_string("  <integer>\{n}</integer>\n")
+    TArray(items) => {
+      buf.write_string("  <array>\n")
+      for item in items {
+        write_plist_toml_value(buf, item)
+      }
+      buf.write_string("  </array>\n")
+    }
+    TTable(tbl) => {
+      buf.write_string("  <dict>\n")
+      for k, v in tbl {
+        buf.write_string("    <key>\{plist_xml_escape(k)}</key>\n")
+        write_plist_toml_value(buf, v)
+      }
+      buf.write_string("  </dict>\n")
+    }
+  }
+}
+
+///|
+pub fn render_entitlements_plist(
+  cap_entitlements : Map[String, Bool],
+  extra_entitlements : Map[String, @Manifest.TomlValue],
+) -> String? {
+  let merged : Map[String, @Manifest.TomlValue] = Map([])
+  for k, v in cap_entitlements {
+    merged[k] = @Manifest.TBool(v)
+  }
+  for k, v in extra_entitlements {
+    merged[k] = v
+  }
+  if merged.is_empty() {
+    return None
+  }
+  let keys : Array[String] = merged.keys().collect()
+  keys.sort()
+  let buf = StringBuilder()
+  buf.write_string(
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n",
+  )
+  for k in keys {
+    if merged.get(k) is Some(v) {
+      buf.write_string("  <key>\{plist_xml_escape(k)}</key>\n")
+      write_plist_toml_value(buf, v)
+    }
+  }
+  buf.write_string("</dict>\n</plist>\n")
+  Some(buf.to_string())
+}
+
+///|
+fn copy_tree_for_stage(src : String, dst : String) -> Unit raise XtoolError {
+  let is_dir = @CoreFfi.fs_is_dir(src) catch { _ => false }
+  if is_dir {
+    @CoreFfi.fs_mkdir_all(dst) catch {
+      err => raise XtoolError("mkdir '\{dst}': \{err}")
+    }
+    let items = @CoreFfi.fs_list_dir(src) catch {
+      err => raise XtoolError("list '\{src}': \{err}")
+    }
+    for item in items {
+      copy_tree_for_stage(join_path(src, item), join_path(dst, item))
+    }
+  } else {
+    let is_file = @CoreFfi.fs_is_file(src) catch { _ => false }
+    if is_file {
+      @CoreFfi.fs_copy_file(src, dst, mode=420) catch {
+        err => raise XtoolError("copy asset '\{src}': \{err}")
+      }
+    }
+  }
+}
+
+///|
+fn resolve_holt_prebuilt_binary(raw_path : String, slug : String) -> String {
+  let norm = raw_path.replace_all(old="\\", new="/")
+  if (@CoreFfi.fs_is_file(norm) catch { _ => false }) {
+    return norm
+  }
+  if (@CoreFfi.fs_is_dir(norm) catch { _ => false }) {
+    let macos_exe = join_path(norm, "Contents/MacOS/\{slug}")
+    if (@CoreFfi.fs_is_file(macos_exe) catch { _ => false }) {
+      return macos_exe
+    }
+    let macos_dir = join_path(norm, "Contents/MacOS")
+    if (@CoreFfi.fs_is_dir(macos_dir) catch { _ => false }) {
+      let items = @CoreFfi.fs_list_dir(macos_dir) catch { _ => [] }
+      if !items.is_empty() {
+        return join_path(macos_dir, items[0])
+      }
+    }
+  }
+  norm
 }
 
 ///|
@@ -356,9 +528,192 @@ pub async fn XtoolContext::pack(
       None
     }
   }
-  let bres = self.build(target, release~, stub_libs~, quiet~)
+  let manifest_assets = resolve_manifest_assets(
+    self.project_dir,
+    self.manifest.app.assets,
+  )
   let tid = @Shim.target_id(target)
   let fmt_override = format.trim().to_owned().to_lower()
+
+  // Route `entry.model == "holt-guest"` to @Holt.inject_shell
+  if self.manifest.entry.model == "holt-guest" {
+    let family = @Shim.target_family(target)
+    let win_arch = if target == WindowsArm64 { "arm64" } else { "x64" }
+    let winappsdk_ver = if self.manifest.windows.winappsdk.trim().is_empty() {
+      "1.8"
+    } else {
+      self.manifest.windows.winappsdk.trim().to_owned()
+    }
+    let winappsdk_mode = if self.manifest.windows.winappsdk_mode
+      .trim()
+      .is_empty() {
+      "self-contained"
+    } else {
+      self.manifest.windows.winappsdk_mode.trim().to_owned()
+    }
+    let winappsdk_profile = if self.manifest.windows.winappsdk_profile
+      .trim()
+      .is_empty() {
+      "ui"
+    } else {
+      self.manifest.windows.winappsdk_profile.trim().to_owned()
+    }
+    let winappsdk_root : String? = if family == "windows" &&
+      self.manifest.windows.ui_backend.trim().to_lower() == "winui3" &&
+      winappsdk_mode != "framework-unpackaged" {
+      @Sdk.discover_winappsdk_dir(version=winappsdk_ver, arch=win_arch)
+    } else {
+      None
+    }
+    let mut built_target_dir = ""
+    let shell_binary = match self.manifest.entry.shell_prebuilt {
+      Some(pre) if !pre.trim().is_empty() => {
+        let p = if is_abs_path(pre) {
+          pre
+        } else {
+          join_path(self.project_dir, pre)
+        }
+        resolve_holt_prebuilt_binary(p, self.manifest.app.slug)
+      }
+      _ =>
+        match self.manifest.entry.shell_package {
+          Some(spkg) if !spkg.trim().is_empty() => {
+            let plan = @Build.BuildPlan::new(
+              project_dir=self.project_dir,
+              entry_pkg=spkg,
+              target~,
+              release~,
+              stub_libs~,
+              use_ccache=self.use_ccache,
+            )
+            let bres = @Build.execute_build(plan, self.xtool_exe, quiet~) catch {
+              err => raise XtoolError("Holt shell build failed: \{err}")
+            }
+            if !bres.ok {
+              raise XtoolError("Holt shell build failed: \{bres.error_msg}")
+            }
+            built_target_dir = bres.target_dir
+            bres.artifact_path
+          }
+          _ =>
+            raise XtoolError(
+              "holt-guest model requires [entry].shell_prebuilt or [entry].shell_package",
+            )
+        }
+    }
+    let guest_path : String? = match self.manifest.entry.guest {
+      Some(g) if !g.trim().is_empty() => {
+        let gp = if is_abs_path(g) { g } else { join_path(self.project_dir, g) }
+        if (@CoreFfi.fs_is_file(gp) catch { _ => false }) {
+          Some(gp)
+        } else {
+          None
+        }
+      }
+      _ => None
+    }
+    let boot_cand = join_path(self.project_dir, "boot.json")
+    let boot_json = if (@CoreFfi.fs_is_file(boot_cand) catch { _ => false }) {
+      @CoreFfi.fs_read_text(boot_cand) catch {
+        _ => "{}"
+      }
+    } else {
+      "{}"
+    }
+    let target_out = join_path(self.out_dir, tid)
+    let inject_spec = @Holt.ShellInjectSpec::new(
+      shell_binary~,
+      target=family,
+      app_name=self.manifest.app.name,
+      slug=self.manifest.app.slug,
+      bundle_id=self.manifest.app.id,
+      version=self.manifest.app.version,
+      boot_json~,
+      jsbundle_path=guest_path,
+      out_dir=target_out,
+      icon_png~,
+      format~,
+      skip_codesign~,
+      winappsdk_root~,
+      winappsdk_mode~,
+      winappsdk_profile~,
+      windows_min_os=self.manifest.windows.min_os,
+    )
+    let hres = @Holt.inject_shell(inject_spec) catch {
+      err => raise XtoolError("Pack holt-guest failed: \{err}")
+    }
+    return {
+      target: tid,
+      format: hres.format,
+      artifact_path: hres.artifact_path,
+      target_dir: built_target_dir,
+      sha256: hres.sha256,
+      slug: self.manifest.app.slug,
+      bundle_id: self.manifest.app.id,
+    }
+  }
+
+  // Compile Windows .res (icon + VS_VERSION_INFO) when llvm-rc & icon_png are available
+  let win_backend = self.manifest.windows.ui_backend.trim().to_lower()
+  let winappsdk_mode = if self.manifest.windows.winappsdk_mode.trim().is_empty() {
+    "self-contained"
+  } else {
+    self.manifest.windows.winappsdk_mode.trim().to_owned()
+  }
+  let win_res_stage = join_path(self.out_dir, ".win_res_stage_\{tid}")
+  let mut effective_stub_libs = stub_libs
+  let llvm_rc_path : String? = if target is WindowsX86_64 ||
+    target is WindowsArm64 {
+    @Build.discover_llvm_bin("llvm-rc") catch {
+      _ => None
+    }
+  } else {
+    None
+  }
+  if (target is WindowsX86_64 || target is WindowsArm64) &&
+    icon_png is Some(ipng) &&
+    !ipng.is_empty() &&
+    llvm_rc_path is Some(_) {
+    let rc_win_arch = if target == WindowsArm64 { "arm64" } else { "x64" }
+    let rc_spec = @Pack.WindowsPackSpec::new(
+      app_name=self.manifest.app.name,
+      slug=self.manifest.app.slug,
+      identity_name=self.manifest.app.id,
+      publisher=self.manifest.app.publisher,
+      publisher_display_name=self.manifest.app.publisher,
+      version=self.manifest.app.version,
+      arch=rc_win_arch,
+      binary_path="",
+      out_dir=self.out_dir,
+      dpi_awareness=self.manifest.windows.dpi_awareness,
+      utf8_codepage=self.manifest.windows.utf8_codepage,
+      icon_png=Some(ipng),
+      llvm_rc_path~,
+      min_os=self.manifest.windows.min_os,
+    )
+    let include_manifest = !(win_backend == "winui3" &&
+      winappsdk_mode == "self-contained")
+    let compiled_res = @Pack.compile_windows_res(
+      rc_spec,
+      win_res_stage,
+      include_manifest~,
+    ) catch {
+      _ => None
+    }
+    if compiled_res is Some(rp) && !rp.is_empty() {
+      let combined : Array[String] = []
+      for s in stub_libs {
+        combined.push(s)
+      }
+      combined.push(rp)
+      effective_stub_libs = combined
+    }
+  }
+  let bres = self.build(target, release~, stub_libs=effective_stub_libs, quiet~)
+  @CoreFfi.fs_remove_all(win_res_stage) catch {
+    _ => ()
+  }
+
   let pout : @Pack.PackOutput = match target {
     MacosArm64 | MacosX86_64 => {
       if !fmt_override.is_empty() &&
@@ -367,6 +722,29 @@ pub async fn XtoolContext::pack(
         raise XtoolError(
           "Unsupported macOS pack format '\{format}' (expected 'app')",
         )
+      }
+      let extra_plist_keys : Map[String, String] = Map([])
+      for k, v in caps.apple_plist_keys {
+        extra_plist_keys[k] = v
+      }
+      if !self.manifest.apple.macos.category.trim().is_empty() {
+        extra_plist_keys["LSApplicationCategoryType"] = self.manifest.apple.macos.category
+          .trim()
+          .to_owned()
+      }
+      let ent_stage = join_path(self.out_dir, ".entitlements_\{tid}.plist")
+      let ent_path : String? = match
+        render_entitlements_plist(caps.apple_entitlements, Map([])) {
+        Some(plist_xml) => {
+          @CoreFfi.fs_mkdir_all(self.out_dir) catch {
+            _ => ()
+          }
+          @CoreFfi.fs_write_text(ent_stage, plist_xml, mode=420) catch {
+            err => raise XtoolError("write macOS entitlements: \{err}")
+          }
+          Some(ent_stage)
+        }
+        None => None
       }
       let spec = @Pack.MacosPackSpec::new(
         app_name=self.manifest.app.name,
@@ -377,13 +755,22 @@ pub async fn XtoolContext::pack(
         min_macos_version=self.manifest.apple.macos.min_os,
         binary_path=bres.artifact_path,
         out_dir=join_path(self.out_dir, tid),
-        extra_plist_keys=caps.apple_plist_keys,
+        assets=manifest_assets,
+        extra_plist_keys~,
         icon_png~,
+        entitlements_plist=ent_path,
+        hardened_runtime=self.manifest.apple.macos.hardened_runtime,
         skip_codesign~,
       )
-      @Pack.pack_macos_app(spec) catch {
+      let res = @Pack.pack_macos_app(spec) catch {
         err => raise XtoolError("Pack macos failed: \{err}")
       }
+      if ent_path is Some(ep) {
+        @CoreFfi.fs_remove_all(ep) catch {
+          _ => ()
+        }
+      }
+      res
     }
     IosArm64 | IosSimArm64 => {
       let assets_car : String? = if self.manifest.apple.prebuilt_assets_car.is_empty() {
@@ -399,6 +786,23 @@ pub async fn XtoolContext::pack(
           None
         }
       }
+      let ent_stage = join_path(self.out_dir, ".entitlements_\{tid}.plist")
+      let ent_path : String? = match
+        render_entitlements_plist(
+          caps.apple_entitlements,
+          self.manifest.apple.ios.entitlements,
+        ) {
+        Some(plist_xml) => {
+          @CoreFfi.fs_mkdir_all(self.out_dir) catch {
+            _ => ()
+          }
+          @CoreFfi.fs_write_text(ent_stage, plist_xml, mode=420) catch {
+            err => raise XtoolError("write iOS entitlements: \{err}")
+          }
+          Some(ent_stage)
+        }
+        None => None
+      }
       let spec = @Pack.IosPackSpec::new(
         app_name=self.manifest.app.name,
         exec_name=self.manifest.app.slug,
@@ -413,9 +817,11 @@ pub async fn XtoolContext::pack(
         extra_plist_keys=caps.apple_plist_keys,
         icon_png~,
         prebuilt_assets_car=assets_car,
+        entitlements_plist=ent_path,
         skip_codesign~,
+        assets=manifest_assets,
       )
-      match fmt_override {
+      let res = match fmt_override {
         "ipa" | "ios-ipa" =>
           @Pack.pack_ios_ipa(spec) catch {
             err => raise XtoolError("Pack ios ipa failed: \{err}")
@@ -429,6 +835,12 @@ pub async fn XtoolContext::pack(
             "Unsupported iOS pack format '\{format}' (expected 'app' or 'ipa')",
           )
       }
+      if ent_path is Some(ep) {
+        @CoreFfi.fs_remove_all(ep) catch {
+          _ => ()
+        }
+      }
+      res
     }
     AndroidArm64 | AndroidX86_64 => {
       if !fmt_override.is_empty() &&
@@ -444,6 +856,25 @@ pub async fn XtoolContext::pack(
       } else {
         sanitize_android_id(self.manifest.android.application_id)
       }
+      let android_assets_stage = join_path(
+        self.out_dir,
+        ".android_assets_\{tid}",
+      )
+      let assets_dir : String? = if manifest_assets.is_empty() {
+        None
+      } else {
+        @CoreFfi.fs_remove_all(android_assets_stage) catch {
+          _ => ()
+        }
+        @CoreFfi.fs_mkdir_all(android_assets_stage) catch {
+          err => raise XtoolError("mkdir android assets stage: \{err}")
+        }
+        for pair in manifest_assets {
+          let (src, rel) = pair
+          copy_tree_for_stage(src, join_path(android_assets_stage, rel))
+        }
+        Some(android_assets_stage)
+      }
       let spec = @Pack.AndroidPackSpec::new(
         app_name=self.manifest.app.name,
         package_id=pkg_id,
@@ -457,10 +888,17 @@ pub async fn XtoolContext::pack(
         abi~,
         permissions=caps.android_permissions,
         icon_png~,
+        assets_dir~,
       )
-      @Pack.pack_android_apk(spec) catch {
+      let res = @Pack.pack_android_apk(spec) catch {
         err => raise XtoolError("Pack android failed: \{err}")
       }
+      if assets_dir is Some(ad) {
+        @CoreFfi.fs_remove_all(ad) catch {
+          _ => ()
+        }
+      }
+      res
     }
     LinuxX86_64 | LinuxArm64 => {
       let arch = if target == LinuxArm64 { "arm64" } else { "amd64" }
@@ -470,12 +908,14 @@ pub async fn XtoolContext::pack(
         app_name=self.manifest.app.name,
         exec_name=self.manifest.app.slug,
         binary_path=bres.artifact_path,
-        out_dir=join_path(self.out_dir, "linux"),
+        out_dir=join_path(self.out_dir, tid),
         version=self.manifest.app.version,
         arch~,
         desktop_id=self.manifest.app.id,
         categories=cats,
+        startup_wm_class=self.manifest.linux.startup_wm_class,
         icon_png~,
+        assets=manifest_assets,
       )
       let fmt = if fmt_override.is_empty() {
         if self.manifest.linux.formats.length() > 0 {
@@ -518,15 +958,6 @@ pub async fn XtoolContext::pack(
       } else {
         "CN=\{self.manifest.app.publisher}"
       }
-      let llvm_rc_path = @Build.discover_llvm_bin("llvm-rc") catch { _ => None }
-      let win_backend = self.manifest.windows.ui_backend.trim().to_lower()
-      let winappsdk_mode = if self.manifest.windows.winappsdk_mode
-        .trim()
-        .is_empty() {
-        "self-contained"
-      } else {
-        self.manifest.windows.winappsdk_mode.trim().to_owned()
-      }
       let winappsdk_profile = if self.manifest.windows.winappsdk_profile
         .trim()
         .is_empty() {
@@ -561,11 +992,12 @@ pub async fn XtoolContext::pack(
         version=self.manifest.app.version,
         arch=win_arch,
         binary_path=bres.artifact_path,
-        out_dir=join_path(self.out_dir, "windows"),
+        out_dir=join_path(self.out_dir, tid),
         capabilities=caps.windows_capabilities,
         dpi_awareness=self.manifest.windows.dpi_awareness,
         utf8_codepage=self.manifest.windows.utf8_codepage,
         icon_png~,
+        assets=manifest_assets,
         llvm_rc_path~,
         min_os=self.manifest.windows.min_os,
         winappsdk_root~,
@@ -573,7 +1005,9 @@ pub async fn XtoolContext::pack(
         winappsdk_profile~,
       )
       let fmt = if fmt_override.is_empty() {
-        if self.manifest.windows.formats.length() > 0 &&
+        if win_backend == "winui3" && winappsdk_mode == "framework" {
+          "msix"
+        } else if self.manifest.windows.formats.length() > 0 &&
           self.manifest.windows.formats[0].to_lower() == "msix" {
           "msix"
         } else {
@@ -612,6 +1046,7 @@ pub async fn XtoolContext::pack(
         out_dir=join_path(self.out_dir, "web"),
         title=self.manifest.app.name,
         icon_png~,
+        assets=manifest_assets,
       )
       @Pack.pack_web(spec) catch {
         err => raise XtoolError("Pack web failed: \{err}")

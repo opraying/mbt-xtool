@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn extract_atos_target_context(String, String) -> (String?, Array[String])
+
 pub fn format_symbolized_json(Array[CrashFrame]) -> String
 
 pub fn format_symbolized_text(Array[CrashFrame]) -> String

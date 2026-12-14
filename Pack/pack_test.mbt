@@ -1035,3 +1035,166 @@ test "pack_windows_zip self-contained winappsdk trims AI DLLs and embeds RT_MANI
 
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+test "DPI normalization, iOS hyphenated orientations, Windows framework-bootstrap & matrix guards, Linux StartupWMClass & wrapper, Android ELF guard" {
+  // 1. Windows DPI normalization
+  assert_eq(
+    @Pack.normalize_win32_dpi_awareness("per-monitor-v2"),
+    "PerMonitorV2",
+  )
+  assert_eq(@Pack.normalize_win32_dpi_awareness("per_monitor"), "PerMonitor")
+  assert_eq(@Pack.normalize_win32_dpi_awareness("system"), "System")
+  let base = "scratchpad/pack_contract_suite_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let pe_exe = "\{base}/app.exe"
+  @CoreFfi.fs_write_bytes(pe_exe, build_minimal_pe64_stub())
+  let win_man = @Pack.render_windows_manifest(
+    @Pack.WindowsPackSpec::new(
+      app_name="Contract Win",
+      binary_path=pe_exe,
+      out_dir="\{base}/win_out",
+      dpi_awareness="per-monitor-v2",
+    ),
+  )
+  assert_true(win_man.contains(">PerMonitorV2</dpiAwareness>"))
+
+  // 2. framework-bootstrap zip packages Bootstrap.dll cleanly without activatableClass
+  let rt = "\{base}/rt"
+  @CoreFfi.fs_mkdir_all(rt)
+  @CoreFfi.fs_write_text(
+    "\{rt}/AppxManifest.xml",
+    "<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"><Identity Name=\"Microsoft.WindowsAppRuntime.1.8\" Publisher=\"CN=Microsoft\" Version=\"8000.994.2142.0\" ProcessorArchitecture=\"x64\" /></Package>",
+  )
+  @CoreFfi.fs_write_bytes(
+    "\{rt}/Microsoft.WindowsAppRuntime.Bootstrap.dll",
+    b"MZ_BS",
+  )
+  @CoreFfi.fs_write_bytes("\{rt}/Microsoft.WindowsAppRuntime.dll", b"MZ_FULL")
+  let bs_zip = @Pack.pack_windows_zip(
+    @Pack.WindowsPackSpec::new(
+      app_name="Boot Demo",
+      slug="boot-demo",
+      binary_path=pe_exe,
+      out_dir="\{base}/win_bs",
+      winappsdk_root=Some(rt),
+      winappsdk_mode="framework-bootstrap",
+    ),
+  )
+  let bs_entries = parse_zip_central_entries(
+    @CoreFfi.fs_read_bytes(bs_zip.artifact_path),
+  )
+  assert_true(bs_entries.get("boot-demo.exe") is Some(_))
+  assert_true(
+    bs_entries.get("Microsoft.WindowsAppRuntime.Bootstrap.dll") is Some(_),
+  )
+  assert_true(bs_entries.get("Microsoft.WindowsAppRuntime.dll") is None)
+
+  // 3. Matrix validation rejects invalid winappsdk_mode x format combinations
+  let fw_zip_err = try {
+    let _ = @Pack.pack_windows_zip(
+      @Pack.WindowsPackSpec::new(
+        app_name="Bad",
+        binary_path=pe_exe,
+        out_dir="\{base}/bad1",
+        winappsdk_root=Some(rt),
+        winappsdk_mode="framework",
+      ),
+    )
+    ""
+  } catch {
+    @Pack.PackError(m) => m
+  }
+  assert_true(fw_zip_err.contains("framework"))
+
+  let bs_msix_err = try {
+    let _ = @Pack.pack_windows_msix(
+      @Pack.WindowsPackSpec::new(
+        app_name="Bad",
+        binary_path=pe_exe,
+        out_dir="\{base}/bad2",
+        winappsdk_root=Some(rt),
+        winappsdk_mode="framework-bootstrap",
+      ),
+    )
+    ""
+  } catch {
+    @Pack.PackError(m) => m
+  }
+  assert_true(bs_msix_err.contains("framework-bootstrap"))
+
+  // 4. iOS hyphenated orientations normalize to UIInterfaceOrientation*
+  let ios_plist = @Pack.render_ios_info_plist(
+    @Pack.IosPackSpec::new(
+      app_name="OrientApp",
+      bundle_id="dev.opraying.orient",
+      version="1.0.0",
+      binary_path=pe_exe,
+      out_dir="\{base}/ios",
+      orientations=["portrait", "landscape-left", "landscape-right"],
+    ),
+    [],
+  )
+  assert_true(
+    ios_plist.contains("<string>UIInterfaceOrientationPortrait</string>"),
+  )
+  assert_true(
+    ios_plist.contains("<string>UIInterfaceOrientationLandscapeLeft</string>"),
+  )
+  assert_true(
+    ios_plist.contains("<string>UIInterfaceOrientationLandscapeRight</string>"),
+  )
+
+  // 5. Linux StartupWMClass and extra_libs wrapper
+  let linux_bin = "\{base}/linux_bin"
+  let extra_so = "\{base}/libextra.so"
+  @CoreFfi.fs_write_bytes(linux_bin, b"ELF_BIN")
+  @CoreFfi.fs_write_bytes(extra_so, b"ELF_SO")
+  let lspec = @Pack.LinuxPackSpec::new(
+    package_name="wm-demo",
+    app_name="WM Demo",
+    binary_path=linux_bin,
+    out_dir="\{base}/linux",
+    version="1.0.0",
+    startup_wm_class="wm-demo-class",
+    extra_libs=[(extra_so, "libextra.so")],
+  )
+  assert_true(
+    @Pack.render_linux_desktop(lspec).contains("StartupWMClass=wm-demo-class"),
+  )
+  let deb_out = @Pack.pack_linux_deb(lspec)
+  assert_true(@CoreFfi.fs_is_file(deb_out.artifact_path))
+
+  // 6. Android ELF guard rejects ET_EXEC executable masquerading as .so
+  let exec_elf : FixedArray[Byte] = FixedArray::make(64, b'\x00')
+  exec_elf[0] = b'\x7f'
+  exec_elf[1] = b'E'
+  exec_elf[2] = b'L'
+  exec_elf[3] = b'F'
+  exec_elf[4] = b'\x02' // EI_CLASS = ELFCLASS64
+  exec_elf[5] = b'\x01' // EI_DATA = little endian
+  exec_elf[6] = b'\x01' // EI_VERSION = 1
+  exec_elf[16] = b'\x02' // ET_EXEC = 2
+  exec_elf[18] = b'\xb7' // EM_AARCH64 = 183
+  let bad_so = "\{base}/not_shared.so"
+  @CoreFfi.fs_write_bytes(bad_so, Bytes::from_array(exec_elf))
+  let droid_err = try {
+    let _ = @Pack.pack_android_apk(
+      @Pack.AndroidPackSpec::new(
+        app_name="BadElf",
+        package_id="dev.opraying.badelf",
+        lib_slug="badelf",
+        native_lib_path=bad_so,
+        out_dir="\{base}/droid",
+      ),
+    )
+    ""
+  } catch {
+    @Pack.PackError(m) => m
+  }
+  assert_true(droid_err.contains("ET_DYN"))
+
+  @CoreFfi.fs_remove_all(base)
+}

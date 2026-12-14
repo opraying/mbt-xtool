@@ -507,6 +507,55 @@ pub fn fs_list_dir(path : String) -> Array[String] raise CoreError {
 }
 
 ///|
+#derive(Debug, Eq)
+pub(all) struct ElfInspectInfo {
+  is_elf : Bool
+  is_shared : Bool
+  machine : Int32
+  has_native_activity_on_create : Bool
+}
+
+///|
+pub fn fs_rename(src : String, dst : String) -> Unit raise CoreError {
+  let req = Json::object({
+    "op": Json::string("rename"),
+    "src": Json::string(src),
+    "dst": Json::string(dst),
+  })
+  call_json_ffi(c_xtool_fs_op, req.stringify()) |> ignore
+}
+
+///|
+pub fn fs_extract_zip(
+  zip_path : String,
+  out_dir : String,
+) -> Unit raise CoreError {
+  let req = Json::object({
+    "op": Json::string("extract_zip"),
+    "zip_path": Json::string(zip_path),
+    "out_dir": Json::string(out_dir),
+  })
+  call_json_ffi(c_xtool_fs_op, req.stringify()) |> ignore
+}
+
+///|
+pub fn inspect_elf(path : String) -> ElfInspectInfo raise CoreError {
+  let req = Json::object({
+    "op": Json::string("inspect_elf"),
+    "path": Json::string(path),
+  })
+  let obj = call_json_ffi(c_xtool_fs_op, req.stringify())
+  {
+    is_elf: get_bool_field(obj, "is_elf"),
+    is_shared: get_bool_field(obj, "is_shared"),
+    machine: get_int_field(obj, "machine").to_int(),
+    has_native_activity_on_create: get_bool_field(
+      obj, "has_native_activity_on_create",
+    ),
+  }
+}
+
+///|
 pub fn exec(
   program : String,
   args : Array[String],

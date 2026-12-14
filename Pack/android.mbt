@@ -506,6 +506,36 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
     )
   }
 
+  let elf_info = @CoreFfi.inspect_elf(spec.native_lib_path) catch {
+    err =>
+      raise PackError("inspect Android ELF '\{spec.native_lib_path}': \{err}")
+  }
+  if elf_info.is_elf {
+    if !elf_info.is_shared {
+      raise PackError(
+        "Android native library '\{spec.native_lib_path}' must be an ELF shared object (-shared, ET_DYN), not an executable binary",
+      )
+    }
+    let expected_machine = if abi == "arm64-v8a" {
+      183
+    } else if abi == "x86_64" {
+      62
+    } else {
+      0
+    }
+    if expected_machine != 0 && elf_info.machine != expected_machine {
+      raise PackError(
+        "Android native library ELF arch mismatch for abi '\{abi}': expected e_machine=\{expected_machine}, got \{elf_info.machine}",
+      )
+    }
+    if spec.activity_name == "android.app.NativeActivity" &&
+      !elf_info.has_native_activity_on_create {
+      raise PackError(
+        "Android NativeActivity requires '\{spec.native_lib_path}' to export ANativeActivity_onCreate",
+      )
+    }
+  }
+
   let tools = discover_android_tools(spec)
   @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
     err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
