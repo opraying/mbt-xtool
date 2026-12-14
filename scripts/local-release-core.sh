@@ -57,8 +57,8 @@ echo "==> Building xtool_core archives for $TAG -> $OUT_DIR"
 cd "$RUST_DIR"
 
 for pair in \
-  "aarch64-apple-darwin:libxtool_core-macos-arm64.a" \
-  "x86_64-apple-darwin:libxtool_core-macos-x86_64.a"; do
+  "aarch64-apple-darwin:xtool_core-macos-arm64.tar.gz" \
+  "x86_64-apple-darwin:xtool_core-macos-x86_64.tar.gz"; do
   triple="${pair%%:*}"
   asset="${pair##*:}"
   if command -v rustup >/dev/null 2>&1; then
@@ -66,13 +66,13 @@ for pair in \
   fi
   echo "--> cargo build --release --target $triple"
   cargo build --release --target "$triple"
-  cp "target/$triple/release/libxtool_core.a" "$OUT_DIR/$asset"
+  tar -C "target/$triple/release" -czf "$OUT_DIR/$asset" libxtool_core.a
 done
 
 if [ "$SKIP_LINUX" -eq 0 ] && command -v cargo-zigbuild >/dev/null 2>&1; then
   for pair in \
-    "x86_64-unknown-linux-gnu.2.28:libxtool_core-linux-x86_64.a" \
-    "aarch64-unknown-linux-gnu.2.28:libxtool_core-linux-arm64.a"; do
+    "x86_64-unknown-linux-gnu.2.28:xtool_core-linux-x86_64.tar.gz" \
+    "aarch64-unknown-linux-gnu.2.28:xtool_core-linux-arm64.tar.gz"; do
     zig_triple="${pair%%:*}"
     asset="${pair##*:}"
     base_triple="${zig_triple%%.*}"
@@ -81,37 +81,43 @@ if [ "$SKIP_LINUX" -eq 0 ] && command -v cargo-zigbuild >/dev/null 2>&1; then
     fi
     echo "--> cargo zigbuild --release --target $zig_triple"
     cargo zigbuild --release --target "$zig_triple"
-    cp "target/$base_triple/release/libxtool_core.a" "$OUT_DIR/$asset"
+    tar -C "target/$base_triple/release" -czf "$OUT_DIR/$asset" libxtool_core.a
   done
 elif [ "$SKIP_LINUX" -eq 0 ]; then
   echo "note: cargo-zigbuild not found; skipped Linux targets" >&2
 fi
 
 if [ -n "$EXTRA_WIN_LIB" ]; then
-  cp "$EXTRA_WIN_LIB" "$OUT_DIR/xtool_core-windows-x86_64.lib"
+  win_stage="$OUT_DIR/.win-stage"
+  mkdir -p "$win_stage"
+  cp "$EXTRA_WIN_LIB" "$win_stage/xtool_core.lib"
+  tar -C "$win_stage" -czf "$OUT_DIR/xtool_core-windows-x86_64.tar.gz" xtool_core.lib
+  rm -rf "$win_stage"
 fi
 
 cd "$OUT_DIR"
 rm -f SHA256SUMS.txt
 if command -v shasum >/dev/null 2>&1; then
-  shasum -a 256 libxtool_core-*.a $( [ -f xtool_core-windows-x86_64.lib ] && echo xtool_core-windows-x86_64.lib ) > SHA256SUMS.txt
+  shasum -a 256 xtool_core-*.tar.gz > SHA256SUMS.txt
 else
-  sha256sum libxtool_core-*.a $( [ -f xtool_core-windows-x86_64.lib ] && echo xtool_core-windows-x86_64.lib ) > SHA256SUMS.txt
+  sha256sum xtool_core-*.tar.gz > SHA256SUMS.txt
 fi
 
 echo "==> Checksums ($OUT_DIR/SHA256SUMS.txt):"
 cat SHA256SUMS.txt
 
 if [ "$UPLOAD" -eq 1 ]; then
-  if gh release view "$TAG" >/dev/null 2>&1; then
-    gh release upload "$TAG" libxtool_core-*.a $( [ -f xtool_core-windows-x86_64.lib ] && echo xtool_core-windows-x86_64.lib ) SHA256SUMS.txt --clobber
-  else
-    gh release create "$TAG" libxtool_core-*.a $( [ -f xtool_core-windows-x86_64.lib ] && echo xtool_core-windows-x86_64.lib ) SHA256SUMS.txt \
+  if ! gh release view "$TAG" >/dev/null 2>&1; then
+    gh release create "$TAG" SHA256SUMS.txt \
       --title "xtool_core $TAG" \
-      --notes "Prebuilt xtool_core static archives for $TAG."
+      --notes "Prebuilt xtool_core static archives (.tar.gz) for $TAG."
   fi
+  for f in xtool_core-*.tar.gz SHA256SUMS.txt; do
+    echo "--> uploading $f"
+    gh release upload "$TAG" "$f" --clobber
+  done
 else
   echo ""
   echo "To upload:"
-  echo "  cd \"$OUT_DIR\" && gh release create \"$TAG\" libxtool_core-*.a SHA256SUMS.txt --title \"xtool_core $TAG\" --notes \"Prebuilt xtool_core static archives for $TAG.\""
+  echo "  cd \"$OUT_DIR\" && gh release create \"$TAG\" SHA256SUMS.txt --title \"xtool_core $TAG\" && for f in xtool_core-*.tar.gz; do gh release upload \"$TAG\" \"\$f\" --clobber; done"
 fi

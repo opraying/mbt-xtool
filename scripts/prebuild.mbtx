@@ -423,7 +423,8 @@ async fn resolve_prebuilt_from_manifest(
   if file_name == "" {
     return None
   }
-  let expected_sha = json_str(entry, "sha256")
+  let archive_name = json_str(entry, "archive")
+  let expected_sha = trim(json_str(entry, "sha256")).to_lower()
   let cache_base = match trim(host.getenv("MBT_XTOOL_CACHE_DIR")) {
     "" =>
       if host.home != "" {
@@ -435,14 +436,30 @@ async fn resolve_prebuilt_from_manifest(
   }
   let cache_dir = join([cache_base, core_tag, target])
   let cache_path = join([cache_dir, file_name])
+  let sha_marker = join([cache_dir, ".sha256"])
   if exists(cache_path) {
-    if verify_sha256(host.platform, cache_path, expected_sha) {
+    let cache_ok = if archive_name != "" {
+      if expected_sha == "" {
+        true
+      } else {
+        match read_text(sha_marker) {
+          Some(m) => trim(m).to_lower() == expected_sha
+          None => false
+        }
+      }
+    } else {
+      verify_sha256(host.platform, cache_path, expected_sha)
+    }
+    if cache_ok {
       return Some(cache_path)
     }
     eprintln(
       "[opraying/xtool] cached \{file_name} failed sha256 check; re-downloading",
     )
     @fs.remove(cache_path, allow_missing=true) catch {
+      _ => ()
+    }
+    @fs.remove(sha_marker, allow_missing=true) catch {
       _ => ()
     }
   }
@@ -452,8 +469,9 @@ async fn resolve_prebuilt_from_manifest(
   @fs.mkdir(cache_dir, recursive=true, allow_existing=true) catch {
     _ => return None
   }
-  let url = "\{base_url}/\{file_name}"
-  let tmp_path = cache_path + ".tmp"
+  let download_name = if archive_name != "" { archive_name } else { file_name }
+  let url = "\{base_url}/\{download_name}"
+  let tmp_path = join([cache_dir, download_name + ".tmp"])
   @fs.remove(tmp_path, allow_missing=true) catch {
     _ => ()
   }
@@ -485,8 +503,27 @@ async fn resolve_prebuilt_from_manifest(
     }
     return None
   }
-  @fs.rename(tmp_path, cache_path, replace=true) catch {
-    _ => return None
+  if archive_name != "" {
+    @fs.remove(cache_path, allow_missing=true) catch {
+      _ => ()
+    }
+    let (untar_code, _) = run_capture("tar", ["-xzf", tmp_path, "-C", cache_dir])
+    @fs.remove(tmp_path, allow_missing=true) catch {
+      _ => ()
+    }
+    if untar_code != 0 || !exists(cache_path) {
+      eprintln("[opraying/xtool] failed to extract \{download_name}")
+      return None
+    }
+    if expected_sha != "" {
+      @fs.write_text(sha_marker, expected_sha + "\n") catch {
+        _ => ()
+      }
+    }
+  } else {
+    @fs.rename(tmp_path, cache_path, replace=true) catch {
+      _ => return None
+    }
   }
   Some(cache_path)
 }

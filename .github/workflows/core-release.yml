@@ -23,27 +23,27 @@ jobs:
           - triple: macos-arm64
             os: macos-15
             rust_target: aarch64-apple-darwin
-            asset: libxtool_core-macos-arm64.a
+            asset: xtool_core-macos-arm64.tar.gz
             method: cargo
           - triple: macos-x86_64
             os: macos-15
             rust_target: x86_64-apple-darwin
-            asset: libxtool_core-macos-x86_64.a
+            asset: xtool_core-macos-x86_64.tar.gz
             method: cargo
           - triple: linux-x86_64
             os: ubuntu-24.04
             rust_target: x86_64-unknown-linux-gnu.2.28
-            asset: libxtool_core-linux-x86_64.a
+            asset: xtool_core-linux-x86_64.tar.gz
             method: zigbuild
           - triple: linux-arm64
             os: ubuntu-24.04
             rust_target: aarch64-unknown-linux-gnu.2.28
-            asset: libxtool_core-linux-arm64.a
+            asset: xtool_core-linux-arm64.tar.gz
             method: zigbuild
           - triple: windows-x86_64
             os: windows-2022
             rust_target: x86_64-pc-windows-msvc
-            asset: xtool_core-windows-x86_64.lib
+            asset: xtool_core-windows-x86_64.tar.gz
             method: msvc
     runs-on: ${{ matrix.os }}
     name: xtool_core (${{ matrix.triple }})
@@ -76,7 +76,7 @@ jobs:
         run: |
           cargo build --release --target "${{ matrix.rust_target }}"
           mkdir -p "$GITHUB_WORKSPACE/dist-core"
-          cp "target/${{ matrix.rust_target }}/release/libxtool_core.a" "$GITHUB_WORKSPACE/dist-core/${{ matrix.asset }}"
+          tar -C "target/${{ matrix.rust_target }}/release" -czf "$GITHUB_WORKSPACE/dist-core/${{ matrix.asset }}" libxtool_core.a
 
       - name: Build xtool_core (Linux glibc 2.28 via zigbuild)
         if: matrix.method == 'zigbuild'
@@ -87,7 +87,7 @@ jobs:
           base_target="${base_target%%.*}"
           cargo zigbuild --release --target "${{ matrix.rust_target }}"
           mkdir -p "$GITHUB_WORKSPACE/dist-core"
-          cp "target/$base_target/release/libxtool_core.a" "$GITHUB_WORKSPACE/dist-core/${{ matrix.asset }}"
+          tar -C "target/$base_target/release" -czf "$GITHUB_WORKSPACE/dist-core/${{ matrix.asset }}" libxtool_core.a
 
       - name: Build xtool_core (Windows MSVC +crt-static)
         if: matrix.method == 'msvc'
@@ -98,7 +98,7 @@ jobs:
         run: |
           cargo build --release --target ${{ matrix.rust_target }}
           New-Item -ItemType Directory -Force "$env:GITHUB_WORKSPACE/dist-core" | Out-Null
-          Copy-Item "target/${{ matrix.rust_target }}/release/xtool_core.lib" "$env:GITHUB_WORKSPACE/dist-core/${{ matrix.asset }}"
+          tar -C "target/${{ matrix.rust_target }}/release" -czf "$env:GITHUB_WORKSPACE/dist-core/${{ matrix.asset }}" xtool_core.lib
 
       - uses: actions/upload-artifact@v4
         with:
@@ -123,14 +123,14 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           cd dist-all
-          sha256sum libxtool_core-*.a xtool_core-*.lib > SHA256SUMS.txt
+          sha256sum xtool_core-*.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" libxtool_core-*.a xtool_core-*.lib SHA256SUMS.txt \
-              --repo "${{ github.repository }}" --clobber
-          else
-            gh release create "$TAG" libxtool_core-*.a xtool_core-*.lib SHA256SUMS.txt \
+          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release create "$TAG" SHA256SUMS.txt \
               --repo "${{ github.repository }}" \
               --title "xtool_core $TAG" \
-              --notes "Prebuilt xtool_core static archives for $TAG."
+              --notes "Prebuilt xtool_core static archives (.tar.gz) for $TAG."
           fi
+          for f in xtool_core-*.tar.gz SHA256SUMS.txt; do
+            gh release upload "$TAG" "$f" --repo "${{ github.repository }}" --clobber
+          done
