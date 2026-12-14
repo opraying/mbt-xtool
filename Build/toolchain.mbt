@@ -532,6 +532,27 @@ pub async fn discover_host_linux_cc() -> String? {
 }
 
 ///|
+/// Discovers native `(cc_bin, ar_bin)` on a Windows host (`cl`+`lib` MSVC first, then `clang`/`gcc`).
+pub async fn discover_host_windows_cc() -> (String, String)? {
+  if find_in_path("cl") is Some(cl) {
+    let lib_bin = find_in_path("lib").unwrap_or("lib.exe")
+    return Some((cl, lib_bin))
+  }
+  if find_in_path("clang") is Some(clang) {
+    let ar_bin = match find_in_path("llvm-ar") {
+      Some(a) => a
+      None => find_in_path("ar").unwrap_or("llvm-ar.exe")
+    }
+    return Some((clang, ar_bin))
+  }
+  if find_in_path("gcc") is Some(gcc) {
+    let ar_bin = find_in_path("ar").unwrap_or("ar.exe")
+    return Some((gcc, ar_bin))
+  }
+  None
+}
+
+///|
 /// Discovers `ccache` binary via `CCACHE`, `PATH`, or standard install prefixes.
 pub async fn discover_ccache() -> String? {
   match @env.get_env_var("CCACHE") {

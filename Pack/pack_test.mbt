@@ -24,18 +24,95 @@ test "render_macos_info_plist includes bundle metadata and escaped usage descrip
 }
 
 ///|
+fn write_u32_le_buf(buf : FixedArray[Byte], off : Int32, v : UInt32) -> Unit {
+  buf[off] = (v & 0xFFU).to_byte()
+  buf[off + 1] = ((v >> 8) & 0xFFU).to_byte()
+  buf[off + 2] = ((v >> 16) & 0xFFU).to_byte()
+  buf[off + 3] = ((v >> 24) & 0xFFU).to_byte()
+}
+
+///|
+fn write_u64_le_buf(buf : FixedArray[Byte], off : Int32, v : UInt64) -> Unit {
+  write_u32_le_buf(buf, off, (v & 0xFFFFFFFFUL).to_uint())
+  write_u32_le_buf(buf, off + 4, ((v >> 32) & 0xFFFFFFFFUL).to_uint())
+}
+
+///|
+fn write_ascii_buf(buf : FixedArray[Byte], off : Int32, s : String) -> Unit {
+  for i = 0; i < s.length(); i = i + 1 {
+    buf[off + i] = s[i].to_byte()
+  }
+}
+
+///|
+/// Builds a minimal 16KB page-aligned arm64 Mach-O executable for cross-host testing.
+fn build_minimal_macho_stub() -> Bytes {
+  let size = 16384
+  let buf : FixedArray[Byte] = FixedArray::make(size, b'\x00')
+  write_u32_le_buf(buf, 0, 0xFEEDFACFU)
+  write_u32_le_buf(buf, 4, 0x0100000CU) // CPU_TYPE_ARM64
+  write_u32_le_buf(buf, 12, 2U) // MH_EXECUTE
+  write_u32_le_buf(buf, 16, 4U) // ncmds (__PAGEZERO, __TEXT, __LINKEDIT, LC_BUILD_VERSION)
+  write_u32_le_buf(buf, 20, 320U) // sizeofcmds (72 + 152 + 72 + 24)
+  write_u32_le_buf(buf, 24, 0x00200085U)
+  // __PAGEZERO (off 32, size 72)
+  write_u32_le_buf(buf, 32, 0x19U)
+  write_u32_le_buf(buf, 36, 72U)
+  write_ascii_buf(buf, 40, "__PAGEZERO")
+  write_u64_le_buf(buf, 64, 0x100000000UL)
+  // __TEXT (off 104, size 152 = 72 + 80)
+  write_u32_le_buf(buf, 104, 0x19U)
+  write_u32_le_buf(buf, 108, 152U)
+  write_ascii_buf(buf, 112, "__TEXT")
+  write_u64_le_buf(buf, 128, 0x100000000UL)
+  write_u64_le_buf(buf, 136, 0x4000UL)
+  write_u64_le_buf(buf, 152, 0x4000UL)
+  write_u32_le_buf(buf, 160, 5U)
+  write_u32_le_buf(buf, 164, 5U)
+  write_u32_le_buf(buf, 168, 1U) // nsects = 1
+  // section_64 __text (off 176, size 80)
+  write_ascii_buf(buf, 176, "__text")
+  write_ascii_buf(buf, 192, "__TEXT")
+  write_u64_le_buf(buf, 208, 0x100001000UL)
+  write_u64_le_buf(buf, 216, 4UL)
+  write_u32_le_buf(buf, 224, 0x1000U)
+  write_u32_le_buf(buf, 228, 2U)
+  write_u32_le_buf(buf, 240, 0x80000400U)
+  // __LINKEDIT (off 256, size 72)
+  write_u32_le_buf(buf, 256, 0x19U)
+  write_u32_le_buf(buf, 260, 72U)
+  write_ascii_buf(buf, 264, "__LINKEDIT")
+  write_u64_le_buf(buf, 280, 0x100004000UL)
+  write_u64_le_buf(buf, 288, 0x4000UL)
+  write_u64_le_buf(buf, 296, 0x4000UL)
+  write_u32_le_buf(buf, 312, 1U)
+  write_u32_le_buf(buf, 316, 1U)
+  // LC_BUILD_VERSION (off 328, size 24)
+  write_u32_le_buf(buf, 328, 0x32U)
+  write_u32_le_buf(buf, 332, 24U)
+  write_u32_le_buf(buf, 336, 1U)
+  write_u32_le_buf(buf, 340, 0x000D0000U)
+  write_u32_le_buf(buf, 344, 0x000E0000U)
+  // ARM64 ret at 0x1000
+  write_u32_le_buf(buf, 0x1000, 0xD65F03C0U)
+  Bytes::from_array(buf)
+}
+
+///|
 test "pack_macos_app creates signed .app bundle in scratchpad" {
   let base = "scratchpad/pack_macos_test"
   @CoreFfi.fs_remove_all(base)
   @CoreFfi.fs_mkdir_all(base)
 
-  // Compile a tiny valid Mach-O executable using clang or copy /bin/echo?
-  // Copying /bin/echo? On macOS /bin/echo is SIP-protected/signed; let's compile a 2-line C binary if cc exists, else copy.
-  let c_src = "\{base}/hello.c"
   let bin_path = "\{base}/hello_bin"
-  @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
-  let cc_res = @CoreFfi.exec("cc", [c_src, "-o", bin_path])
-  assert_eq(cc_res.exit_code, 0)
+  if @CoreFfi.fs_is_file("/usr/bin/codesign") {
+    let c_src = "\{base}/hello.c"
+    @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
+    let cc_res = @CoreFfi.exec("cc", [c_src, "-o", bin_path])
+    assert_eq(cc_res.exit_code, 0)
+  } else {
+    @CoreFfi.fs_write_bytes(bin_path, build_minimal_macho_stub())
+  }
 
   let asset_file = "\{base}/config.txt"
   @CoreFfi.fs_write_text(asset_file, "theme=dark\n")
@@ -68,12 +145,14 @@ test "pack_macos_app creates signed .app bundle in scratchpad" {
     "APPL????",
   )
 
-  let verify = @CoreFfi.exec("codesign", [
-    "--verify",
-    "--strict",
-    out.artifact_path,
-  ])
-  assert_eq(verify.exit_code, 0)
+  if @CoreFfi.fs_is_file("/usr/bin/codesign") {
+    let verify = @CoreFfi.exec("codesign", [
+      "--verify",
+      "--strict",
+      out.artifact_path,
+    ])
+    assert_eq(verify.exit_code, 0)
+  }
   @CoreFfi.fs_remove_all(base)
 }
 
@@ -121,7 +200,12 @@ test "pack_android_apk builds 16KB aligned signed APK when Android SDK is presen
     keystore_cache_dir=Some(ks_cache),
   )
 
-  let tools = @Pack.discover_android_tools(spec)
+  let tools = @Pack.discover_android_tools(spec) catch {
+    _ => {
+      @CoreFfi.fs_remove_all(base)
+      return
+    }
+  }
   let out = @Pack.pack_android_apk(spec)
   assert_eq(out.format, "android-apk")
   assert_true(@CoreFfi.fs_is_file(out.artifact_path))
@@ -241,7 +325,16 @@ test "route_symbol_to_soname and generate_linux_micro_stubs" {
     out_dir,
     "x86_64",
     "",
-  )
+  ) catch {
+    err => {
+      let msg = "\{err}"
+      if msg.contains("llvm-ifs not found") {
+        @CoreFfi.fs_remove_all(base)
+        return
+      }
+      fail(msg)
+    }
+  }
   assert_true(stubs.contains("\{out_dir}/libgtk-4.so.1"))
   assert_true(stubs.contains("\{out_dir}/libgobject-2.0.so.0"))
   assert_true(stubs.contains("\{out_dir}/libglib-2.0.so.0"))
@@ -470,16 +563,30 @@ test "windows manifest, rc, compile_windows_res, pack_windows_zip, and pack_wind
   assert_true(msix_entries.get("Assets/Square150x150Logo.png") is Some(_))
   assert_true(msix_entries.get("Assets/Square44x44Logo.png") is Some(_))
 
-  let blockmap_res = @CoreFfi.exec("unzip", [
-    "-p",
-    msix_out.artifact_path,
-    "AppxBlockMap.xml",
-  ])
-  assert_eq(blockmap_res.exit_code, 0)
-  assert_true(
-    blockmap_res.stdout.contains("Name=\"demo-win.exe\" Size=\"70000\""),
-  )
-  assert_true(blockmap_res.stdout.contains("<Block Hash=\""))
+  let blockmap_xml = try {
+    let r = @CoreFfi.exec("unzip", [
+      "-p",
+      msix_out.artifact_path,
+      "AppxBlockMap.xml",
+    ])
+    assert_eq(r.exit_code, 0)
+    r.stdout
+  } catch {
+    _ => {
+      let ps =
+        $|Add-Type -AssemblyName System.IO.Compression.FileSystem
+        $|$z=[System.IO.Compression.ZipFile]::OpenRead('\{msix_out.artifact_path}')
+        $|$r=New-Object IO.StreamReader($z.GetEntry('AppxBlockMap.xml').Open())
+        $|$r.ReadToEnd()
+        $|$r.Close()
+        $|$z.Dispose()
+      let r = @CoreFfi.exec("powershell", ["-NoProfile", "-Command", ps])
+      assert_eq(r.exit_code, 0)
+      r.stdout
+    }
+  }
+  assert_true(blockmap_xml.contains("Name=\"demo-win.exe\" Size=\"70000\""))
+  assert_true(blockmap_xml.contains("<Block Hash=\""))
   @CoreFfi.fs_remove_all(base)
 }
 
@@ -640,11 +747,15 @@ test "icon_png integration across macOS, Android, and Web packagers" {
   @CoreFfi.fs_write_bytes(icon_png, test_png_bytes)
 
   // macOS
-  let c_src = "\{base}/hello.c"
   let bin_path = "\{base}/hello_mac"
-  @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
-  let cc_res = @CoreFfi.exec("cc", [c_src, "-o", bin_path])
-  assert_eq(cc_res.exit_code, 0)
+  if @CoreFfi.fs_is_file("/usr/bin/codesign") {
+    let c_src = "\{base}/hello.c"
+    @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
+    let cc_res = @CoreFfi.exec("cc", [c_src, "-o", bin_path])
+    assert_eq(cc_res.exit_code, 0)
+  } else {
+    @CoreFfi.fs_write_bytes(bin_path, build_minimal_macho_stub())
+  }
   let mac_spec = @Pack.MacosPackSpec::new(
     app_name="IconMac",
     bundle_id="dev.opraying.iconmac",
@@ -664,12 +775,14 @@ test "icon_png integration across macOS, Android, and Web packagers" {
   )
   assert_true(mac_plist.contains("<key>CFBundleIconFile</key>"))
   assert_true(mac_plist.contains("<string>iconmac.icns</string>"))
-  let verify_mac = @CoreFfi.exec("codesign", [
-    "--verify",
-    "--strict",
-    mac_out.artifact_path,
-  ])
-  assert_eq(verify_mac.exit_code, 0)
+  if @CoreFfi.fs_is_file("/usr/bin/codesign") {
+    let verify_mac = @CoreFfi.exec("codesign", [
+      "--verify",
+      "--strict",
+      mac_out.artifact_path,
+    ])
+    assert_eq(verify_mac.exit_code, 0)
+  }
 
   // Android
   let dummy_so = "\{base}/libicondroid.so"
@@ -685,17 +798,25 @@ test "icon_png integration across macOS, Android, and Web packagers" {
   )
   let droid_xml = @Pack.render_android_manifest(droid_spec)
   assert_true(droid_xml.contains("android:icon=\"@mipmap/ic_launcher\""))
-  let droid_out = @Pack.pack_android_apk(droid_spec)
-  let apk_entries = parse_zip_central_entries(
-    @CoreFfi.fs_read_bytes(droid_out.artifact_path),
-  )
-  let mut has_mipmap_icon = false
-  for k in apk_entries.keys() {
-    if k.contains("ic_launcher.png") {
-      has_mipmap_icon = true
-    }
+  let has_android = try {
+    ignore(@Pack.discover_android_tools(droid_spec))
+    true
+  } catch {
+    _ => false
   }
-  assert_true(has_mipmap_icon)
+  if has_android {
+    let droid_out = @Pack.pack_android_apk(droid_spec)
+    let apk_entries = parse_zip_central_entries(
+      @CoreFfi.fs_read_bytes(droid_out.artifact_path),
+    )
+    let mut has_mipmap_icon = false
+    for k in apk_entries.keys() {
+      if k.contains("ic_launcher.png") {
+        has_mipmap_icon = true
+      }
+    }
+    assert_true(has_mipmap_icon)
+  }
 
   // Web
   let js_path = "\{base}/app.js"

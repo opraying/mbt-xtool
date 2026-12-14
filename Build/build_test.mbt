@@ -150,8 +150,12 @@ test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
 ///|
 async test "toolchain discovery smoke checks" {
   // On macOS host we expect CommandLineTools/Xcode clang + SDK to be discoverable.
-  let apple = @Build.discover_apple_cc()
-  assert_true(apple is Some(_))
+  if @CoreFfi.fs_is_file("/usr/bin/xcrun") {
+    let apple = @Build.discover_apple_cc()
+    assert_true(apple is Some(_))
+  } else {
+    let _ = @Build.discover_apple_cc()
+  }
 
   // Verify resolve_moon_work respects MOON_WORK=off when running under moon test.
   if @env.get_env_var("MOON_WORK") == Some("off") {
@@ -160,8 +164,10 @@ async test "toolchain discovery smoke checks" {
     let _ = @Build.resolve_moon_work(".")
   }
 
-  // Verify zig / llvm / ccache probes run without crashing.
+  // Verify zig / llvm / ccache / host-cc probes run without crashing.
   let _ = @Build.discover_zig()
   let _ = @Build.discover_llvm_bin("llvm-ifs")
   let _ = @Build.discover_ccache()
+  let _ = @Build.discover_host_linux_cc()
+  let _ = @Build.discover_host_windows_cc()
 }

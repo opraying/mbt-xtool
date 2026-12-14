@@ -293,13 +293,25 @@ test "install_linux_stubs validates inputs and delegates to Pack.generate_linux_
     "\{pkg_dir}/demo.generated.c",
     "void demo_init(void);\n",
   )
-  let fake_ifs = "\{base}/fake-llvm-ifs.sh"
-  @CoreFfi.fs_write_text(
-    fake_ifs,
-    "#!/bin/sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --output-elf=*) printf '\\177ELF' > \"${arg#--output-elf=}\" ;;\n  esac\ndone\n",
-    mode=493,
-  )
   let stubs_out = "\{base}/stubs_out"
+  let is_windows = @CoreFfi.fs_is_file("C:/Windows/System32/cmd.exe")
+  let fake_ifs = if is_windows {
+    "\{base}/fake-llvm-ifs.cmd"
+  } else {
+    "\{base}/fake-llvm-ifs.sh"
+  }
+  if is_windows {
+    @CoreFfi.fs_write_text(
+      fake_ifs,
+      "@echo off\r\npowershell -NoProfile -Command \"[IO.File]::WriteAllBytes('\{stubs_out}/libdemo.so.1', [byte[]](0x7f,0x45,0x4c,0x46))\"\r\n",
+    )
+  } else {
+    @CoreFfi.fs_write_text(
+      fake_ifs,
+      "#!/bin/sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --output-elf=*) printf '\\177ELF' > \"${arg#--output-elf=}\" ;;\n  esac\ndone\n",
+      mode=493,
+    )
+  }
   let produced = @Sdk.install_linux_stubs(
     "\{base}/mbt-linux",
     arch="aarch64",

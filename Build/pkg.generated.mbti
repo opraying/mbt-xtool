@@ -27,6 +27,8 @@ pub async fn discover_ccache() -> String?
 
 pub async fn discover_host_linux_cc() -> String?
 
+pub async fn discover_host_windows_cc() -> (String, String)?
+
 pub async fn discover_llvm_bin(String) -> String?
 
 pub async fn discover_xwin_dir() -> String?

@@ -18,7 +18,21 @@ function quoteIfNeeded(p) {
 }
 
 let linkFlags = "";
-if (process.platform === "darwin") {
+const overrideLib = (process.env.MBT_XTOOL_CORE_LIB || "").trim();
+if (overrideLib.length > 0) {
+  const libRef = quoteIfNeeded(overrideLib);
+  if (process.platform === "darwin") {
+    linkFlags = `${libRef} -framework Security -framework CoreFoundation -liconv`;
+  } else if (process.platform === "win32") {
+    if (overrideLib.toLowerCase().endsWith(".a")) {
+      linkFlags = `${libRef} -lws2_32 -lbcrypt -lcrypt32 -lncrypt -lole32 -lshell32 -luserenv -lntdll -ladvapi32 -lsecur32`;
+    } else {
+      linkFlags = `${libRef} ws2_32.lib bcrypt.lib crypt32.lib ncrypt.lib ole32.lib shell32.lib userenv.lib ntdll.lib advapi32.lib secur32.lib`;
+    }
+  } else {
+    linkFlags = `${libRef} -lpthread -ldl -lm`;
+  }
+} else if (process.platform === "darwin") {
   const libA = quoteIfNeeded(path.join(targetReleaseDir, "libxtool_core.a"));
   linkFlags = `${libA} -framework Security -framework CoreFoundation -liconv`;
 } else if (process.platform === "linux") {
@@ -27,10 +41,12 @@ if (process.platform === "darwin") {
 } else if (process.platform === "win32") {
   const msvcLib = path.join(targetReleaseDir, "xtool_core.lib");
   const mingwLib = path.join(targetReleaseDir, "libxtool_core.a");
-  if (fs.existsSync(msvcLib) || !fs.existsSync(mingwLib)) {
-    linkFlags = `${quoteIfNeeded(msvcLib)} ws2_32.lib bcrypt.lib crypt32.lib userenv.lib ntdll.lib advapi32.lib secur32.lib`;
+  const ccEnv = (process.env.MOON_CC || "").toLowerCase();
+  const preferGnu = ccEnv.includes("clang") || ccEnv.includes("gcc") || ccEnv.includes("mingw");
+  if ((preferGnu && fs.existsSync(mingwLib)) || (!fs.existsSync(msvcLib) && fs.existsSync(mingwLib))) {
+    linkFlags = `${quoteIfNeeded(mingwLib)} -lws2_32 -lbcrypt -lcrypt32 -lncrypt -lole32 -lshell32 -luserenv -lntdll -ladvapi32 -lsecur32`;
   } else {
-    linkFlags = `${quoteIfNeeded(mingwLib)} -lws2_32 -lbcrypt -lcrypt32 -luserenv -lntdll -ladvapi32 -lsecur32`;
+    linkFlags = `${quoteIfNeeded(msvcLib)} ws2_32.lib bcrypt.lib crypt32.lib ncrypt.lib ole32.lib shell32.lib userenv.lib ntdll.lib advapi32.lib secur32.lib`;
   }
 } else {
   const libA = quoteIfNeeded(path.join(targetReleaseDir, "libxtool_core.a"));

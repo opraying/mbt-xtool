@@ -96,22 +96,18 @@ test "sign_apple and verify_apple sign Mach-O and pass codesign --verify" {
   // Prefer compiling a real host Mach-O binary so Apple's /usr/bin/codesign accepts it;
   // fall back to minimal Mach-O bytes if a C compiler is unavailable.
   let bin_path = "\{base}/demo_bin"
-  let c_path = "\{base}/demo.c"
-  @CoreFfi.fs_write_text(c_path, "int main(void) { return 0; }\n")
-  let cc_res = @CoreFfi.exec("cc", ["-o", bin_path, c_path]) catch {
-    _ => { exit_code: 1, stdout: "", stderr: "", }
-  }
-  if @CoreFfi.fs_is_file("/usr/bin/cc") {
+  if @CoreFfi.fs_is_file("/usr/bin/codesign") {
+    let c_path = "\{base}/demo.c"
+    @CoreFfi.fs_write_text(c_path, "int main(void) { return 0; }\n")
+    let cc_res = @CoreFfi.exec("cc", ["-o", bin_path, c_path])
     assert_eq(cc_res.exit_code, 0)
-  }
-  if cc_res.exit_code != 0 {
+    // Strip any linker-applied adhoc signature so verify_apple initially sees unsigned
+    let _ = @CoreFfi.exec("/usr/bin/codesign", ["--remove-signature", bin_path])
+  } else {
     @CoreFfi.fs_write_bytes(
       bin_path,
       build_minimal_macho_bytes(0x00100000, 0x00120000),
     )
-    // Strip any linker-applied adhoc signature so verify_apple initially sees unsigned
-  } else if @CoreFfi.fs_is_file("/usr/bin/codesign") {
-    let _ = @CoreFfi.exec("/usr/bin/codesign", ["--remove-signature", bin_path])
   }
 
   let before = @Sign.verify_apple(bin_path)
@@ -136,7 +132,7 @@ test "sign_apple and verify_apple sign Mach-O and pass codesign --verify" {
   assert_eq(after.identifier, "com.example.sign_test")
   assert_true(after.has_der_entitlements)
 
-  if @CoreFfi.fs_is_file("/usr/bin/codesign") && cc_res.exit_code == 0 {
+  if @CoreFfi.fs_is_file("/usr/bin/codesign") {
     let cs = @CoreFfi.exec("/usr/bin/codesign", [
       "--verify", "--verbose=2", bin_path,
     ])

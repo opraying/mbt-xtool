@@ -197,6 +197,15 @@ pub fn validate_build_plan(plan : BuildPlan) -> String? {
 }
 
 ///|
+fn is_msvc_cl_bin(cc_bin : String) -> Bool {
+  let cc_low = cc_bin.to_lower()
+  cc_low == "cl" ||
+  cc_low == "cl.exe" ||
+  cc_low.has_suffix("/cl.exe") ||
+  cc_low.has_suffix("\\cl.exe")
+}
+
+///|
 /// Constructs a `ShimManifest` for `plan` and discovered toolchain binaries.
 pub fn build_shim_manifest(
   plan : BuildPlan,
@@ -401,7 +410,7 @@ pub fn build_shim_manifest(
           compat_env_c_flags: [],
           log_file: "",
         }
-      } else {
+      } else if is_zig_path(cc_bin) {
         let zig_triple = "\{win_arch}-windows-gnu"
         {
           target_id: triple_id,
@@ -421,6 +430,53 @@ pub fn build_shim_manifest(
             "-fno-sanitize=undefined", "-Wl,--gc-sections", "-lws2_32", "-ladvapi32",
             "-luser32", "-lbcrypt", "-ldbghelp",
           ],
+          strip_flags: [
+            "-lm", "-lpthread", "-ldl", "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE",
+            "libbacktrace.a",
+          ],
+          strip_flag_pairs: ["-arch"],
+          stub_libs: plan.stub_libs,
+          ccache_bin: effective_ccache,
+          compat_env_c_flags: [],
+          log_file: "",
+        }
+      } else {
+        let is_msvc_cl = is_msvc_cl_bin(cc_bin)
+        let dm = if is_msvc_cl {
+          "\{win_arch}-pc-windows-msvc"
+        } else {
+          "\{win_arch}-windows-gnu"
+        }
+        {
+          target_id: triple_id,
+          dumpmachine: dm,
+          cc_bin,
+          ar_bin,
+          cc_prefix_args: [],
+          common_flags: [],
+          compile_flags: if is_msvc_cl {
+            []
+          } else {
+            [
+              "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
+            ]
+          },
+          runtime_c_flags: if is_msvc_cl {
+            []
+          } else {
+            [
+              "-D_MSC_VER=1930", "-D_MSC_EXTENSIONS", "-D__CRT__NO_INLINE=1", "-DSO_REUSE_MULTICASTPORT=0x3007",
+              "-fms-extensions", "-Wno-unknown-pragmas",
+            ]
+          },
+          link_flags: if is_msvc_cl {
+            []
+          } else {
+            [
+              "-fno-sanitize=undefined", "-Wl,--gc-sections", "-lws2_32", "-ladvapi32",
+              "-luser32", "-lbcrypt", "-ldbghelp",
+            ]
+          },
           strip_flags: [
             "-lm", "-lpthread", "-ldl", "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE",
             "libbacktrace.a",
@@ -895,74 +951,94 @@ pub async fn execute_build(
           let llvm_ar = discover_llvm_bin("llvm-ar").unwrap_or("llvm-ar")
           (clang, llvm_ar, xwin, "")
         }
-        None => {
-          guard discover_zig() is Some(zig) else {
-            return failed_result(
-              plan.target,
-              target_dir,
-              2,
-              "failed to discover zig or xwin sysroot for Windows cross-compilation",
-            )
+        None =>
+          match discover_zig() {
+            Some(zig) => (zig, zig, "", "")
+            None =>
+              if @async.platform is Windows {
+                match discover_host_windows_cc() {
+                  Some((cc, ar)) => (cc, ar, "", "")
+                  None =>
+                    return failed_result(
+                      plan.target,
+                      target_dir,
+                      2,
+                      "failed to discover zig or host C compiler (clang/gcc/cl) on Windows",
+                    )
+                }
+              } else {
+                return failed_result(
+                  plan.target,
+                  target_dir,
+                  2,
+                  "failed to discover zig or xwin sysroot for Windows cross-compilation",
+                )
+              }
           }
-          (zig, zig, "", "")
-        }
       }
     }
     Web => ("", "", "", "")
   }
 
-  let manifest = build_shim_manifest(
-    plan, cc_bin, ar_bin, sdk_or_ndk_path, ccache_bin, compat_header,
-  )
-  let runs_dir = join_path(cache_root_dir(), "runs")
-  @fs.mkdir(runs_dir, recursive=true, allow_existing=true) catch {
-    err =>
-      return failed_result(
-        plan.target,
-        target_dir,
-        2,
-        "failed to create runs dir '\{runs_dir}': \{err}",
-      )
-  }
-  let manifest_key = stable_short_hash(
-    "\{plan.project_dir}:\{plan.entry_pkg}:\{target_dir}",
-  )
-  let manifest_path = join_path(runs_dir, "\{triple_id}-\{manifest_key}.json")
-  @fs.write_text(
-    manifest_path,
-    @Shim.shim_manifest_to_json(manifest),
-    create_mode=CreateOrTruncate,
-  ) catch {
-    err =>
-      return failed_result(
-        plan.target,
-        target_dir,
-        2,
-        "failed to write shim manifest '\{manifest_path}': \{err}",
-      )
-  }
+  let use_host_msvc = @async.platform is Windows &&
+    sdk_or_ndk_path.is_empty() &&
+    (plan.target is WindowsX86_64 || plan.target is WindowsArm64) &&
+    is_msvc_cl_bin(cc_bin)
 
-  let shim_dir = prepare_shim_dir(xtool_exe, triple_id) catch {
-    err =>
-      return failed_result(
-        plan.target,
-        target_dir,
-        2,
-        "failed to prepare shim dir: \{err}",
-      )
+  if !use_host_msvc {
+    let manifest = build_shim_manifest(
+      plan, cc_bin, ar_bin, sdk_or_ndk_path, ccache_bin, compat_header,
+    )
+    let runs_dir = join_path(cache_root_dir(), "runs")
+    @fs.mkdir(runs_dir, recursive=true, allow_existing=true) catch {
+      err =>
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to create runs dir '\{runs_dir}': \{err}",
+        )
+    }
+    let manifest_key = stable_short_hash(
+      "\{plan.project_dir}:\{plan.entry_pkg}:\{target_dir}",
+    )
+    let manifest_path = join_path(runs_dir, "\{triple_id}-\{manifest_key}.json")
+    @fs.write_text(
+      manifest_path,
+      @Shim.shim_manifest_to_json(manifest),
+      create_mode=CreateOrTruncate,
+    ) catch {
+      err =>
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to write shim manifest '\{manifest_path}': \{err}",
+        )
+    }
+
+    let shim_dir = prepare_shim_dir(xtool_exe, triple_id) catch {
+      err =>
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to prepare shim dir: \{err}",
+        )
+    }
+    let cc_name = if @async.platform is Windows { "cc.exe" } else { "cc" }
+    extra_env["MBT_XTOOL_SHIM_MANIFEST"] = manifest_path
+    extra_env["MOON_CC"] = join_path(shim_dir, cc_name)
+    let path_sep = if @async.platform is Windows { ";" } else { ":" }
+    let existing_path = @env.get_env_var("PATH").unwrap_or("")
+    extra_env["PATH"] = if existing_path.length() > 0 {
+      "\{shim_dir}\{path_sep}\{existing_path}"
+    } else {
+      shim_dir
+    }
+    // Prevent external ccache wrapping the shim; the shim wraps ccache internally after target flag expansion.
+    extra_env["MOON_CC_WRAPPER"] = ""
   }
-  let cc_name = if @async.platform is Windows { "cc.exe" } else { "cc" }
-  extra_env["MBT_XTOOL_SHIM_MANIFEST"] = manifest_path
-  extra_env["MOON_CC"] = join_path(shim_dir, cc_name)
-  let path_sep = if @async.platform is Windows { ";" } else { ":" }
-  let existing_path = @env.get_env_var("PATH").unwrap_or("")
-  extra_env["PATH"] = if existing_path.length() > 0 {
-    "\{shim_dir}\{path_sep}\{existing_path}"
-  } else {
-    shim_dir
-  }
-  // Prevent external ccache wrapping the shim; the shim wraps ccache internally after target flag expansion.
-  extra_env["MOON_CC_WRAPPER"] = ""
 
   let args : Array[String] = ["build"]
   if plan.release {

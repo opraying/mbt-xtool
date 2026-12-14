@@ -119,17 +119,95 @@ test "HOLTHBC1 pack_trailer_bytes and inspect_trailer_bytes parity and errors" {
 }
 
 ///|
+fn write_u32_le_buf(buf : FixedArray[Byte], off : Int32, v : UInt32) -> Unit {
+  buf[off] = (v & 0xFFU).to_byte()
+  buf[off + 1] = ((v >> 8) & 0xFFU).to_byte()
+  buf[off + 2] = ((v >> 16) & 0xFFU).to_byte()
+  buf[off + 3] = ((v >> 24) & 0xFFU).to_byte()
+}
+
+///|
+fn write_u64_le_buf(buf : FixedArray[Byte], off : Int32, v : UInt64) -> Unit {
+  write_u32_le_buf(buf, off, (v & 0xFFFFFFFFUL).to_uint())
+  write_u32_le_buf(buf, off + 4, ((v >> 32) & 0xFFFFFFFFUL).to_uint())
+}
+
+///|
+fn write_ascii_buf(buf : FixedArray[Byte], off : Int32, s : String) -> Unit {
+  for i = 0; i < s.length(); i = i + 1 {
+    buf[off + i] = s[i].to_byte()
+  }
+}
+
+///|
+/// Builds a minimal 16KB page-aligned arm64 Mach-O executable for cross-host testing.
+fn build_minimal_macho_stub() -> Bytes {
+  let size = 16384
+  let buf : FixedArray[Byte] = FixedArray::make(size, b'\x00')
+  write_u32_le_buf(buf, 0, 0xFEEDFACFU)
+  write_u32_le_buf(buf, 4, 0x0100000CU) // CPU_TYPE_ARM64
+  write_u32_le_buf(buf, 12, 2U) // MH_EXECUTE
+  write_u32_le_buf(buf, 16, 4U) // ncmds (__PAGEZERO, __TEXT, __LINKEDIT, LC_BUILD_VERSION)
+  write_u32_le_buf(buf, 20, 320U) // sizeofcmds (72 + 152 + 72 + 24)
+  write_u32_le_buf(buf, 24, 0x00200085U)
+  // __PAGEZERO (off 32, size 72)
+  write_u32_le_buf(buf, 32, 0x19U)
+  write_u32_le_buf(buf, 36, 72U)
+  write_ascii_buf(buf, 40, "__PAGEZERO")
+  write_u64_le_buf(buf, 64, 0x100000000UL)
+  // __TEXT (off 104, size 152 = 72 + 80)
+  write_u32_le_buf(buf, 104, 0x19U)
+  write_u32_le_buf(buf, 108, 152U)
+  write_ascii_buf(buf, 112, "__TEXT")
+  write_u64_le_buf(buf, 128, 0x100000000UL)
+  write_u64_le_buf(buf, 136, 0x4000UL)
+  write_u64_le_buf(buf, 152, 0x4000UL)
+  write_u32_le_buf(buf, 160, 5U)
+  write_u32_le_buf(buf, 164, 5U)
+  write_u32_le_buf(buf, 168, 1U) // nsects = 1
+  // section_64 __text (off 176, size 80)
+  write_ascii_buf(buf, 176, "__text")
+  write_ascii_buf(buf, 192, "__TEXT")
+  write_u64_le_buf(buf, 208, 0x100001000UL)
+  write_u64_le_buf(buf, 216, 4UL)
+  write_u32_le_buf(buf, 224, 0x1000U)
+  write_u32_le_buf(buf, 228, 2U)
+  write_u32_le_buf(buf, 240, 0x80000400U)
+  // __LINKEDIT (off 256, size 72)
+  write_u32_le_buf(buf, 256, 0x19U)
+  write_u32_le_buf(buf, 260, 72U)
+  write_ascii_buf(buf, 264, "__LINKEDIT")
+  write_u64_le_buf(buf, 280, 0x100004000UL)
+  write_u64_le_buf(buf, 288, 0x4000UL)
+  write_u64_le_buf(buf, 296, 0x4000UL)
+  write_u32_le_buf(buf, 312, 1U)
+  write_u32_le_buf(buf, 316, 1U)
+  // LC_BUILD_VERSION (off 328, size 24)
+  write_u32_le_buf(buf, 328, 0x32U)
+  write_u32_le_buf(buf, 332, 24U)
+  write_u32_le_buf(buf, 336, 1U)
+  write_u32_le_buf(buf, 340, 0x000D0000U)
+  write_u32_le_buf(buf, 344, 0x000E0000U)
+  // ARM64 ret at 0x1000
+  write_u32_le_buf(buf, 0x1000, 0xD65F03C0U)
+  Bytes::from_array(buf)
+}
+
+///|
 test "inject_shell macos signs bundle, hashes addons, and passes apple-codesign and codesign verify" {
   let base = "scratchpad/holt_inject_macos_signed_test"
   @CoreFfi.fs_remove_all(base)
   @CoreFfi.fs_mkdir_all(base)
 
-  // Compile a real Mach-O executable in scratchpad/
-  let c_src = "\{base}/shell.c"
   let shell_bin = "\{base}/holt-shell"
-  @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
-  let cc_res = @CoreFfi.exec("cc", [c_src, "-o", shell_bin])
-  assert_eq(cc_res.exit_code, 0)
+  if @CoreFfi.fs_is_file("/usr/bin/codesign") {
+    let c_src = "\{base}/shell.c"
+    @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
+    let cc_res = @CoreFfi.exec("cc", [c_src, "-o", shell_bin])
+    assert_eq(cc_res.exit_code, 0)
+  } else {
+    @CoreFfi.fs_write_bytes(shell_bin, build_minimal_macho_stub())
+  }
 
   let jsbundle_path = "\{base}/app.jsbundle"
   @CoreFfi.fs_write_bytes(
@@ -224,11 +302,15 @@ test "inject_shell macos with skip_codesign=true embeds 16KB-aligned HOLTHBC1 tr
   @CoreFfi.fs_remove_all(base)
   @CoreFfi.fs_mkdir_all(base)
 
-  let c_src = "\{base}/shell.c"
   let shell_bin = "\{base}/holt-shell"
-  @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
-  let cc_res = @CoreFfi.exec("cc", [c_src, "-o", shell_bin])
-  assert_eq(cc_res.exit_code, 0)
+  if @CoreFfi.fs_is_file("/usr/bin/codesign") {
+    let c_src = "\{base}/shell.c"
+    @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
+    let cc_res = @CoreFfi.exec("cc", [c_src, "-o", shell_bin])
+    assert_eq(cc_res.exit_code, 0)
+  } else {
+    @CoreFfi.fs_write_bytes(shell_bin, build_minimal_macho_stub())
+  }
 
   let jsbundle_path = "\{base}/app.jsbundle"
   @CoreFfi.fs_write_bytes(

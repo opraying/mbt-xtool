@@ -1097,6 +1097,40 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         c_exit(res.exit_code)
       }
       println("[mbt-xtool] installed \{artifact} on Android device \{dev_id}")
+      let pkg_id = sanitize_android_id(bundle_id)
+      let launch_res = @process.run(
+        adb_bin,
+        [
+          "-s", dev_id, "shell", "monkey", "-p", pkg_id, "-c", "android.intent.category.LAUNCHER",
+          "1",
+        ],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => die("adb launch failed: \{err}")
+      }
+      if launch_res.exit_code != 0 {
+        c_exit(launch_res.exit_code)
+      }
+      println("[mbt-xtool] launched \{pkg_id} on Android device \{dev_id}")
+    } else if tid.has_prefix("windows-") &&
+      @async.platform is Windows &&
+      artifact.has_suffix(".exe") {
+      let res = @process.run(
+        artifact,
+        [],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => die("Failed to run \{artifact}: \{err}")
+      }
+      if res.exit_code != 0 {
+        c_exit(res.exit_code)
+      }
     } else if tid.has_prefix("linux-") &&
       @async.platform is Linux &&
       artifact.has_suffix(".AppImage") {

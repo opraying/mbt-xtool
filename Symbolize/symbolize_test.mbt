@@ -177,70 +177,91 @@ async test "symbolize_log batch-resolves real binary symbols and file:line" {
     _ => ()
   })
 
-  let cc_res = @process.run(
-    "cc",
-    ["-g", "-O0", c_path, "-o", bin_path][:],
-    stdin=Empty,
-    stdout=Collect,
-    stderr=Collect,
-    accepted_exit_code=_ => true,
-  )
-  assert_eq(cc_res.exit_code, 0)
-
-  let nm_res = @process.run(
-    "nm",
-    ["-n", bin_path][:],
-    stdin=Empty,
-    stdout=Collect,
-    stderr=Collect,
-    accepted_exit_code=_ => true,
-  )
-  assert_eq(nm_res.exit_code, 0)
-  let nm_out = nm_res.stdout_text()
-  let addr_inner = match extract_nm_symbol_hex(nm_out, "xtool_sym_inner") {
-    Some(a) => a
-    None => fail("missing xtool_sym_inner address in nm output")
+  let run_exit = async fn(cmd : String, args : Array[String]) -> Int32 {
+    let r = @process.run(
+      cmd,
+      args[:],
+      stdin=Empty,
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=_ => true,
+    ) catch {
+      _ => return -1
+    }
+    r.exit_code
   }
-  let addr_outer = match extract_nm_symbol_hex(nm_out, "xtool_sym_outer") {
-    Some(a) => a
-    None => fail("missing xtool_sym_outer address in nm output")
+  let mut cc_code = run_exit("cc", ["-g", "-O0", c_path, "-o", bin_path])
+  if cc_code != 0 {
+    cc_code = run_exit("clang", ["-g", "-O0", c_path, "-o", bin_path])
+  }
+  let nm_res = Some(
+    @process.run(
+      "nm",
+      ["-n", bin_path][:],
+      stdin=Empty,
+      stdout=Collect,
+      stderr=Collect,
+      accepted_exit_code=_ => true,
+    ),
+  ) catch {
+    _ => None
+  }
+  let has_llvm_sym = run_exit("llvm-symbolizer", ["--version"]) == 0 ||
+    (
+      @env.get_env_var("DEV_LLVM_BIN") is Some(d) &&
+      @fs.exists("\{d}/llvm-symbolizer")
+    )
+  let has_atos = @async.platform is MacOS && @fs.exists("/usr/bin/atos")
+  if cc_code == 0 &&
+    nm_res is Some(nm_ok) &&
+    nm_ok.exit_code == 0 &&
+    (has_llvm_sym || has_atos) {
+    let nm_out = nm_ok.stdout_text()
+    let addr_inner = match extract_nm_symbol_hex(nm_out, "xtool_sym_inner") {
+      Some(a) => a
+      None => fail("missing xtool_sym_inner address in nm output")
+    }
+    let addr_outer = match extract_nm_symbol_hex(nm_out, "xtool_sym_outer") {
+      Some(a) => a
+      None => fail("missing xtool_sym_outer address in nm output")
+    }
+
+    let crash_log =
+      $|0   symbolize_probe.exe   \{addr_inner} 0x100000000 + 0
+      $|1   symbolize_probe.exe   \{addr_outer} 0x100000000 + 0
+      $|
+    let resolved = @Symbolize.symbolize_log(crash_log, bin_path, None)
+    assert_eq(resolved.length(), 2)
+    assert_eq(resolved[0].resolved_symbol, "xtool_sym_inner")
+    assert_true(resolved[0].resolved_location.contains("symbolize_probe.c:2"))
+    assert_eq(resolved[1].resolved_symbol, "xtool_sym_outer")
+    assert_true(resolved[1].resolved_location.contains("symbolize_probe.c:3"))
+
+    if has_atos {
+      let atos_resolved = @Symbolize.symbolize_log(
+        crash_log,
+        bin_path,
+        Some("/usr/bin/atos"),
+      )
+      assert_eq(atos_resolved.length(), 2)
+      assert_eq(atos_resolved[0].resolved_symbol, "xtool_sym_inner")
+      assert_true(
+        atos_resolved[0].resolved_location.contains("symbolize_probe.c:2"),
+      )
+      assert_eq(atos_resolved[1].resolved_symbol, "xtool_sym_outer")
+      assert_true(
+        atos_resolved[1].resolved_location.contains("symbolize_probe.c:3"),
+      )
+    }
   }
 
-  let crash_log =
-    $|0   symbolize_probe.exe   \{addr_inner} 0x100000000 + 0
-    $|1   symbolize_probe.exe   \{addr_outer} 0x100000000 + 0
-    $|
-  let resolved = @Symbolize.symbolize_log(crash_log, bin_path, None)
-  assert_eq(resolved.length(), 2)
-  assert_eq(resolved[0].resolved_symbol, "xtool_sym_inner")
-  assert_true(resolved[0].resolved_location.contains("symbolize_probe.c:2"))
-  assert_eq(resolved[1].resolved_symbol, "xtool_sym_outer")
-  assert_true(resolved[1].resolved_location.contains("symbolize_probe.c:3"))
-
-  if @async.platform is MacOS && @fs.exists("/usr/bin/atos") {
-    let atos_resolved = @Symbolize.symbolize_log(
-      crash_log,
-      bin_path,
-      Some("/usr/bin/atos"),
-    )
-    assert_eq(atos_resolved.length(), 2)
-    assert_eq(atos_resolved[0].resolved_symbol, "xtool_sym_inner")
-    assert_true(
-      atos_resolved[0].resolved_location.contains("symbolize_probe.c:2"),
-    )
-    assert_eq(atos_resolved[1].resolved_symbol, "xtool_sym_outer")
-    assert_true(
-      atos_resolved[1].resolved_location.contains("symbolize_probe.c:3"),
-    )
-  }
-
+  let fallback_log = "0   missing.exe   0x100001000 0x100000000 + 0\n"
   // Unresolved / missing binary remains graceful without failing
   let missing = @Symbolize.symbolize_log(
-    crash_log,
+    fallback_log,
     "scratchpad/does_not_exist.exe",
     None,
   )
-  assert_eq(missing.length(), 2)
+  assert_eq(missing.length(), 1)
   assert_eq(missing[0].resolved_symbol, "")
-  assert_eq(missing[1].resolved_symbol, "")
 }
