@@ -319,3 +319,174 @@ test "appimage_pack writes SquashFS v4 image with hsqs magic" {
   assert_eq(@utf8.decode_lossy(img[0:11]), "RUNTIMEhsqs")
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+fn put_u32_le(buf : FixedArray[Byte], off : Int32, v : Int32) -> Unit {
+  buf[off] = (v & 0xff).to_byte()
+  buf[off + 1] = ((v >> 8) & 0xff).to_byte()
+  buf[off + 2] = ((v >> 16) & 0xff).to_byte()
+  buf[off + 3] = ((v >> 24) & 0xff).to_byte()
+}
+
+///|
+fn put_u64_le(buf : FixedArray[Byte], off : Int32, v : Int64) -> Unit {
+  put_u32_le(buf, off, v.to_int())
+  put_u32_le(buf, off + 4, (v >> 32).to_int())
+}
+
+///|
+fn put_name16(buf : FixedArray[Byte], off : Int32, name : String) -> Unit {
+  let bytes = @utf8.encode(name)
+  let limit = if bytes.length() < 16 { bytes.length() } else { 16 }
+  for i in 0..<limit {
+    buf[off + i] = bytes[i]
+  }
+}
+
+///|
+fn build_minimal_macho_bytes(minos : Int32, sdk : Int32) -> Bytes {
+  let buf : FixedArray[Byte] = FixedArray::make(0x8000, b'\x00')
+  let mut off = 0
+  // mach_header_64
+  put_u32_le(buf, off, 0xfeedfacf)
+  put_u32_le(buf, off + 4, 0x0100000c) // arm64
+  put_u32_le(buf, off + 8, 0)
+  put_u32_le(buf, off + 12, 2) // MH_EXECUTE
+  put_u32_le(buf, off + 16, 4) // ncmds
+  put_u32_le(buf, off + 20, 72 + 152 + 72 + 24)
+  put_u32_le(buf, off + 24, 0x00200085)
+  put_u32_le(buf, off + 28, 0)
+  off += 32
+
+  // 1. __PAGEZERO
+  put_u32_le(buf, off, 0x19)
+  put_u32_le(buf, off + 4, 72)
+  put_name16(buf, off + 8, "__PAGEZERO")
+  put_u64_le(buf, off + 32, 0x100000000L)
+  off += 72
+
+  // 2. __TEXT + __text
+  put_u32_le(buf, off, 0x19)
+  put_u32_le(buf, off + 4, 152)
+  put_name16(buf, off + 8, "__TEXT")
+  put_u64_le(buf, off + 24, 0x100000000L)
+  put_u64_le(buf, off + 32, 0x4000L)
+  put_u64_le(buf, off + 48, 0x4000L)
+  put_u32_le(buf, off + 56, 5)
+  put_u32_le(buf, off + 60, 5)
+  put_u32_le(buf, off + 64, 1)
+  off += 72
+  put_name16(buf, off, "__text")
+  put_name16(buf, off + 16, "__TEXT")
+  put_u64_le(buf, off + 32, 0x100001000L)
+  put_u64_le(buf, off + 40, 4L)
+  put_u32_le(buf, off + 48, 0x1000)
+  put_u32_le(buf, off + 52, 2)
+  put_u32_le(buf, off + 64, 0x80000400)
+  off += 80
+
+  // 3. __LINKEDIT
+  put_u32_le(buf, off, 0x19)
+  put_u32_le(buf, off + 4, 72)
+  put_name16(buf, off + 8, "__LINKEDIT")
+  put_u64_le(buf, off + 24, 0x100004000L)
+  put_u64_le(buf, off + 32, 0x4000L)
+  put_u64_le(buf, off + 40, 0x4000L)
+  put_u64_le(buf, off + 48, 0x4000L)
+  put_u32_le(buf, off + 56, 1)
+  put_u32_le(buf, off + 60, 1)
+  off += 72
+
+  // 4. LC_BUILD_VERSION (iOS)
+  put_u32_le(buf, off, 0x32)
+  put_u32_le(buf, off + 4, 24)
+  put_u32_le(buf, off + 8, 2)
+  put_u32_le(buf, off + 12, minos)
+  put_u32_le(buf, off + 16, sdk)
+  put_u32_le(buf, off + 20, 0)
+
+  // ARM64 RET at 0x1000
+  put_u32_le(buf, 0x1000, 0xd65f03c0)
+  Bytes::from_array(buf)
+}
+
+///|
+test "apple_sign signs Mach-O adhoc and apple_verify_info detects sdk_warning" {
+  let base = "scratchpad/core_ffi_apple_sign_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let bin_path = "\{base}/demo"
+  @CoreFfi.fs_write_bytes(
+    bin_path,
+    build_minimal_macho_bytes(0x00100000, 0x00120000),
+  )
+
+  let before_json = @CoreFfi.apple_verify_info(bin_path)
+  let before = @json.parse(before_json)
+  guard before is Object(b_obj) else { fail("expected JSON object") }
+  assert_eq(b_obj.get("signed"), Some(Json::boolean(false)))
+  assert_eq(b_obj.get("platform"), Some(Json::string("iOS")))
+  assert_eq(b_obj.get("sdk_warning"), Some(Json::string("")))
+
+  let sign_spec = Json::object({
+    "path": Json::string(bin_path),
+    "identity": Json::string("adhoc"),
+    "identifier": Json::string("com.example.xtool"),
+    "hardened_runtime": Json::boolean(true),
+  })
+  let sign_resp = @CoreFfi.apple_sign(sign_spec.stringify())
+  assert_true(sign_resp.contains("\"ok\":true"))
+
+  let after_json = @CoreFfi.apple_verify_info(bin_path)
+  let after = @json.parse(after_json)
+  guard after is Object(a_obj) else { fail("expected JSON object") }
+  assert_eq(a_obj.get("signed"), Some(Json::boolean(true)))
+  assert_eq(a_obj.get("identifier"), Some(Json::string("com.example.xtool")))
+
+  // Verify Issue #351 warning when sdk == minos
+  let bad_path = "\{base}/demo_same_sdk"
+  @CoreFfi.fs_write_bytes(
+    bad_path,
+    build_minimal_macho_bytes(0x00100000, 0x00100000),
+  )
+  let bad_json = @CoreFfi.apple_verify_info(bad_path)
+  assert_true(bad_json.contains("Issue #351"))
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "xwin_install rejects unaccepted license and ios_devices returns valid JSON" {
+  let rejected = try {
+    let _ = @CoreFfi.xwin_install(
+      Json::object({
+        "out_dir": Json::string("scratchpad/core_ffi_xwin_unused"),
+        "arch": Json::array([Json::string("x86_64")]),
+        "accept_license": Json::boolean(false),
+      }).stringify(),
+    )
+    false
+  } catch {
+    @CoreFfi.CoreError(msg) => msg.contains("accept_license")
+  }
+  assert_true(rejected)
+
+  let xip_missing = try {
+    let _ = @CoreFfi.xip_extract(
+      Json::object({
+        "xip_path": Json::string("scratchpad/missing_xcode.xip"),
+        "out_dir": Json::string("scratchpad/xip_unused"),
+        "slim": Json::boolean(true),
+      }).stringify(),
+    )
+    false
+  } catch {
+    @CoreFfi.CoreError(_) => true
+  }
+  assert_true(xip_missing)
+
+  let devs_json = @CoreFfi.ios_devices()
+  let parsed = @json.parse(devs_json)
+  guard parsed is Object(obj) else { fail("expected JSON object") }
+  assert_eq(obj.get("ok"), Some(Json::boolean(true)))
+  assert_true(obj.get("devices") is Some(Array(_)))
+}

@@ -18,6 +18,8 @@ pub fn parse_manifest(String) -> AppManifest raise ManifestError
 
 pub fn parse_toml(String) -> Map[String, TomlValue] raise ManifestError
 
+pub fn render_mbt_cap_scope(AppManifest) -> String raise ManifestError
+
 pub fn resolve_entry_pkg(AppManifest, String) -> String?
 
 pub fn suggest_closest_key(String, Array[String]) -> String?

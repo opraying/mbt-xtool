@@ -16,11 +16,21 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
+mod apple_sign;
+mod ios_devices;
+mod xip_extract;
+mod xwin_install;
+
+pub use apple_sign::{xtool_apple_sign, xtool_apple_verify_info};
+pub use ios_devices::xtool_ios_devices;
+pub use xip_extract::xtool_xip_extract;
+pub use xwin_install::xtool_xwin_install;
+
 // ---------------------------------------------------------------------------
 // ABI memory & slice helpers
 // ---------------------------------------------------------------------------
 
-unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'static str> {
+pub(crate) unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> Result<&'a [u8], &'static str> {
     if len == 0 {
         return Ok(&[]);
     }
@@ -43,7 +53,7 @@ fn into_raw_bytes(bytes: Vec<u8>, out_len: *mut usize) -> *mut u8 {
     raw_slice as *mut u8
 }
 
-fn return_json<T: Serialize>(value: &T, out_len: *mut usize) -> *mut u8 {
+pub(crate) fn return_json<T: Serialize>(value: &T, out_len: *mut usize) -> *mut u8 {
     let json = serde_json::to_vec(value)
         .unwrap_or_else(|e| format!(r#"{{"ok":false,"error":"json serialize error: {e}"}}"#).into_bytes());
     into_raw_bytes(json, out_len)
@@ -55,7 +65,7 @@ struct ErrorResp<'a> {
     error: &'a str,
 }
 
-fn return_err(msg: &str, out_len: *mut usize) -> *mut u8 {
+pub(crate) fn return_err(msg: &str, out_len: *mut usize) -> *mut u8 {
     return_json(&ErrorResp { ok: false, error: msg }, out_len)
 }
 
@@ -140,7 +150,7 @@ fn hex_lower(bytes: &[u8]) -> String {
     out
 }
 
-fn sha256_hex_bytes(data: &[u8]) -> String {
+pub(crate) fn sha256_hex_bytes(data: &[u8]) -> String {
     hex_lower(&Sha256::digest(data))
 }
 
@@ -308,7 +318,7 @@ fn md5_hex(data: &[u8]) -> String {
 // Shared content loader & path helpers
 // ---------------------------------------------------------------------------
 
-fn ensure_parent_dir(path: &Path) -> Result<(), String> {
+pub(crate) fn ensure_parent_dir(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)
@@ -1013,14 +1023,14 @@ pub extern "C" fn xtool_fs_op(
 }
 
 #[cfg(unix)]
-fn set_unix_mode(path: &Path, mode: u32) -> Result<(), String> {
+pub(crate) fn set_unix_mode(path: &Path, mode: u32) -> Result<(), String> {
     use std::os::unix::fs::PermissionsExt;
     fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o7777))
         .map_err(|e| format!("chmod '{}': {e}", path.display()))
 }
 
 #[cfg(not(unix))]
-fn set_unix_mode(_path: &Path, _mode: u32) -> Result<(), String> {
+pub(crate) fn set_unix_mode(_path: &Path, _mode: u32) -> Result<(), String> {
     Ok(())
 }
 

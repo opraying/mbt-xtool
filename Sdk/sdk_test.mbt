@@ -72,3 +72,244 @@ async test "list_sdks probes expected categories and emits valid JSON" {
   let text_out = @Sdk.format_sdks_text(entries)
   assert_true(text_out.contains("mbt-xtool sdk"))
 }
+
+///|
+fn push_be_u16(out : Array[Byte], v : Int32) -> Unit {
+  out.push(((v >> 8) & 0xff).to_byte())
+  out.push((v & 0xff).to_byte())
+}
+
+///|
+fn push_be_u32(out : Array[Byte], v : Int32) -> Unit {
+  out.push(((v >> 24) & 0xff).to_byte())
+  out.push(((v >> 16) & 0xff).to_byte())
+  out.push(((v >> 8) & 0xff).to_byte())
+  out.push((v & 0xff).to_byte())
+}
+
+///|
+fn push_be_u64(out : Array[Byte], v : Int64) -> Unit {
+  push_be_u32(out, (v >> 32).to_int())
+  push_be_u32(out, v.to_int())
+}
+
+///|
+fn push_bytes(out : Array[Byte], b : Bytes) -> Unit {
+  for i in 0..<b.length() {
+    out.push(b[i])
+  }
+}
+
+///|
+fn zlib_store_uncompressed(data : Bytes) -> Bytes {
+  let out : Array[Byte] = []
+  // zlib header (CM=8, CINFO=7, FCHECK=1 -> 0x7801 % 31 == 0)
+  out.push(b'\x78')
+  out.push(b'\x01')
+  // DEFLATE final stored block
+  let n = data.length()
+  out.push(b'\x01')
+  out.push((n & 0xff).to_byte())
+  out.push(((n >> 8) & 0xff).to_byte())
+  let nlen = n ^ 0xffff
+  out.push((nlen & 0xff).to_byte())
+  out.push(((nlen >> 8) & 0xff).to_byte())
+  push_bytes(out, data)
+  // Adler-32 big-endian
+  let mut s1 = 1
+  let mut s2 = 0
+  for i in 0..<n {
+    s1 = (s1 + data[i].to_int()) % 65521
+    s2 = (s2 + s1) % 65521
+  }
+  let adler = (s2 << 16) | s1
+  push_be_u32(out, adler)
+  Bytes::from_array(out)
+}
+
+///|
+fn octal_pad(v : Int32, width : Int32) -> String {
+  let mut x = v
+  let digits : Array[Char] = []
+  for _ in 0..<width {
+    let d = x & 7
+    digits.push(Int32::unsafe_to_char('0'.to_int() + d))
+    x = x >> 3
+  }
+  let sb = StringBuilder()
+  for i = width - 1; i >= 0; i = i - 1 {
+    sb.write_char(digits[i])
+  }
+  sb.to_string()
+}
+
+///|
+fn push_cpio_odc_entry(
+  out : Array[Byte],
+  path : String,
+  mode : Int32,
+  data : Bytes,
+) -> Unit {
+  let name_bytes = @utf8.encode(path)
+  let namesize = name_bytes.length() + 1
+  let hdr = "070707" +
+    octal_pad(0, 6) +
+    octal_pad(1, 6) +
+    octal_pad(mode, 6) +
+    octal_pad(0, 6) +
+    octal_pad(0, 6) +
+    octal_pad(1, 6) +
+    octal_pad(0, 6) +
+    octal_pad(0, 11) +
+    octal_pad(namesize, 6) +
+    octal_pad(data.length(), 11)
+  push_bytes(out, @utf8.encode(hdr))
+  push_bytes(out, name_bytes)
+  out.push(b'\x00')
+  push_bytes(out, data)
+}
+
+///|
+fn build_synthetic_xip_bytes() -> Bytes {
+  let cpio : Array[Byte] = []
+  push_cpio_odc_entry(
+    cpio,
+    "./Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/SDKSettings.json",
+    0o100644,
+    @utf8.encode("{\"CanonicalName\":\"iphoneos18.0\"}"),
+  )
+  push_cpio_odc_entry(
+    cpio,
+    "./Xcode.app/Contents/MacOS/Xcode",
+    0o100755,
+    @utf8.encode("IDE_BINARY_SKIPPED"),
+  )
+  push_cpio_odc_entry(cpio, "TRAILER!!!", 0o100644, b"")
+  let cpio_bytes = Bytes::from_array(cpio)
+
+  let pbzx : Array[Byte] = []
+  push_bytes(pbzx, b"pbzx")
+  push_be_u64(pbzx, 0x01000000L)
+  push_be_u64(pbzx, cpio_bytes.length().to_int64())
+  push_be_u64(pbzx, cpio_bytes.length().to_int64())
+  push_bytes(pbzx, cpio_bytes)
+  let pbzx_bytes = Bytes::from_array(pbzx)
+
+  let pbzx_len = pbzx_bytes.length()
+  let toc_xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xar><toc><file id=\"1\"><name>Content</name><type>file</type><data><length>\{pbzx_len}</length><offset>0</offset><size>\{pbzx_len}</size><encoding style=\"application/octet-stream\"/></data></file></toc></xar>"
+  let toc_raw = @utf8.encode(toc_xml)
+  let toc_comp = zlib_store_uncompressed(toc_raw)
+
+  let xar : Array[Byte] = []
+  push_bytes(xar, b"xar!")
+  push_be_u16(xar, 28)
+  push_be_u16(xar, 1)
+  push_be_u64(xar, toc_comp.length().to_int64())
+  push_be_u64(xar, toc_raw.length().to_int64())
+  push_be_u32(xar, 1)
+  push_bytes(xar, toc_comp)
+  push_bytes(xar, pbzx_bytes)
+  Bytes::from_array(xar)
+}
+
+///|
+test "install_windows_xwin rejects unaccepted license with SdkError" {
+  let err = try {
+    let _ = @Sdk.install_windows_xwin(
+      out_dir=Some("scratchpad/sdk_xwin_unused"),
+      arch=["x86_64"],
+      accept_license=false,
+    )
+    ""
+  } catch {
+    @Sdk.SdkError(msg) => msg
+  }
+  assert_true(err.contains("accept_license"))
+}
+
+///|
+test "extract_xcode_xip extracts slim SDK from synthetic XAR+PBZX+CPIO and errors on missing xip" {
+  let base = "scratchpad/sdk_xip_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let xip_path = "\{base}/Xcode_test.xip"
+  @CoreFfi.fs_write_bytes(xip_path, build_synthetic_xip_bytes())
+
+  let out_dir = "\{base}/darwin-sysroot"
+  let returned = @Sdk.extract_xcode_xip(
+    xip_path,
+    out_dir=Some(out_dir),
+    slim=true,
+  )
+  assert_eq(returned, out_dir)
+  assert_true(
+    @CoreFfi.fs_is_file(
+      "\{out_dir}/Xcode.app/Contents/Developer/Platforms/iPhoneOS.platform/Developer/SDKs/iPhoneOS.sdk/SDKSettings.json",
+    ),
+  )
+  assert_false(@CoreFfi.fs_exists("\{out_dir}/Xcode.app/Contents/MacOS/Xcode"))
+
+  let missing_err = try {
+    let _ = @Sdk.extract_xcode_xip(
+      "\{base}/missing.xip",
+      out_dir=Some("\{base}/unused_out"),
+    )
+    false
+  } catch {
+    @Sdk.SdkError(_) => true
+  }
+  assert_true(missing_err)
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "install_linux_stubs validates inputs and delegates to Pack.generate_linux_micro_stubs" {
+  let base = "scratchpad/sdk_linux_stubs_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let bad_ifs = try {
+    let _ = @Sdk.install_linux_stubs(
+      "\{base}/mbt-linux",
+      arch="x86_64",
+      out_dir=Some("\{base}/stubs"),
+      llvm_ifs_bin=Some("\{base}/no_such_llvm_ifs"),
+    )
+    false
+  } catch {
+    @Sdk.SdkError(msg) => msg.contains("llvm-ifs")
+  }
+  assert_true(bad_ifs)
+
+  // Synthetic mbt-linux + stub script verifying delegation with explicit llvm_ifs_bin
+  let pkg_dir = "\{base}/mbt-linux/generated/Demo"
+  @CoreFfi.fs_mkdir_all(pkg_dir)
+  @CoreFfi.fs_write_text(
+    "\{pkg_dir}/link.json",
+    "{\"package\":\"Demo\",\"pkg_config\":[],\"soname\":\"libdemo.so.1\"}\n",
+  )
+  @CoreFfi.fs_write_text(
+    "\{pkg_dir}/demo.generated.c",
+    "void demo_init(void);\n",
+  )
+  let fake_ifs = "\{base}/fake-llvm-ifs.sh"
+  @CoreFfi.fs_write_text(
+    fake_ifs,
+    "#!/bin/sh\nfor arg in \"$@\"; do\n  case \"$arg\" in\n    --output-elf=*) printf '\\177ELF' > \"${arg#--output-elf=}\" ;;\n  esac\ndone\n",
+    mode=493,
+  )
+  let stubs_out = "\{base}/stubs_out"
+  let produced = @Sdk.install_linux_stubs(
+    "\{base}/mbt-linux",
+    arch="aarch64",
+    out_dir=Some(stubs_out),
+    llvm_ifs_bin=Some(fake_ifs),
+  )
+  assert_eq(produced, ["\{stubs_out}/libdemo.so.1"])
+  assert_true(@CoreFfi.fs_is_file("\{stubs_out}/libdemo.so.1"))
+  let ifs_text = @CoreFfi.fs_read_text("\{stubs_out}/libdemo.so.1.ifs")
+  assert_true(ifs_text.contains("aarch64-linux-gnu"))
+  assert_true(ifs_text.contains("demo_init"))
+  @CoreFfi.fs_remove_all(base)
+}

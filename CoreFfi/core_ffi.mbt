@@ -97,10 +97,50 @@ extern "C" fn c_xtool_appimage_pack(
 ) -> Bytes = "mbt_xtool_appimage_pack"
 
 ///|
-fn call_json_ffi(
+#borrow(buf)
+extern "C" fn c_xtool_apple_sign(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_apple_sign"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_apple_verify_info(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_apple_verify_info"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_xip_extract(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_xip_extract"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_xwin_install(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_xwin_install"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_ios_devices(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_ios_devices"
+
+///|
+fn call_json_checked(
   f : (Bytes, Int32, Int32) -> Bytes,
   payload : String,
-) -> Map[String, Json] raise CoreError {
+) -> (String, Map[String, Json]) raise CoreError {
   let encoded = @utf8.encode(payload)
   let view = encoded[:]
   let resp = f(view.data(), view.start_offset(), view.length())
@@ -121,7 +161,23 @@ fn call_json_ffi(
     }
     raise CoreError(err_msg)
   }
-  obj
+  (text, obj)
+}
+
+///|
+fn call_json_ffi(
+  f : (Bytes, Int32, Int32) -> Bytes,
+  payload : String,
+) -> Map[String, Json] raise CoreError {
+  call_json_checked(f, payload).1
+}
+
+///|
+fn call_json_raw_ffi(
+  f : (Bytes, Int32, Int32) -> Bytes,
+  payload : String,
+) -> String raise CoreError {
+  call_json_checked(f, payload).0
 }
 
 ///|
@@ -219,6 +275,32 @@ pub fn rpm_pack(spec_json : String) -> String raise CoreError {
 pub fn appimage_pack(spec_json : String) -> String raise CoreError {
   let obj = call_json_ffi(c_xtool_appimage_pack, spec_json)
   get_string_field(obj, "out_path")
+}
+
+///|
+pub fn apple_sign(spec_json : String) -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_apple_sign, spec_json)
+}
+
+///|
+pub fn apple_verify_info(path : String) -> String raise CoreError {
+  let req = Json::object({ "path": Json::string(path) })
+  call_json_raw_ffi(c_xtool_apple_verify_info, req.stringify())
+}
+
+///|
+pub fn xip_extract(spec_json : String) -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_xip_extract, spec_json)
+}
+
+///|
+pub fn xwin_install(spec_json : String) -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_xwin_install, spec_json)
+}
+
+///|
+pub fn ios_devices() -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_ios_devices, "{}")
 }
 
 ///|

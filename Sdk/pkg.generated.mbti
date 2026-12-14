@@ -6,13 +6,24 @@ import {
 }
 
 // Values
+pub fn extract_xcode_xip(String, out_dir? : String?, slim? : Bool) -> String raise SdkError
+
 pub fn format_sdks_json(Array[SdkEntry]) -> String
 
 pub fn format_sdks_text(Array[SdkEntry]) -> String
 
+pub fn install_linux_stubs(String, arch? : String, out_dir? : String?, llvm_ifs_bin? : String?) -> Array[String] raise SdkError
+
+pub fn install_windows_xwin(out_dir? : String?, arch? : Array[String], accept_license~ : Bool) -> String raise SdkError
+
 pub async fn list_sdks() -> Array[SdkEntry]
 
 // Errors
+#derive(@debug.Debug)
+pub(all) suberror SdkError {
+  SdkError(String)
+}
+pub impl Show for SdkError
 
 // Types and methods
 #derive(Eq, @debug.Debug)

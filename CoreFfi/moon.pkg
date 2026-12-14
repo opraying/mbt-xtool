@@ -11,7 +11,7 @@ options(
   "native-stub": [ "ffi.c" ],
   link: {
     "native": {
-      "cc-link-flags": "rust/xtool_core/target/release/libxtool_core.a",
+      "cc-link-flags": "rust/xtool_core/target/release/libxtool_core.a -framework Security -framework CoreFoundation -liconv",
     },
   },
 )

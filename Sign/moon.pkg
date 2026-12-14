@@ -1,0 +1,19 @@
+import {
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "opraying/mbt-xtool/CoreFfi",
+}
+
+import {
+  "moonbitlang/core/encoding/utf8",
+} for "test"
+
+supported_targets = "native"
+
+options(
+  link: {
+    "native": {
+      "cc-link-flags": "rust/xtool_core/target/release/libxtool_core.a -framework Security -framework CoreFoundation -liconv",
+    },
+  },
+)

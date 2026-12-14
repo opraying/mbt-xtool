@@ -8,6 +8,10 @@ import {
 // Values
 pub fn appimage_pack(String) -> String raise CoreError
 
+pub fn apple_sign(String) -> String raise CoreError
+
+pub fn apple_verify_info(String) -> String raise CoreError
+
 pub fn core_version() -> String
 
 pub fn deb_pack(String) -> String raise CoreError
@@ -40,6 +44,8 @@ pub fn fs_write_text(String, String, mode? : Int32) -> Unit raise CoreError
 
 pub fn icon_generate(String) -> Array[String] raise CoreError
 
+pub fn ios_devices() -> String raise CoreError
+
 pub fn msix_pack(String) -> String raise CoreError
 
 pub fn rpm_pack(String) -> String raise CoreError
@@ -47,6 +53,10 @@ pub fn rpm_pack(String) -> String raise CoreError
 pub fn sha256_file(String) -> String raise CoreError
 
 pub fn targz_pack(String) -> String raise CoreError
+
+pub fn xip_extract(String) -> String raise CoreError
+
+pub fn xwin_install(String) -> String raise CoreError
 
 pub fn zip_pack(String) -> String raise CoreError
 

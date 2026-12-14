@@ -1,5 +1,17 @@
 ///|
-/// Cross-compilation SDK, sysroot, stub, and LLVM tool readiness discovery.
+/// Cross-compilation SDK, sysroot, stub, and LLVM tool readiness discovery and installation.
+
+///|
+#derive(Debug)
+pub(all) suberror SdkError {
+  SdkError(String)
+}
+
+///|
+pub impl Show for SdkError with fn output(self, logger) {
+  let SdkError(msg) = self
+  logger.write_string("SdkError(\{msg})")
+}
 
 ///|
 #derive(Eq, Debug)
@@ -605,21 +617,45 @@ async fn probe_linux_and_windows_sdks(home : String) -> Array[SdkEntry] {
         ""
       }
   }
-  let stubs_dir_ok = is_dir(stubs_path)
-  let stubs_entries = if stubs_dir_ok { list_dir_safe(stubs_path) } else { [] }
-  let stubs_ok = stubs_dir_ok && !stubs_entries.is_empty()
+  let mut stubs_file_count = 0
+  let stubs_arches : Array[String] = []
+  if is_dir(stubs_path) {
+    for entry in list_dir_safe(stubs_path) {
+      let child = join_path(stubs_path, entry)
+      if !is_dir(child) {
+        stubs_file_count += 1
+      }
+    }
+    for arch_name in ["x86_64", "aarch64"] {
+      let arch_dir = join_path(stubs_path, arch_name)
+      if is_dir(arch_dir) {
+        let sub_entries = list_dir_safe(arch_dir)
+        if !sub_entries.is_empty() {
+          stubs_file_count += sub_entries.length()
+          stubs_arches.push(arch_name)
+        }
+      }
+    }
+  }
+  let stubs_ok = stubs_file_count > 0
+  let stubs_detail = if stubs_ok {
+    if stubs_arches.is_empty() {
+      "ELF micro-stubs cache populated (\{stubs_file_count} entries)"
+    } else {
+      let arches_str = stubs_arches.join(", ")
+      "ELF micro-stubs cache populated (\{stubs_file_count} entries; \{arches_str})"
+    }
+  } else {
+    "ELF micro-stubs cache not populated"
+  }
   entries.push({
     id: "linux-stubs",
     target: "linux-x86_64,linux-arm64",
     installed: stubs_ok,
     path: stubs_path,
     version: "",
-    detail: if stubs_ok {
-      "ELF micro-stubs cache populated (\{stubs_entries.length()} entries)"
-    } else {
-      "ELF micro-stubs cache not populated"
-    },
-    install_hint: "Generate via `mbt-xtool linux-stubs --mbt-linux <dir> --out ~/.cache/mbt/sdk/linux-stubs`",
+    detail: stubs_detail,
+    install_hint: "Generate via `mbt-xtool linux-stubs --mbt-linux <dir> --out ~/.cache/mbt/sdk/linux-stubs/<arch>`",
   })
 
   // Windows xwin
@@ -828,4 +864,201 @@ pub fn format_sdks_json(entries : Array[SdkEntry]) -> String {
     "installed": Json::number(installed_count.to_double()),
     "sdks": Json::array(items),
   }).stringify(indent=2)
+}
+
+///|
+fn resolve_out_dir_with_default(
+  out_dir : String?,
+  default_subpath : String,
+) -> String raise SdkError {
+  match out_dir {
+    Some(p) if !p.trim().is_empty() => p.trim().to_owned()
+    _ => {
+      let home = home_dir()
+      if home.is_empty() {
+        raise SdkError("HOME is not set; pass explicit out_dir")
+      }
+      join_path(join_path(home, ".cache/mbt/sdk"), default_subpath)
+    }
+  }
+}
+
+///|
+fn parse_sdk_json_object(
+  raw : String,
+  context : String,
+) -> Map[String, Json] raise SdkError {
+  let parsed = @json.parse(raw) catch {
+    err => raise SdkError("invalid JSON from \{context}: \{err}")
+  }
+  guard parsed is Object(obj) else {
+    raise SdkError("expected JSON object from \{context}")
+  }
+  guard obj.get("ok") is Some(True) else {
+    raise SdkError("\{context} returned ok=false")
+  }
+  obj
+}
+
+///|
+fn find_in_path_sync(bin_name : String) -> String? {
+  match non_empty_env("PATH") {
+    None => None
+    Some(path_env) => {
+      let sep = if path_env.contains(";") && !path_env.contains(":") {
+        ";"
+      } else {
+        ":"
+      }
+      for raw in path_env.split(sep) {
+        let dir = raw.trim().to_owned()
+        if dir.is_empty() {
+          continue
+        }
+        let cand = join_path(dir, bin_name)
+        let ok = @CoreFfi.fs_is_file(cand) catch { _ => false }
+        if ok {
+          return Some(cand)
+        }
+      }
+      None
+    }
+  }
+}
+
+///|
+fn resolve_llvm_ifs_sync(explicit : String?) -> String raise SdkError {
+  if explicit is Some(raw) && !raw.trim().is_empty() {
+    let p = raw.trim().to_owned()
+    let ok = @CoreFfi.fs_is_file(p) catch { _ => false }
+    if ok {
+      return p
+    }
+    raise SdkError("llvm-ifs not found at '\{p}'")
+  }
+  if non_empty_env("DEV_LLVM_BIN") is Some(dir) {
+    let cand = join_path(dir, "llvm-ifs")
+    let ok = @CoreFfi.fs_is_file(cand) catch { _ => false }
+    if ok {
+      return cand
+    }
+  }
+  if find_in_path_sync("llvm-ifs") is Some(p) {
+    return p
+  }
+  if (@CoreFfi.fs_is_dir("/nix/store") catch { _ => false }) {
+    let entries = @CoreFfi.fs_list_dir("/nix/store") catch { _ => [] }
+    let mut best_suffix = ""
+    let mut best_path : String? = None
+    for entry in entries {
+      if entry.has_suffix(".drv") || !entry.contains("dev-llvm") {
+        continue
+      }
+      let cand = "/nix/store/\{entry}/bin/llvm-ifs"
+      let ok = @CoreFfi.fs_is_file(cand) catch { _ => false }
+      if ok {
+        let suffix = nix_store_name_suffix(entry)
+        if best_path is None || suffix > best_suffix {
+          best_suffix = suffix
+          best_path = Some(cand)
+        }
+      }
+    }
+    if best_path is Some(p) {
+      return p
+    }
+  }
+  let brew_cand = "/opt/homebrew/opt/llvm/bin/llvm-ifs"
+  if (@CoreFfi.fs_is_file(brew_cand) catch { _ => false }) {
+    return brew_cand
+  }
+  raise SdkError(
+    "llvm-ifs not found (pass llvm_ifs_bin, set DEV_LLVM_BIN, or install llvm-ifs in PATH / /nix/store)",
+  )
+}
+
+///|
+/// Extracts an Apple `Xcode.xip` (`XAR -> PBZX -> CPIO`) into `out_dir` (default `~/.cache/mbt/sdk/darwin-sysroot`).
+pub fn extract_xcode_xip(
+  xip_path : String,
+  out_dir~ : String? = None,
+  slim~ : Bool = true,
+) -> String raise SdkError {
+  if xip_path.trim().is_empty() {
+    raise SdkError("xip_path must not be empty")
+  }
+  let target_dir = resolve_out_dir_with_default(out_dir, "darwin-sysroot")
+  let spec = Json::object({
+    "xip_path": Json::string(xip_path),
+    "out_dir": Json::string(target_dir),
+    "slim": Json::boolean(slim),
+  })
+  let raw = @CoreFfi.xip_extract(spec.stringify()) catch {
+    err => raise SdkError("xip_extract failed: \{err}")
+  }
+  let obj = parse_sdk_json_object(raw, "xip_extract")
+  match obj.get("out_dir") {
+    Some(String(s)) => s
+    _ => target_dir
+  }
+}
+
+///|
+/// Downloads and unpacks MSVC CRT + Windows SDK into `out_dir` (default `~/.cache/mbt/sdk/xwin`).
+/// Requires `accept_license=true`.
+pub fn install_windows_xwin(
+  out_dir~ : String? = None,
+  arch~ : Array[String] = ["x86_64"],
+  accept_license~ : Bool,
+) -> String raise SdkError {
+  if !accept_license {
+    raise SdkError(
+      "Microsoft Windows SDK / MSVC CRT license not accepted: accept_license must be true (see https://aka.ms/vs/17/release/eula)",
+    )
+  }
+  if arch.is_empty() {
+    raise SdkError("arch list must not be empty")
+  }
+  let target_dir = resolve_out_dir_with_default(out_dir, "xwin")
+  let spec = Json::object({
+    "out_dir": Json::string(target_dir),
+    "arch": Json::array(arch.map(fn(a) { Json::string(a) })),
+    "accept_license": Json::boolean(true),
+  })
+  let raw = @CoreFfi.xwin_install(spec.stringify()) catch {
+    err => raise SdkError("xwin_install failed: \{err}")
+  }
+  let obj = parse_sdk_json_object(raw, "xwin_install")
+  match obj.get("out_dir") {
+    Some(String(s)) => s
+    _ => target_dir
+  }
+}
+
+///|
+/// Generates ELF micro-stubs from an `mbt-linux` checkout into `out_dir` (default `~/.cache/mbt/sdk/linux-stubs/<arch>`).
+pub fn install_linux_stubs(
+  mbt_linux_dir : String,
+  arch~ : String = "x86_64",
+  out_dir~ : String? = None,
+  llvm_ifs_bin~ : String? = None,
+) -> Array[String] raise SdkError {
+  if mbt_linux_dir.trim().is_empty() {
+    raise SdkError("mbt_linux_dir must not be empty")
+  }
+  let clean_arch = if arch.trim().is_empty() {
+    "x86_64"
+  } else {
+    arch.trim().to_owned()
+  }
+  let target_dir = resolve_out_dir_with_default(
+    out_dir,
+    "linux-stubs/\{clean_arch}",
+  )
+  let llvm_ifs = resolve_llvm_ifs_sync(llvm_ifs_bin)
+  @Pack.generate_linux_micro_stubs(
+    mbt_linux_dir, target_dir, clean_arch, llvm_ifs,
+  ) catch {
+    @Pack.PackError(msg) => raise SdkError("linux stubs failed: \{msg}")
+  }
 }

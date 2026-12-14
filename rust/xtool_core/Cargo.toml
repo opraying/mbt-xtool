@@ -9,13 +9,24 @@ name = "xtool_core"
 crate-type = ["staticlib"]
 
 [dependencies]
+apple-codesign = { version = "0.29", default-features = false }
 ar = "0.9"
 backhand = { version = "0.21", default-features = false, features = ["gzip"] }
+cab = "0.6"
 flate2 = "1"
+goblin = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
+lzma-rs = "0.3"
+msi = "0.10"
+pem = "3"
+plist = "1.7"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "http2", "json", "rustls-tls-native-roots"] }
 rpm = { version = "0.30", default-features = false, features = ["payload", "gzip-compression"] }
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
+x509-certificate = "0.24"
+xml-rs = "0.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }

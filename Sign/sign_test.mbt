@@ -1,0 +1,184 @@
+///|
+fn put_u32_le(buf : FixedArray[Byte], off : Int32, v : Int32) -> Unit {
+  buf[off] = (v & 0xff).to_byte()
+  buf[off + 1] = ((v >> 8) & 0xff).to_byte()
+  buf[off + 2] = ((v >> 16) & 0xff).to_byte()
+  buf[off + 3] = ((v >> 24) & 0xff).to_byte()
+}
+
+///|
+fn put_u64_le(buf : FixedArray[Byte], off : Int32, v : Int64) -> Unit {
+  put_u32_le(buf, off, v.to_int())
+  put_u32_le(buf, off + 4, (v >> 32).to_int())
+}
+
+///|
+fn put_name16(buf : FixedArray[Byte], off : Int32, name : String) -> Unit {
+  let bytes = @utf8.encode(name)
+  let limit = if bytes.length() < 16 { bytes.length() } else { 16 }
+  for i in 0..<limit {
+    buf[off + i] = bytes[i]
+  }
+}
+
+///|
+fn build_minimal_macho_bytes(minos : Int32, sdk : Int32) -> Bytes {
+  let buf : FixedArray[Byte] = FixedArray::make(0x8000, b'\x00')
+  let mut off = 0
+  put_u32_le(buf, off, 0xfeedfacf)
+  put_u32_le(buf, off + 4, 0x0100000c)
+  put_u32_le(buf, off + 8, 0)
+  put_u32_le(buf, off + 12, 2)
+  put_u32_le(buf, off + 16, 4)
+  put_u32_le(buf, off + 20, 72 + 152 + 72 + 24)
+  put_u32_le(buf, off + 24, 0x00200085)
+  put_u32_le(buf, off + 28, 0)
+  off += 32
+
+  // 1. __PAGEZERO
+  put_u32_le(buf, off, 0x19)
+  put_u32_le(buf, off + 4, 72)
+  put_name16(buf, off + 8, "__PAGEZERO")
+  put_u64_le(buf, off + 32, 0x100000000L)
+  off += 72
+
+  // 2. __TEXT + __text
+  put_u32_le(buf, off, 0x19)
+  put_u32_le(buf, off + 4, 152)
+  put_name16(buf, off + 8, "__TEXT")
+  put_u64_le(buf, off + 24, 0x100000000L)
+  put_u64_le(buf, off + 32, 0x4000L)
+  put_u64_le(buf, off + 48, 0x4000L)
+  put_u32_le(buf, off + 56, 5)
+  put_u32_le(buf, off + 60, 5)
+  put_u32_le(buf, off + 64, 1)
+  off += 72
+  put_name16(buf, off, "__text")
+  put_name16(buf, off + 16, "__TEXT")
+  put_u64_le(buf, off + 32, 0x100001000L)
+  put_u64_le(buf, off + 40, 4L)
+  put_u32_le(buf, off + 48, 0x1000)
+  put_u32_le(buf, off + 52, 2)
+  put_u32_le(buf, off + 64, 0x80000400)
+  off += 80
+
+  // 3. __LINKEDIT
+  put_u32_le(buf, off, 0x19)
+  put_u32_le(buf, off + 4, 72)
+  put_name16(buf, off + 8, "__LINKEDIT")
+  put_u64_le(buf, off + 24, 0x100004000L)
+  put_u64_le(buf, off + 32, 0x4000L)
+  put_u64_le(buf, off + 40, 0x4000L)
+  put_u64_le(buf, off + 48, 0x4000L)
+  put_u32_le(buf, off + 56, 1)
+  put_u32_le(buf, off + 60, 1)
+  off += 72
+
+  // 4. LC_BUILD_VERSION (iOS)
+  put_u32_le(buf, off, 0x32)
+  put_u32_le(buf, off + 4, 24)
+  put_u32_le(buf, off + 8, 2)
+  put_u32_le(buf, off + 12, minos)
+  put_u32_le(buf, off + 16, sdk)
+  put_u32_le(buf, off + 20, 0)
+
+  // ARM64 RET at 0x1000
+  put_u32_le(buf, 0x1000, 0xd65f03c0)
+  Bytes::from_array(buf)
+}
+
+///|
+test "sign_apple and verify_apple sign Mach-O and pass codesign --verify" {
+  let base = "scratchpad/sign_apple_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  // Prefer compiling a real host Mach-O binary so Apple's /usr/bin/codesign accepts it;
+  // fall back to minimal Mach-O bytes if a C compiler is unavailable.
+  let bin_path = "\{base}/demo_bin"
+  let c_path = "\{base}/demo.c"
+  @CoreFfi.fs_write_text(c_path, "int main(void) { return 0; }\n")
+  let cc_res = @CoreFfi.exec("cc", ["-o", bin_path, c_path]) catch {
+    _ => { exit_code: 1, stdout: "", stderr: "", }
+  }
+  if @CoreFfi.fs_is_file("/usr/bin/cc") {
+    assert_eq(cc_res.exit_code, 0)
+  }
+  if cc_res.exit_code != 0 {
+    @CoreFfi.fs_write_bytes(
+      bin_path,
+      build_minimal_macho_bytes(0x00100000, 0x00120000),
+    )
+    // Strip any linker-applied adhoc signature so verify_apple initially sees unsigned
+  } else if @CoreFfi.fs_is_file("/usr/bin/codesign") {
+    let _ = @CoreFfi.exec("/usr/bin/codesign", ["--remove-signature", bin_path])
+  }
+
+  let before = @Sign.verify_apple(bin_path)
+  assert_false(before.signed)
+
+  let ent_path = "\{base}/entitlements.plist"
+  @CoreFfi.fs_write_text(
+    ent_path, "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict><key>get-task-allow</key><true/></dict></plist>\n",
+  )
+
+  let spec = @Sign.AppleSignSpec::new(
+    bin_path,
+    entitlements_path=Some(ent_path),
+    identifier=Some("com.example.sign_test"),
+    hardened_runtime=true,
+  )
+  let signed_path = @Sign.sign_apple(spec)
+  assert_eq(signed_path, bin_path)
+
+  let after = @Sign.verify_apple(bin_path)
+  assert_true(after.signed)
+  assert_eq(after.identifier, "com.example.sign_test")
+  assert_true(after.has_der_entitlements)
+
+  if @CoreFfi.fs_is_file("/usr/bin/codesign") && cc_res.exit_code == 0 {
+    let cs = @CoreFfi.exec("/usr/bin/codesign", [
+      "--verify", "--verbose=2", bin_path,
+    ])
+    assert_eq(cs.exit_code, 0)
+  }
+
+  // Also test Issue #351 sdk == minos detection on minimal Mach-O
+  let bad_sdk_path = "\{base}/bad_sdk"
+  @CoreFfi.fs_write_bytes(
+    bad_sdk_path,
+    build_minimal_macho_bytes(0x00100000, 0x00100000),
+  )
+  let bad_report = @Sign.verify_apple(bad_sdk_path)
+  assert_true(bad_report.sdk_warning.contains("Issue #351"))
+
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "sign_apple and sign_android_apk reject missing inputs with SignError" {
+  let apple_err = try {
+    let _ = @Sign.sign_apple(
+      @Sign.AppleSignSpec::new("scratchpad/definitely_missing_macho"),
+    )
+    false
+  } catch {
+    @Sign.SignError(_) => true
+  }
+  assert_true(apple_err)
+
+  let apk_err = try {
+    let _ = @Sign.sign_android_apk(
+      apk_path="scratchpad/missing.apk",
+      keystore_path="scratchpad/missing.jks",
+      keystore_pass="android",
+      key_alias="androiddebugkey",
+      key_pass="android",
+      apksigner_path=Some("scratchpad/missing_apksigner"),
+    )
+    false
+  } catch {
+    @Sign.SignError(_) => true
+  }
+  assert_true(apk_err)
+}

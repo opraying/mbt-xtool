@@ -1,0 +1,52 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Sign"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn sign_android_apk(apk_path~ : String, keystore_path~ : String, keystore_pass~ : String, key_alias~ : String, key_pass~ : String, apksigner_path? : String?) -> String raise SignError
+
+pub fn sign_apple(AppleSignSpec) -> String raise SignError
+
+pub fn verify_apple(String) -> AppleVerifyReport raise SignError
+
+// Errors
+#derive(@debug.Debug)
+pub(all) suberror SignError {
+  SignError(String)
+}
+pub impl Show for SignError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct AppleSignSpec {
+  path : String
+  identity : String
+  p12_path : String?
+  p12_password : String?
+  cert_pem_path : String?
+  key_pem_path : String?
+  entitlements_path : String?
+  identifier : String?
+  hardened_runtime : Bool
+  timestamp_url : String?
+}
+pub fn AppleSignSpec::new(String, identity? : String, p12_path? : String?, p12_password? : String?, cert_pem_path? : String?, key_pem_path? : String?, entitlements_path? : String?, identifier? : String?, hardened_runtime? : Bool, timestamp_url? : String?) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AppleVerifyReport {
+  signed : Bool
+  identifier : String
+  team_id : String
+  has_der_entitlements : Bool
+  platform : String
+  minos : String
+  sdk : String
+  sdk_warning : String
+}
+
+// Type aliases
+
+// Traits

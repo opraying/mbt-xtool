@@ -429,3 +429,91 @@ test "rejects invalid schema_version, entry.model, duplicate keys, and unknown k
   }
   assert_true(r5.contains("Duplicate key"))
 }
+
+///|
+test "render_mbt_cap_scope generates deterministic sorted MoonBit capability module" {
+  let toml_a =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Scope App"
+    #|id = "com.opraying.scopeapp"
+    #|[capabilities]
+    #|allow = ["notifications", "camera", "network.client", "camera"]
+    #|[capabilities.reasons]
+    #|camera = "Scan QR codes"
+    #|
+  let toml_b =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Scope App"
+    #|id = "com.opraying.scopeapp"
+    #|[capabilities]
+    #|allow = ["network.client", "notifications", "camera"]
+    #|
+  let m_a = @Manifest.parse_manifest(toml_a)
+  let m_b = @Manifest.parse_manifest(toml_b)
+  let rendered_a = @Manifest.render_mbt_cap_scope(m_a)
+  let rendered_b = @Manifest.render_mbt_cap_scope(m_b)
+  assert_eq(rendered_a, rendered_b)
+  let expected =
+    #|///|
+    #|/// Generated capability scope for `com.opraying.scopeapp`.
+    #|
+    #|///|
+    #|pub let app_id : String = "com.opraying.scopeapp"
+    #|
+    #|///|
+    #|pub let allowed_caps : Array[String] = ["camera", "network.client", "notifications"]
+    #|
+    #|///|
+    #|pub fn is_cap_allowed(cap : String) -> Bool {
+    #|  allowed_caps.contains(cap)
+    #|}
+    #|
+  assert_eq(rendered_a, expected)
+
+  let empty_toml =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Empty Caps"
+    #|id = "com.opraying.empty"
+    #|
+  let empty_rendered = @Manifest.render_mbt_cap_scope(
+    @Manifest.parse_manifest(empty_toml),
+  )
+  assert_true(
+    empty_rendered.contains("pub let allowed_caps : Array[String] = []"),
+  )
+}
+
+///|
+test "render_mbt_cap_scope propagates invalid capability error" {
+  let base = @Manifest.parse_manifest(
+    @Manifest.default_manifest_toml("Bad Caps", "bad-caps", "com.opraying.bad"),
+  )
+  let invalid_allow : @Manifest.AppManifest = {
+    ..base,
+    capabilities: { allow: ["camrea"], reasons: Map([]), },
+  }
+  let err_allow = try {
+    let _ = @Manifest.render_mbt_cap_scope(invalid_allow)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(err_allow.contains("camrea"))
+  assert_true(err_allow.contains("camera"))
+
+  let invalid_reason : @Manifest.AppManifest = {
+    ..base,
+    capabilities: { allow: ["camera"], reasons: { "locaton": "Map view" }, },
+  }
+  let err_reason = try {
+    let _ = @Manifest.render_mbt_cap_scope(invalid_reason)
+    ""
+  } catch {
+    ManifestError(msg) => msg
+  }
+  assert_true(err_reason.contains("locaton"))
+  assert_true(err_reason.contains("location"))
+}

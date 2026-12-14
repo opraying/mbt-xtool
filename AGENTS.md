@@ -7,15 +7,17 @@ Cross-platform native build, packaging, signing, and deployment CLI (`opraying/m
 | Path | Role |
 | :--- | :--- |
 | `main.mbt`, `moon.pkg` | CLI entrypoint and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatcher |
-| `Manifest/` | Strict `mbt-app.toml` parser, unknown-key rejection, and `[capabilities]` OS/Caps mapper |
+| `Manifest/` | Strict `mbt-app.toml` parser, unknown-key rejection, `[capabilities]` OS mapper & `cap-gen` |
 | `Doctor/` | Host, `MOON_WORK`, Apple/Android/Linux/Windows toolchain & SDK diagnostics (`--json`) |
-| `Devices/` | Unified target discovery (`adb devices`, `xcrun simctl`/`devicectl`, desktop, web) |
-| `Sdk/` | Cross-platform SDK & sysroot status probes (`darwin-sysroot`, Android, `zig`, `xwin`, LLVM) |
+| `Devices/` | Unified target discovery (`adb devices`, `xcrun simctl`/`devicectl`, `usbmuxd`, desktop, web) |
+| `Sdk/` | Cross-platform SDK probes & installers (`Xcode.xip` extractor, `xwin`, `linux-stubs`) |
 | `Shim/` | Unified `MOON_CC`/`ar` shim driver, target triple table, inner `ccache` wrapper, flag sanitizer |
 | `Build/` | `MOON_WORK` discovery, `_build/xtool/<triple>` isolation, iOS/Android shims, and `moon` build orchestration |
 | `Pack/` | Zero-Docker packagers (`.app`/`.ipa`, 16KB `.apk`, `.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs, `.zip`/`.msix`, `web`, PNG→icons) |
+| `Sign/` | Cross-platform Apple Mach-O/`.app` signing & `LC_BUILD_VERSION` verification (`apple-codesign`), Android `apksigner` |
+| `Symbolize/` | Crash log parser (Android/Linux/Apple) & batch `llvm-symbolizer`/`atos` stack resolution |
 | `CoreFfi/` | Safe `#borrow` C11 glue and typed MoonBit bindings over `libxtool_core.a` |
-| `rust/xtool_core/` | Rust `staticlib` (`libxtool_core.a`) for deterministic ZIP/16KB, `.deb`, `.rpm`, SquashFS `.AppImage`, `.msix`, `.ico`/`.icns`/mipmap icons |
+| `rust/xtool_core/` | Rust `staticlib` (`libxtool_core.a`) for ZIP/16KB, `.deb`, `.rpm`, `.AppImage`, `.msix`, icons, `apple-codesign`, `xip`, `xwin`, `usbmuxd` |
 | `scripts/build-core.sh` | Builds `rust/xtool_core/target/release/libxtool_core.a` |
 
 ## Invariants

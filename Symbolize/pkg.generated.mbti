@@ -1,0 +1,32 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/mbt-xtool/Symbolize"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn format_symbolized_json(Array[CrashFrame]) -> String
+
+pub fn format_symbolized_text(Array[CrashFrame]) -> String
+
+pub fn parse_crash_frames(String) -> Array[CrashFrame]
+
+pub async fn symbolize_log(String, String, String?) -> Array[CrashFrame]
+
+// Errors
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CrashFrame {
+  raw_line : String
+  index : Int32
+  address : String
+  module_name : String
+  resolved_symbol : String
+  resolved_location : String
+}
+
+// Type aliases
+
+// Traits

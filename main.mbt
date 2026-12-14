@@ -24,10 +24,15 @@ fn print_usage() -> Unit {
     #|  doctor [--target <t>] [--json]        Inspect host toolchains, MOON_WORK & SDK readiness
     #|  devices [--json]                      List connected/ready targets (host, Android, iOS, Web)
     #|  sdk list [--json]                     Inspect installed & cached cross-platform SDKs/sysroots
+    #|  sdk install <linux-stubs|windows> ... Install Linux ELF micro-stubs or Windows MSVC SDK (xwin)
+    #|  sdk extract-xcode <Xcode.xip>         Extract Darwin .tbd sysroot locally from Xcode.xip
     #|  new <dir> [--name N] [--id ID]        Scaffold a MoonBit app with mbt-app.toml
     #|  build [-t <t1,t2>] [--release]        Cross-compile targets into isolated _build/xtool/<triple>
     #|  pack  [-t <t1,t2>] [--format <fmt>]   Build & pack (.app/.ipa, .apk, .deb/.rpm/.AppImage, .zip/.msix, web)
-    #|  run   [-t <target>] [--release]       Build, pack, and launch target artifact
+    #|  sign  <artifact> [--verify]           Cross-platform Apple Mach-O/.app signing & inspection
+    #|  run   [-t <target>] [-d <device>]     Build, pack, and launch on desktop / iOS Sim / Android
+    #|  symbolize <crash.log> --binary <path> Symbolize Android/Linux/Apple crash backtraces
+    #|  cap-gen [--manifest <m>] [--out <f>]  Generate opraying/caps SessionScope MoonBit allowlist
     #|  linux-stubs --mbt-linux <dir> --out <dir> [--arch x86_64|aarch64]
     #|                                        Generate <500KB ELF .so micro-stubs via llvm-ifs
     #|  version                               Show mbt-xtool and libxtool_core versions
@@ -449,7 +454,7 @@ async fn cmd_build(args : Array[String], self_exe : String) -> Unit {
 async fn cmd_pack(
   args : Array[String],
   self_exe : String,
-) -> Array[(String, String, String)] {
+) -> Array[(String, String, String, String)] {
   let mut targets_raw = "macos-arm64"
   let mut format_override = ""
   let mut release = false
@@ -549,7 +554,7 @@ async fn cmd_pack(
     }
   }
   let targets = parse_targets_csv(targets_raw)
-  let outputs : Array[(String, String, String)] = []
+  let outputs : Array[(String, String, String, String)] = []
 
   for target in targets {
     let plan = make_build_plan(
@@ -584,7 +589,9 @@ async fn cmd_pack(
         println(
           "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path}",
         )
-        outputs.push((tid, pout.artifact_path, manifest.app.slug))
+        outputs.push(
+          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
+        )
       }
       IosArm64 | IosSimArm64 => {
         let assets_car : String? = if manifest.apple.prebuilt_assets_car.is_empty() {
@@ -627,7 +634,9 @@ async fn cmd_pack(
         println(
           "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path}",
         )
-        outputs.push((tid, pout.artifact_path, manifest.app.slug))
+        outputs.push(
+          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
+        )
       }
       AndroidArm64 | AndroidX86_64 => {
         let abi = if target == AndroidArm64 { "arm64-v8a" } else { "x86_64" }
@@ -656,7 +665,9 @@ async fn cmd_pack(
         println(
           "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path} (sha256=\{pout.sha256})",
         )
-        outputs.push((tid, pout.artifact_path, manifest.app.slug))
+        outputs.push(
+          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
+        )
       }
       LinuxX86_64 | LinuxArm64 => {
         let arch = if target == LinuxArm64 { "arm64" } else { "amd64" }
@@ -703,7 +714,9 @@ async fn cmd_pack(
         println(
           "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path} (sha256=\{pout.sha256})",
         )
-        outputs.push((tid, pout.artifact_path, manifest.app.slug))
+        outputs.push(
+          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
+        )
       }
       WindowsX86_64 | WindowsArm64 => {
         let win_arch = if target == WindowsArm64 { "arm64" } else { "x64" }
@@ -753,7 +766,9 @@ async fn cmd_pack(
         println(
           "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path} (sha256=\{pout.sha256})",
         )
-        outputs.push((tid, pout.artifact_path, manifest.app.slug))
+        outputs.push(
+          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
+        )
       }
       Web => {
         let spec = @Pack.WebPackSpec::new(
@@ -770,7 +785,9 @@ async fn cmd_pack(
         println(
           "[mbt-xtool] packed \{tid} (\{pout.format}) -> \{pout.artifact_path}",
         )
-        outputs.push((tid, pout.artifact_path, manifest.app.slug))
+        outputs.push(
+          (tid, pout.artifact_path, manifest.app.slug, manifest.app.id),
+        )
       }
     }
   }
@@ -779,9 +796,27 @@ async fn cmd_pack(
 
 ///|
 async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
-  let outputs = cmd_pack(args, self_exe)
+  let mut device_id = ""
+  let pack_args : Array[String] = []
+  let mut i = 0
+  while i < args.length() {
+    match args[i] {
+      "-d" | "--device" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --device", code=2)
+        }
+        device_id = args[i + 1]
+        i += 2
+      }
+      other => {
+        pack_args.push(other)
+        i += 1
+      }
+    }
+  }
+  let outputs = cmd_pack(pack_args, self_exe)
   for item in outputs {
-    let (tid, artifact, slug) = item
+    let (tid, artifact, slug, bundle_id) = item
     if tid.has_prefix("macos-") {
       let inner_bin = join_path(join_path(artifact, "Contents/MacOS"), slug)
       if (@fs.exists(inner_bin) catch { _ => false }) {
@@ -801,10 +836,152 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
       } else {
         println("[mbt-xtool] packaged bundle ready at \{artifact}")
       }
+    } else if tid.has_prefix("ios-sim-") {
+      let mut sim_udid = device_id
+      if sim_udid.is_empty() {
+        let devs = @Devices.list_devices()
+        for dev in devs {
+          if dev.platform == "ios" &&
+            dev.kind == "simulator" &&
+            (dev.state == "ready" || dev.state == "booted") {
+            sim_udid = dev.id
+            break
+          }
+        }
+      }
+      if sim_udid.is_empty() {
+        die(
+          "No booted iOS Simulator found (pass -d <udid> or boot a simulator)",
+          code=2,
+        )
+      }
+      let install_res = @process.run(
+        "xcrun",
+        ["simctl", "install", sim_udid, artifact],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => die("simctl install failed: \{err}")
+      }
+      if install_res.exit_code != 0 {
+        die(
+          "xcrun simctl install failed with exit \{install_res.exit_code}",
+          code=install_res.exit_code,
+        )
+      }
+      println("[mbt-xtool] installed \{artifact} on Simulator \{sim_udid}")
+      let launch_res = @process.run(
+        "xcrun",
+        ["simctl", "launch", sim_udid, bundle_id],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => die("simctl launch failed: \{err}")
+      }
+      if launch_res.exit_code != 0 {
+        c_exit(launch_res.exit_code)
+      }
+    } else if tid.has_prefix("android-") {
+      let mut dev_id = device_id
+      if dev_id.is_empty() {
+        let devs = @Devices.list_devices()
+        for dev in devs {
+          if dev.platform == "android" && dev.state == "ready" {
+            dev_id = dev.id
+            break
+          }
+        }
+      }
+      if dev_id.is_empty() {
+        die("No ready Android device/emulator found (pass -d <serial>)", code=2)
+      }
+      let adb_bin = discover_adb_bin()
+      let res = @process.run(
+        adb_bin,
+        ["-s", dev_id, "install", "-r", artifact],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => die("adb install failed: \{err}")
+      }
+      if res.exit_code != 0 {
+        c_exit(res.exit_code)
+      }
+      println("[mbt-xtool] installed \{artifact} on Android device \{dev_id}")
     } else {
       println("[mbt-xtool] packaged artifact ready at \{artifact}")
     }
   }
+}
+
+///|
+async fn discover_adb_bin() -> String {
+  for env_name in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+    if @env.get_env_var(env_name) is Some(root) && !root.is_empty() {
+      let cand = join_path(root, "platform-tools/adb")
+      if (@fs.exists(cand) catch { _ => false }) {
+        return cand
+      }
+    }
+  }
+  let brew_adb = "/opt/homebrew/share/android-commandlinetools/platform-tools/adb"
+  if (@fs.exists(brew_adb) catch { _ => false }) {
+    return brew_adb
+  }
+  "adb"
+}
+
+///|
+fn merge_usbmuxd_devices(
+  devs : Array[@Devices.DeviceInfo],
+) -> Array[@Devices.DeviceInfo] {
+  let raw = @CoreFfi.ios_devices() catch { _ => return devs }
+  let parsed = @json.parse(raw) catch { _ => return devs }
+  guard parsed is Object(root) else { return devs }
+  guard root.get("devices") is Some(Array(items)) else { return devs }
+  for item in items {
+    guard item is Object(obj) else { continue }
+    let udid = match obj.get("udid") {
+      Some(String(s)) => s
+      _ => ""
+    }
+    if udid.is_empty() {
+      continue
+    }
+    let mut exists = false
+    for d in devs {
+      if d.id == udid {
+        exists = true
+        break
+      }
+    }
+    if exists {
+      continue
+    }
+    let conn = match obj.get("connection") {
+      Some(String(s)) => s
+      _ => "usb"
+    }
+    let name = match obj.get("name") {
+      Some(String(s)) if !s.is_empty() => s
+      _ => "iOS Device (\{conn})"
+    }
+    devs.push({
+      id: udid,
+      name,
+      platform: "ios",
+      kind: "device",
+      state: "ready",
+      arch: "arm64",
+    })
+  }
+  devs
 }
 
 ///|
@@ -816,7 +993,7 @@ async fn cmd_devices(args : Array[String]) -> Unit {
       other => die("Unknown devices option '\{other}'", code=2)
     }
   }
-  let devs = @Devices.list_devices()
+  let devs = merge_usbmuxd_devices(@Devices.list_devices())
   if json_mode {
     println(@Devices.format_devices_json(devs))
   } else {
@@ -826,26 +1003,389 @@ async fn cmd_devices(args : Array[String]) -> Unit {
 
 ///|
 async fn cmd_sdk(args : Array[String]) -> Unit {
-  let mut sub = "list"
-  let mut json_mode = false
-  for arg in args {
-    match arg {
-      "list" => sub = "list"
-      "--json" => json_mode = true
+  if args.length() == 0 || args[0] == "list" || args[0] == "--json" {
+    let mut json_mode = false
+    for arg in args {
+      match arg {
+        "list" => ()
+        "--json" => json_mode = true
+        other => die("Unknown sdk option '\{other}'", code=2)
+      }
+    }
+    let sdks = @Sdk.list_sdks()
+    if json_mode {
+      println(@Sdk.format_sdks_json(sdks))
+    } else {
+      println(@Sdk.format_sdks_text(sdks))
+    }
+    return
+  }
+
+  match args[0] {
+    "extract-xcode" => {
+      let mut xip_path = ""
+      let mut out_dir : String? = None
+      let mut slim = true
+      let mut i = 1
+      while i < args.length() {
+        match args[i] {
+          "--out" | "-o" => {
+            if i + 1 >= args.length() {
+              die("Missing value for --out", code=2)
+            }
+            out_dir = Some(args[i + 1])
+            i += 2
+          }
+          "--slim" => {
+            slim = true
+            i += 1
+          }
+          "--full" => {
+            slim = false
+            i += 1
+          }
+          other =>
+            if other.has_prefix("-") {
+              die("Unknown extract-xcode option '\{other}'", code=2)
+            } else if xip_path.is_empty() {
+              xip_path = other
+              i += 1
+            } else {
+              die("Unexpected argument '\{other}'", code=2)
+            }
+        }
+      }
+      if xip_path.is_empty() {
+        die(
+          "Usage: mbt-xtool sdk extract-xcode <Xcode.xip> [--out <dir>] [--slim|--full]",
+          code=2,
+        )
+      }
+      let out = @Sdk.extract_xcode_xip(xip_path, out_dir~, slim~) catch {
+        err => die("sdk extract-xcode failed: \{err}")
+      }
+      println(out)
+    }
+    "install" => {
+      if args.length() < 2 {
+        die(
+          "Usage: mbt-xtool sdk install <linux-stubs|windows> [options]",
+          code=2,
+        )
+      }
+      match args[1] {
+        "linux-stubs" => {
+          let mut mbt_linux = ""
+          let mut arch = "x86_64"
+          let mut out_dir : String? = None
+          let mut i = 2
+          while i < args.length() {
+            match args[i] {
+              "--mbt-linux" => {
+                if i + 1 >= args.length() {
+                  die("Missing value for --mbt-linux", code=2)
+                }
+                mbt_linux = args[i + 1]
+                i += 2
+              }
+              "--arch" => {
+                if i + 1 >= args.length() {
+                  die("Missing value for --arch", code=2)
+                }
+                arch = args[i + 1]
+                i += 2
+              }
+              "--out" | "-o" => {
+                if i + 1 >= args.length() {
+                  die("Missing value for --out", code=2)
+                }
+                out_dir = Some(args[i + 1])
+                i += 2
+              }
+              other =>
+                die("Unknown sdk install linux-stubs option '\{other}'", code=2)
+            }
+          }
+          if mbt_linux.is_empty() {
+            die("Missing --mbt-linux <dir>", code=2)
+          }
+          let llvm_ifs = @Build.discover_llvm_bin("llvm-ifs")
+          let stubs = @Sdk.install_linux_stubs(
+            mbt_linux,
+            arch~,
+            out_dir~,
+            llvm_ifs_bin=llvm_ifs,
+          ) catch {
+            err => die("sdk install linux-stubs failed: \{err}")
+          }
+          println(
+            "[mbt-xtool] installed \{stubs.length()} Linux stub .so files (arch=\{arch})",
+          )
+        }
+        "windows" => {
+          let mut out_dir : String? = None
+          let mut arch_csv = "x86_64"
+          let mut accept_license = false
+          let mut i = 2
+          while i < args.length() {
+            match args[i] {
+              "--out" | "-o" => {
+                if i + 1 >= args.length() {
+                  die("Missing value for --out", code=2)
+                }
+                out_dir = Some(args[i + 1])
+                i += 2
+              }
+              "--arch" => {
+                if i + 1 >= args.length() {
+                  die("Missing value for --arch", code=2)
+                }
+                arch_csv = args[i + 1]
+                i += 2
+              }
+              "--accept-ms-license" => {
+                accept_license = true
+                i += 1
+              }
+              other =>
+                die("Unknown sdk install windows option '\{other}'", code=2)
+            }
+          }
+          let arches : Array[String] = []
+          for part in arch_csv.split(",") {
+            let a = part.trim().to_owned()
+            if !a.is_empty() {
+              arches.push(a)
+            }
+          }
+          let out = @Sdk.install_windows_xwin(
+            out_dir~,
+            arch=arches,
+            accept_license~,
+          ) catch {
+            err => die("sdk install windows failed: \{err}", code=2)
+          }
+          println(out)
+        }
+        other =>
+          die(
+            "Unknown sdk install target '\{other}' (supported: linux-stubs, windows)",
+            code=2,
+          )
+      }
+    }
+    other =>
+      die(
+        "Unknown sdk subcommand '\{other}' (supported: list, install, extract-xcode)",
+        code=2,
+      )
+  }
+}
+
+///|
+fn cmd_sign(args : Array[String]) -> Unit {
+  let mut target_path = ""
+  let mut verify_only = false
+  let mut identity = "adhoc"
+  let mut p12_path : String? = None
+  let mut p12_password : String? = None
+  let mut cert_pem_path : String? = None
+  let mut key_pem_path : String? = None
+  let mut entitlements_path : String? = None
+  let mut identifier : String? = None
+  let mut hardened_runtime = false
+  let mut i = 0
+  while i < args.length() {
+    match args[i] {
+      "--verify" => {
+        verify_only = true
+        i += 1
+      }
+      "--p12" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --p12", code=2)
+        }
+        identity = "p12"
+        p12_path = Some(args[i + 1])
+        i += 2
+      }
+      "--password" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --password", code=2)
+        }
+        p12_password = Some(args[i + 1])
+        i += 2
+      }
+      "--cert-pem" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --cert-pem", code=2)
+        }
+        identity = "pem"
+        cert_pem_path = Some(args[i + 1])
+        i += 2
+      }
+      "--key-pem" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --key-pem", code=2)
+        }
+        identity = "pem"
+        key_pem_path = Some(args[i + 1])
+        i += 2
+      }
+      "--entitlements" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --entitlements", code=2)
+        }
+        entitlements_path = Some(args[i + 1])
+        i += 2
+      }
+      "--identifier" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --identifier", code=2)
+        }
+        identifier = Some(args[i + 1])
+        i += 2
+      }
+      "--hardened" => {
+        hardened_runtime = true
+        i += 1
+      }
       other =>
         if other.has_prefix("-") {
-          die("Unknown sdk option '\{other}'", code=2)
+          die("Unknown sign option '\{other}'", code=2)
+        } else if target_path.is_empty() {
+          target_path = other
+          i += 1
         } else {
-          die("Unknown sdk subcommand '\{other}' (supported: list)", code=2)
+          die("Unexpected extra argument '\{other}'", code=2)
         }
     }
   }
-  ignore(sub)
-  let sdks = @Sdk.list_sdks()
+  if target_path.is_empty() {
+    die(
+      "Usage: mbt-xtool sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]",
+      code=2,
+    )
+  }
+  if !verify_only {
+    let spec = @Sign.AppleSignSpec::new(
+      target_path,
+      identity~,
+      p12_path~,
+      p12_password~,
+      cert_pem_path~,
+      key_pem_path~,
+      entitlements_path~,
+      identifier~,
+      hardened_runtime~,
+    )
+    let res = @Sign.sign_apple(spec) catch { err => die("sign failed: \{err}") }
+    println("[mbt-xtool] signed -> \{res}")
+  }
+  let info = @Sign.verify_apple(target_path) catch {
+    err => die("verify failed: \{err}")
+  }
+  println(
+    "[mbt-xtool] apple-verify: signed=\{info.signed} id=\{info.identifier} platform=\{info.platform} minos=\{info.minos} sdk=\{info.sdk} der_entitlements=\{info.has_der_entitlements}",
+  )
+  if !info.sdk_warning.is_empty() {
+    println("[mbt-xtool] WARNING: \{info.sdk_warning}")
+  }
+}
+
+///|
+async fn cmd_symbolize(args : Array[String]) -> Unit {
+  let mut log_path = ""
+  let mut binary_path = ""
+  let mut symbolizer_bin : String? = None
+  let mut json_mode = false
+  let mut i = 0
+  while i < args.length() {
+    match args[i] {
+      "--binary" | "-b" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --binary", code=2)
+        }
+        binary_path = args[i + 1]
+        i += 2
+      }
+      "--symbolizer" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --symbolizer", code=2)
+        }
+        symbolizer_bin = Some(args[i + 1])
+        i += 2
+      }
+      "--json" => {
+        json_mode = true
+        i += 1
+      }
+      other =>
+        if other.has_prefix("-") {
+          die("Unknown symbolize option '\{other}'", code=2)
+        } else if log_path.is_empty() {
+          log_path = other
+          i += 1
+        } else {
+          die("Unexpected argument '\{other}'", code=2)
+        }
+    }
+  }
+  if log_path.is_empty() || binary_path.is_empty() {
+    die(
+      "Usage: mbt-xtool symbolize <crash.log> --binary <path> [--json]",
+      code=2,
+    )
+  }
+  let raw_log = @CoreFfi.fs_read_text(log_path) catch {
+    err => die("Failed to read crash log '\{log_path}': \{err}")
+  }
+  let frames = @Symbolize.symbolize_log(raw_log, binary_path, symbolizer_bin)
   if json_mode {
-    println(@Sdk.format_sdks_json(sdks))
+    println(@Symbolize.format_symbolized_json(frames))
   } else {
-    println(@Sdk.format_sdks_text(sdks))
+    println(@Symbolize.format_symbolized_text(frames))
+  }
+}
+
+///|
+async fn cmd_cap_gen(args : Array[String]) -> Unit {
+  let mut manifest_arg = ""
+  let mut out_file = ""
+  let mut i = 0
+  while i < args.length() {
+    match args[i] {
+      "--manifest" | "-m" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --manifest", code=2)
+        }
+        manifest_arg = args[i + 1]
+        i += 2
+      }
+      "--out" | "-o" => {
+        if i + 1 >= args.length() {
+          die("Missing value for --out", code=2)
+        }
+        out_file = args[i + 1]
+        i += 2
+      }
+      other => die("Unknown cap-gen option '\{other}'", code=2)
+    }
+  }
+  let (_, manifest_path) = resolve_project_and_manifest("", manifest_arg)
+  let manifest = @Manifest.load_manifest(manifest_path) catch {
+    err => die("Manifest error: \{err}", code=2)
+  }
+  let code = @Manifest.render_mbt_cap_scope(manifest) catch {
+    err => die("cap-gen failed: \{err}", code=2)
+  }
+  if out_file.is_empty() {
+    println(code)
+  } else {
+    @fs.write_text(out_file, code, create_mode=CreateOrTruncate) catch {
+      err => die("Failed to write '\{out_file}': \{err}")
+    }
+    println("[mbt-xtool] generated capability scope -> \{out_file}")
   }
 }
 
@@ -932,7 +1472,10 @@ async fn main {
     "pack" => {
       let _ = cmd_pack(rest, self_exe)
     }
+    "sign" => cmd_sign(rest)
     "run" => cmd_run(rest, self_exe)
+    "symbolize" => cmd_symbolize(rest)
+    "cap-gen" => cmd_cap_gen(rest)
     "linux-stubs" => cmd_linux_stubs(rest)
     other => {
       println("[mbt-xtool] Unknown command '\{other}'\n")
