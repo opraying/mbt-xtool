@@ -429,6 +429,8 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
             string_builder_concat: false,
             bigint_dead_divzero: false,
             bigint_wrap_fold: false,
+            icf_fold: false,
+            private_props: false,
             bigint_const_hoist: passes.bigint_const_hoist,
             lower_esm_script: false,
             minify: passes.minify,

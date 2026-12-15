@@ -3,9 +3,13 @@
 #[cfg(feature = "js-bundler")]
 mod bundle;
 #[cfg(feature = "js-bundler")]
+mod icf;
+#[cfg(feature = "js-bundler")]
 mod lower_esm;
 #[cfg(feature = "js-bundler")]
 mod optimize;
+#[cfg(feature = "js-bundler")]
+mod private_props;
 
 use std::fs;
 use std::path::Path;
@@ -46,6 +50,8 @@ pub extern "C" fn xtool_js_capabilities(out_len: *mut usize) -> *mut u8 {
                 "string_builder_concat",
                 "bigint_dead_divzero",
                 "bigint_wrap_fold",
+                "icf_fold",
+                "private_props",
                 "bigint_const_hoist",
                 "lower_esm_script",
                 "mangle_internal_props",
@@ -483,5 +489,47 @@ console.log(write({ val: "" }, "hi"));
             out.code
         );
         assert!(out.code.contains(".length"), "standard .length must never be mangled: {}", out.code);
+    }
+
+    #[test]
+    fn folds_monomorphized_functions_forwarders_and_private_props() {
+        let src = r#"
+function _M0TP5ArrayGInt(buf, len) { this.buf = buf; this.grow_at = len; }
+function _M0TP5ArrayGStr(b, l) { this.buf = b; this.grow_at = l; }
+function _M0DT4JsonA(v) { this._0 = v; }
+_M0DT4JsonA.prototype.$tag = 0;
+function _M0DT4JsonB(x) { this._0 = x; }
+_M0DT4JsonB.prototype.$tag = 0;
+function _M0DT4JsonC(x) { this._0 = x; }
+_M0DT4JsonC.prototype.$tag = 1;
+function _M0FP4pushInt(a, x) { a.buf.push(x); return a.grow_at; }
+function _M0FP4pushStr(arr, y) { arr.buf.push(y); return arr.grow_at; }
+function _M0FP7wrapInt(a, x) { return _M0FP4pushInt(a, x); }
+function _M0FP7wrapStr(a, x) { return _M0FP4pushStr(a, x); }
+function _M0FP4sbStatic(sb) { sb.val = `${sb.val}bounds check failed`; }
+var _M0FP3ffi = (obj) => obj.extern_field;
+console.log(
+  _M0FP7wrapInt(new _M0TP5ArrayGInt([], 1), 10),
+  _M0FP7wrapStr(new _M0TP5ArrayGStr([], 2), "hi"),
+  new _M0DT4JsonA(1).$tag,
+  new _M0DT4JsonB(2).$tag,
+  new _M0DT4JsonC(3).$tag,
+  _M0FP4sbStatic({ val: "" }),
+  _M0FP3ffi({ extern_field: 42 })
+);
+"#;
+        let mut passes = ResolvedPasses::for_runtime(JsRuntime::Web, true, None);
+        passes.minify = false;
+        let out = optimize_source(src, "icf.js", &passes).expect("optimize");
+        assert!(out.stats.fns_folded >= 3, "expected >=3 ICF folds: {:?}", out.stats);
+        assert!(out.stats.forwarders_inlined >= 2, "expected >=2 forwarders: {:?}", out.stats);
+        assert!(out.stats.private_props_mangled >= 1, "expected grow_at mangled: {:?}", out.stats);
+        assert_eq!(out.stats.string_builder_rewritten, 1);
+        assert!(!out.code.contains("function _M0TP5ArrayGStr"), "{}", out.code);
+        assert!(!out.code.contains("function _M0DT4JsonB"), "{}", out.code);
+        assert!(out.code.contains("function _M0DT4JsonC"), "different $tag must stay distinct: {}", out.code);
+        assert!(!out.code.contains(".grow_at"), "private snake_case field should be mangled: {}", out.code);
+        assert!(out.code.contains(".extern_field"), "FFI field must never be mangled: {}", out.code);
+        assert!(out.code.contains(".val += `bounds check failed`"), "{}", out.code);
     }
 }

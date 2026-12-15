@@ -41,7 +41,9 @@ use oxc_span::{GetSpan, SourceType};
 use serde::{Deserialize, Serialize};
 use string_wizard::{Hires, MagicString, SourceMapOptions};
 
+use super::icf;
 use super::lower_esm::{self, Edit};
+use super::private_props;
 
 /// Target JS runtime profile controlling default post-processing passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,6 +93,8 @@ pub struct JsPassOptions {
     pub string_builder_concat: Option<bool>,
     pub bigint_dead_divzero: Option<bool>,
     pub bigint_wrap_fold: Option<bool>,
+    pub icf_fold: Option<bool>,
+    pub private_props: Option<bool>,
     pub bigint_const_hoist: Option<bool>,
     pub lower_esm_script: Option<bool>,
     pub minify: Option<bool>,
@@ -107,6 +111,8 @@ pub struct ResolvedPasses {
     pub string_builder_concat: bool,
     pub bigint_dead_divzero: bool,
     pub bigint_wrap_fold: bool,
+    pub icf_fold: bool,
+    pub private_props: bool,
     pub bigint_const_hoist: bool,
     pub lower_esm_script: bool,
     pub minify: bool,
@@ -128,6 +134,8 @@ impl ResolvedPasses {
                 string_builder_concat: true,
                 bigint_dead_divzero: true,
                 bigint_wrap_fold: true,
+                icf_fold: release,
+                private_props: release,
                 bigint_const_hoist: true,
                 lower_esm_script: true,
                 minify: release,
@@ -141,6 +149,8 @@ impl ResolvedPasses {
                 string_builder_concat: true,
                 bigint_dead_divzero: true,
                 bigint_wrap_fold: true,
+                icf_fold: false,
+                private_props: false,
                 bigint_const_hoist: false,
                 lower_esm_script: false,
                 minify: false,
@@ -154,6 +164,8 @@ impl ResolvedPasses {
                 string_builder_concat: true,
                 bigint_dead_divzero: true,
                 bigint_wrap_fold: true,
+                icf_fold: release,
+                private_props: release,
                 bigint_const_hoist: false,
                 lower_esm_script: false,
                 minify: release,
@@ -180,6 +192,12 @@ impl ResolvedPasses {
             if let Some(v) = ov.bigint_wrap_fold {
                 passes.bigint_wrap_fold = v;
             }
+            if let Some(v) = ov.icf_fold {
+                passes.icf_fold = v;
+            }
+            if let Some(v) = ov.private_props {
+                passes.private_props = v;
+            }
             if let Some(v) = ov.bigint_const_hoist {
                 passes.bigint_const_hoist = v;
             }
@@ -191,6 +209,9 @@ impl ResolvedPasses {
             }
             if let Some(v) = ov.mangle_internal_props {
                 passes.mangle_internal_props = v;
+                if ov.private_props.is_none() {
+                    passes.private_props = v;
+                }
             }
             if let Some(v) = ov.sourcemap {
                 passes.sourcemap = v;
@@ -208,6 +229,9 @@ pub struct OptimizeStats {
     pub string_builder_rewritten: usize,
     pub bigint_divzero_pruned: usize,
     pub bigint_wraps_folded: usize,
+    pub fns_folded: usize,
+    pub forwarders_inlined: usize,
+    pub private_props_mangled: usize,
     pub bigint_consts_hoisted: usize,
     pub esm_lowered: bool,
     pub minified: bool,
@@ -220,6 +244,9 @@ impl OptimizeStats {
         self.string_builder_rewritten += other.string_builder_rewritten;
         self.bigint_divzero_pruned += other.bigint_divzero_pruned;
         self.bigint_wraps_folded += other.bigint_wraps_folded;
+        self.fns_folded += other.fns_folded;
+        self.forwarders_inlined += other.forwarders_inlined;
+        self.private_props_mangled += other.private_props_mangled;
         self.bigint_consts_hoisted += other.bigint_consts_hoisted;
         self.esm_lowered = self.esm_lowered || other.esm_lowered;
         self.minified = self.minified || other.minified;
@@ -237,7 +264,7 @@ fn source_type_for(filename: &str) -> SourceType {
     SourceType::from_path(filename).unwrap_or_else(|_| SourceType::mjs())
 }
 
-fn apply_edits(source: &str, mut edits: Vec<Edit>) -> Result<String, String> {
+pub(super) fn apply_edits(source: &str, mut edits: Vec<Edit>) -> Result<String, String> {
     if edits.is_empty() {
         return Ok(source.to_owned());
     }
@@ -410,16 +437,18 @@ impl<'a> Visit<'a> for StructuralPass<'_> {
 
     fn visit_assignment_expression(&mut self, assign: &oxc_ast::ast::AssignmentExpression<'a>) {
         // Rewrite MoonBit StringBuilder template concat:
-        //   `sb.val = `${sb.val}${rhs}``  ->  `sb.val += rhs`
+        //   `sb.val = `${sb.val}${rhs}``          -> `sb.val += (rhs)`
+        //   `sb.val = `${sb.val}static text``     -> `sb.val += `static text``
+        //   `sb.val = `${sb.val}${e1}lit${e2}``   -> `sb.val += `${e1}lit${e2}``
         if self.passes.string_builder_concat && assign.operator == AssignmentOperator::Assign {
             if let Some(member) = assign.left.as_member_expression() {
                 if let Expression::Identifier(lhs_id) = member.object().without_parentheses() {
                     if member.static_property_name().is_some_and(|n| n == "val") {
                         if let Expression::TemplateLiteral(tpl) = assign.right.without_parentheses()
                         {
-                            if tpl.expressions.len() == 2
-                                && tpl.quasis.len() == 3
-                                && tpl.quasis.iter().all(|q| q.value.raw.is_empty())
+                            if !tpl.expressions.is_empty()
+                                && tpl.quasis.len() == tpl.expressions.len() + 1
+                                && tpl.quasis[0].value.raw.is_empty()
                             {
                                 if let Some(first_mem) = tpl.expressions[0].as_member_expression() {
                                     if let Expression::Identifier(first_id) =
@@ -430,12 +459,27 @@ impl<'a> Visit<'a> for StructuralPass<'_> {
                                             .is_some_and(|n| n == "val")
                                             && first_id.name == lhs_id.name
                                         {
-                                            let rhs_src =
-                                                tpl.expressions[1].span().source_text(self.source);
+                                            let replacement = if tpl.expressions.len() == 2
+                                                && tpl.quasis[1].value.raw.is_empty()
+                                                && tpl.quasis[2].value.raw.is_empty()
+                                            {
+                                                let rhs_src = tpl.expressions[1]
+                                                    .span()
+                                                    .source_text(self.source);
+                                                format!("{}.val += ({rhs_src})", lhs_id.name)
+                                            } else if tpl.expressions.len() == 1 {
+                                                let tail_raw = tpl.quasis[1].value.raw.as_str();
+                                                format!("{}.val += `{tail_raw}`", lhs_id.name)
+                                            } else {
+                                                let tail_start = tpl.quasis[1].span.start as usize;
+                                                let tail_end = tpl.span.end as usize;
+                                                let rest = &self.source[tail_start..tail_end];
+                                                format!("{}.val += `{rest}", lhs_id.name)
+                                            };
                                             self.edits.push(Edit {
                                                 start: assign.span.start,
                                                 end: assign.span.end,
-                                                text: format!("{}.val += ({rhs_src})", lhs_id.name),
+                                                text: replacement,
                                             });
                                             self.stats.string_builder_rewritten += 1;
                                             return;
@@ -1034,6 +1078,23 @@ pub fn optimize_source(
         current = apply_edits(&current, edits)?;
     }
 
+    // Sub-pass B2: fixed-point ICF + trivial forwarding wrapper elimination
+    if passes.icf_fold {
+        let (folded, icf_stats) =
+            icf::run_icf_and_forwarders(&current, filename, source_type_for(filename))?;
+        current = folded;
+        stats.fns_folded += icf_stats.fns_folded;
+        stats.forwarders_inlined += icf_stats.forwarders_inlined;
+    }
+
+    // Sub-pass B3: whole-program provably-private MoonBit struct property mangling
+    if passes.private_props {
+        let (mangled, count) =
+            private_props::mangle_private_struct_props(&current, filename, source_type_for(filename))?;
+        current = mangled;
+        stats.private_props_mangled += count;
+    }
+
     // Sub-pass C: lower_esm_script
     let mut final_map: Option<String> = None;
     if passes.lower_esm_script {
@@ -1081,6 +1142,9 @@ pub fn optimize_source(
         || stats.string_builder_rewritten > 0
         || stats.bigint_divzero_pruned > 0
         || stats.bigint_wraps_folded > 0
+        || stats.fns_folded > 0
+        || stats.forwarders_inlined > 0
+        || stats.private_props_mangled > 0
         || stats.bigint_consts_hoisted > 0
     {
         let allocator = Allocator::default();
