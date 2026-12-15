@@ -112,6 +112,8 @@ pub fn route_symbol_to_soname(String, String) -> String
 
 pub fn run_js_pipeline(String, String, String, String?, String, JsBuildOptions) -> @CoreFfi.JsOptimizeStats raise PackError
 
+pub fn run_js_pipeline_full(String, String, String, String?, String, JsBuildOptions) -> (@CoreFfi.JsOptimizeStats, Array[@CoreFfi.JsBundleChunk]) raise PackError
+
 pub fn sign_macos_bundle(String, bundle_id~ : String, codesign_identity? : String?, entitlements_plist? : String?, hardened_runtime? : Bool) -> Unit raise PackError
 
 pub fn validate_filename_segment(String, String) -> String raise PackError

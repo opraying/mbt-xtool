@@ -800,12 +800,22 @@ pub(all) struct JsOptimizeResult {
 
 ///|
 #derive(Debug, Eq)
+pub(all) struct JsBundleChunk {
+  file_name : String
+  output_path : String?
+  bytes : Int32
+  is_lazy : Bool
+}
+
+///|
+#derive(Debug, Eq)
 pub(all) struct JsBundleResult {
   bytes : Int32
   output_path : String?
   sourcemap_path : String?
   code : String?
   map : String?
+  chunks : Array[JsBundleChunk]
   stats : JsOptimizeStats
   warnings : Array[String]
 }
@@ -898,6 +908,36 @@ pub fn js_optimize(spec_json : String) -> JsOptimizeResult raise CoreError {
 }
 
 ///|
+fn parse_js_bundle_chunks(obj : Map[String, Json]) -> Array[JsBundleChunk] {
+  let out : Array[JsBundleChunk] = []
+  if obj.get("chunks") is Some(Array(items)) {
+    for item in items {
+      if item is Object(c) {
+        let file_name = match c.get("file_name") {
+          Some(String(s)) => s
+          _ => continue
+        }
+        let bytes = match c.get("bytes") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 0
+        }
+        let is_lazy = match c.get("is_lazy") {
+          Some(True) => true
+          _ => false
+        }
+        out.push({
+          file_name,
+          output_path: get_opt_string_field(c, "output_path"),
+          bytes,
+          is_lazy,
+        })
+      }
+    }
+  }
+  out
+}
+
+///|
 /// Bundles a JS/TS entry with Rolldown + MoonBit-JS Oxc optimization (`xtool_js_bundle`).
 pub fn js_bundle(spec_json : String) -> JsBundleResult raise CoreError {
   let obj = call_json_ffi(c_xtool_js_bundle, spec_json)
@@ -907,6 +947,7 @@ pub fn js_bundle(spec_json : String) -> JsBundleResult raise CoreError {
     sourcemap_path: get_opt_string_field(obj, "sourcemap_path"),
     code: get_opt_string_field(obj, "code"),
     map: get_opt_string_field(obj, "map"),
+    chunks: parse_js_bundle_chunks(obj),
     stats: parse_js_optimize_stats(obj),
     warnings: get_string_array_field(obj, "warnings"),
   }

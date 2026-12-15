@@ -1231,7 +1231,7 @@ fn build_internal_prop_pattern(extra_core_fields: &[String]) -> String {
     )
 }
 
-fn run_oxc_minify(
+pub(super) fn run_oxc_minify(
     source: &str,
     filename: &str,
     emit_sourcemap: bool,

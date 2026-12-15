@@ -90,15 +90,15 @@ fn build_passes_json(opts : JsBuildOptions, runtime : String) -> Json {
 
 ///|
 /// Runs the embedded Rolldown + Oxc MoonBit-JS optimization pipeline from `entry_path`
-/// to `out_js_path`, returning AST optimization statistics.
-pub fn run_js_pipeline(
+/// to `out_js_path`, returning AST optimization statistics and any emitted split chunks.
+pub fn run_js_pipeline_full(
   entry_path : String,
   cwd : String,
   out_js_path : String,
   sourcemap_path : String?,
   runtime : String,
   opts : JsBuildOptions,
-) -> @CoreFfi.JsOptimizeStats raise PackError {
+) -> (@CoreFfi.JsOptimizeStats, Array[@CoreFfi.JsBundleChunk]) raise PackError {
   let profile = if opts.release { "release" } else { "debug" }
   if opts.bundler {
     let fields : Map[String, Json] = {
@@ -136,7 +136,7 @@ pub fn run_js_pipeline(
     let res = @CoreFfi.js_bundle(Json::object(fields).stringify()) catch {
       err => raise PackError("js_bundle (\{runtime}): \{err}")
     }
-    res.stats
+    (res.stats, res.chunks)
   } else {
     let fields : Map[String, Json] = {
       "input_path": Json::string(entry_path),
@@ -152,8 +152,25 @@ pub fn run_js_pipeline(
     let res = @CoreFfi.js_optimize(Json::object(fields).stringify()) catch {
       err => raise PackError("js_optimize (\{runtime}): \{err}")
     }
-    res.stats
+    (res.stats, [])
   }
+}
+
+///|
+/// Runs the embedded Rolldown + Oxc MoonBit-JS optimization pipeline from `entry_path`
+/// to `out_js_path`, returning AST optimization statistics.
+pub fn run_js_pipeline(
+  entry_path : String,
+  cwd : String,
+  out_js_path : String,
+  sourcemap_path : String?,
+  runtime : String,
+  opts : JsBuildOptions,
+) -> @CoreFfi.JsOptimizeStats raise PackError {
+  let (stats, _) = run_js_pipeline_full(
+    entry_path, cwd, out_js_path, sourcemap_path, runtime, opts,
+  )
+  stats
 }
 
 ///|

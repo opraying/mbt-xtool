@@ -308,7 +308,7 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
       spec.js_opts.format
     },
   }
-  let _ = run_js_pipeline(
+  let (_, emitted_chunks) = run_js_pipeline_full(
     spec.js_path,
     spec.project_dir,
     staged_js,
@@ -335,6 +335,18 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
   }
 
   let extra_files : Array[String] = [hashed_js_path]
+  let mut preload_links = ""
+  for ch in emitted_chunks {
+    let ch_path = match ch.output_path {
+      Some(p) if !p.is_empty() => p
+      _ => join_path(spec.out_dir, ch.file_name)
+    }
+    extra_files.push(ch_path)
+    if !ch.is_lazy {
+      preload_links = preload_links +
+        "  <link rel=\"modulepreload\" href=\"./\{html_escape(ch.file_name)}\" />\n"
+    }
+  }
   if web_opts.sourcemap &&
     (@CoreFfi.fs_is_file(staged_map) catch { _ => false }) {
     let hashed_map_path = "\{hashed_js_path}.map"
@@ -351,7 +363,7 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
     extra_files.push(hashed_map_path)
   }
 
-  let mut css_links = ""
+  let mut css_links = preload_links
   for idx, raw_css in spec.css_files {
     let css_src = raw_css.trim().to_owned()
     if css_src.is_empty() {

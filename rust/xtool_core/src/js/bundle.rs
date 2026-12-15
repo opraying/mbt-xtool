@@ -31,6 +31,8 @@ use super::lower_esm::LowerEsmPlugin;
 use super::optimize::{
     optimize_source, JsPassOptions, JsRuntime, OptimizeStats, ResolvedPasses,
 };
+use super::private_props;
+use super::split::{self, EmittedChunk};
 
 fn tokio_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
     static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
@@ -118,6 +120,7 @@ pub struct JsBundleRequest {
 pub struct BundleOutput {
     pub code: String,
     pub map: Option<String>,
+    pub extra_chunks: Vec<EmittedChunk>,
     pub stats: OptimizeStats,
     pub warnings: Vec<String>,
 }
@@ -429,13 +432,48 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         .map
         .as_ref()
         .map(rolldown_sourcemap::SourceMap::to_json_string);
+    let mut extra_chunks: Vec<EmittedChunk> = Vec::new();
 
-    // Run Oxc minifier and post-minify BigInt LICM AFTER Rolldown + MBT-JS AST + LowerEsm.
-    if passes.minify || passes.bigint_const_hoist {
-        let collected_core_fields = safe_core_fields
-            .lock()
-            .map(|g| g.clone())
-            .unwrap_or_default();
+    // Zero-config multi-chunk ESM splitting for Web bundles (lazy routes via
+    // `__mx_lazy_import` / `__mx_lazy`, plus automatic module chunking for large apps).
+    let collected_core_fields = safe_core_fields
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let mut did_split = false;
+    if runtime == JsRuntime::Web
+        && format == BundleFormat::Esm
+        && run_mbt_opt
+        && passes.minify
+        && !passes.lower_esm_script
+    {
+        let pre_split = if passes.mangle_internal_props {
+            private_props::mangle_internal_and_core_props_global(
+                &final_code,
+                &chunk.filename,
+                oxc_span::SourceType::mjs(),
+                &collected_core_fields,
+            )?
+        } else {
+            final_code.clone()
+        };
+        if let Some(split_res) = split::split_web_esm(
+            &pre_split,
+            &chunk.filename,
+            passes.minify,
+            passes.sourcemap,
+        )? {
+            final_code = split_res.entry_code;
+            final_map = split_res.entry_map;
+            extra_chunks = split_res.extra_chunks;
+            final_stats.minified = passes.minify;
+            did_split = true;
+        }
+    }
+
+    // Run Oxc minifier and post-minify BigInt LICM AFTER Rolldown + MBT-JS AST + LowerEsm
+    // (when single-file output was kept).
+    if !did_split && (passes.minify || passes.bigint_const_hoist) {
         let post_passes = ResolvedPasses {
             blit_memmove: false,
             blit_checked: false,
@@ -469,6 +507,7 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
     Ok(BundleOutput {
         code: final_code,
         map: final_map,
+        extra_chunks,
         stats: final_stats,
         warnings,
     })

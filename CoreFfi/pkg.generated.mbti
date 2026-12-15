@@ -124,12 +124,21 @@ pub(all) struct ExecOutput {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct JsBundleChunk {
+  file_name : String
+  output_path : String?
+  bytes : Int32
+  is_lazy : Bool
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct JsBundleResult {
   bytes : Int32
   output_path : String?
   sourcemap_path : String?
   code : String?
   map : String?
+  chunks : Array[JsBundleChunk]
   stats : JsOptimizeStats
   warnings : Array[String]
 }

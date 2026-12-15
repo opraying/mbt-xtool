@@ -352,6 +352,120 @@ fn generate_short_prop_name(mut idx: usize, existing: &HashSet<String>) -> (Stri
     }
 }
 
+fn generate_1char_or_short_prop_name(
+    mut idx: usize,
+    existing: &HashSet<String>,
+) -> (String, usize) {
+    const SINGLE: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    let n1 = SINGLE.len();
+    loop {
+        let cand = if idx < n1 {
+            (SINGLE[idx] as char).to_string()
+        } else {
+            let (s, next) = generate_short_prop_name(idx - n1, existing);
+            return (s, next + n1);
+        };
+        idx += 1;
+        if !existing.contains(&cand) {
+            return (cand, idx);
+        }
+    }
+}
+
+/// Globally mangles MoonBit internal properties (`$tag`, `capacity_mask`,
+/// `method_table`, `method_\d+`) and proven-safe core fields (`_0.._7`, `buf`,
+/// `len`, `val`, `str`, `psl`, `grow_at`, `size_hint`) in one deterministic
+/// whole-program pass before multi-chunk ESM splitting, guaranteeing identical
+/// short property names across all emitted chunks.
+pub fn mangle_internal_and_core_props_global(
+    source: &str,
+    filename: &str,
+    source_type: SourceType,
+    extra_core_fields: &[String],
+) -> Result<String, String> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    if let Some(err) = parsed.diagnostics.errors().next() {
+        return Err(format!(
+            "js optimize (global_prop_mangle) parse error in '{filename}': {err}"
+        ));
+    }
+    let program: &Program<'_> = &parsed.program;
+    let extra_set: HashSet<&str> = extra_core_fields.iter().map(String::as_str).collect();
+
+    struct PropCollector<'e> {
+        extra: &'e HashSet<&'e str>,
+        all_props: HashSet<String>,
+        target_freq: HashMap<String, usize>,
+    }
+    impl PropCollector<'_> {
+        fn is_target(&self, name: &str) -> bool {
+            if name == "$tag" || name == "capacity_mask" || name == "method_table" {
+                return true;
+            }
+            if let Some(rest) = name.strip_prefix("method_") {
+                if !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit()) {
+                    return true;
+                }
+            }
+            self.extra.contains(name)
+        }
+        fn record(&mut self, name: &str) {
+            self.all_props.insert(name.to_owned());
+            if self.is_target(name) {
+                *self.target_freq.entry(name.to_owned()).or_insert(0) += 1;
+            }
+        }
+    }
+    impl<'a> Visit<'a> for PropCollector<'_> {
+        fn visit_static_member_expression(&mut self, mem: &StaticMemberExpression<'a>) {
+            self.record(mem.property.name.as_str());
+            walk::walk_static_member_expression(self, mem);
+        }
+        fn visit_object_property(&mut self, prop: &ObjectProperty<'a>) {
+            if let PropertyKey::StaticIdentifier(kid) = &prop.key {
+                self.record(kid.name.as_str());
+            }
+            walk::walk_object_property(self, prop);
+        }
+    }
+
+    let mut col = PropCollector {
+        extra: &extra_set,
+        all_props: HashSet::new(),
+        target_freq: HashMap::new(),
+    };
+    col.visit_program(program);
+    if col.target_freq.is_empty() {
+        return Ok(source.to_owned());
+    }
+
+    let mut targets: Vec<(String, usize)> = col.target_freq.into_iter().collect();
+    targets.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut rename_map: HashMap<String, String> = HashMap::with_capacity(targets.len());
+    let mut cursor = 0usize;
+    for (prop, _) in targets {
+        let (short_name, next_cursor) = generate_1char_or_short_prop_name(cursor, &col.all_props);
+        cursor = next_cursor;
+        if short_name.len() < prop.len() {
+            col.all_props.insert(short_name.clone());
+            rename_map.insert(prop, short_name);
+        }
+    }
+    if rename_map.is_empty() {
+        return Ok(source.to_owned());
+    }
+
+    let mut renamer = PropRenamer {
+        rename_map: &rename_map,
+        edits: Vec::new(),
+        rewritten: 0,
+    };
+    renamer.visit_program(program);
+    apply_edits(source, renamer.edits)
+}
+
 /// Discovers and mangles provably-private MoonBit struct fields, and also
 /// returns the proven-safe core MoonBit stdlib field names (e.g. `_0`, `buf`,
 /// `len`, `val`, `str`, `psl`) so `oxc_minifier` can assign them 1-char names.

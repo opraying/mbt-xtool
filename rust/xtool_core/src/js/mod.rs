@@ -18,6 +18,8 @@ mod lower_esm;
 mod optimize;
 #[cfg(feature = "js-bundler")]
 mod private_props;
+#[cfg(feature = "js-bundler")]
+mod split;
 
 use std::fs;
 use std::path::Path;
@@ -65,6 +67,7 @@ pub extern "C" fn xtool_js_capabilities(out_len: *mut usize) -> *mut u8 {
                 "inline_fns",
                 "loop_canon",
                 "bigint_num_loops",
+                "zero_config_split",
                 "bigint_const_hoist",
                 "lower_esm_script",
                 "mangle_internal_props",
@@ -239,6 +242,16 @@ pub extern "C" fn xtool_js_optimize(
 
 #[cfg(feature = "js-bundler")]
 #[derive(Serialize)]
+struct JsBundleChunkResp {
+    file_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_path: Option<String>,
+    bytes: usize,
+    is_lazy: bool,
+}
+
+#[cfg(feature = "js-bundler")]
+#[derive(Serialize)]
 struct JsBundleResp {
     ok: bool,
     bytes: usize,
@@ -250,6 +263,8 @@ struct JsBundleResp {
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     map: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    chunks: Vec<JsBundleChunkResp>,
     stats: OptimizeStats,
     warnings: Vec<String>,
 }
@@ -284,9 +299,37 @@ pub extern "C" fn xtool_js_bundle(
             };
             let bytes = out.code.len();
 
+            let mut chunk_resps: Vec<JsBundleChunkResp> = Vec::new();
             if let Some(out_path) = &req.output_path {
                 if let Err(e) = write_parent_and_file(out_path, &out.code) {
                     return return_err(&format!("js_bundle: {e}"), out_len);
+                }
+                let out_dir = Path::new(out_path).parent().unwrap_or_else(|| Path::new("."));
+                for ch in &out.extra_chunks {
+                    let ch_path = out_dir.join(&ch.file_name);
+                    let ch_path_str = ch_path.to_string_lossy().into_owned();
+                    if let Err(e) = write_parent_and_file(&ch_path_str, &ch.code) {
+                        return return_err(&format!("js_bundle chunk: {e}"), out_len);
+                    }
+                    if let Some(ch_map) = ch.map.as_deref() {
+                        let map_p = format!("{ch_path_str}.map");
+                        let _ = write_parent_and_file(&map_p, ch_map);
+                    }
+                    chunk_resps.push(JsBundleChunkResp {
+                        file_name: ch.file_name.clone(),
+                        output_path: Some(ch_path_str),
+                        bytes: ch.code.len(),
+                        is_lazy: ch.is_lazy,
+                    });
+                }
+            } else {
+                for ch in &out.extra_chunks {
+                    chunk_resps.push(JsBundleChunkResp {
+                        file_name: ch.file_name.clone(),
+                        output_path: None,
+                        bytes: ch.code.len(),
+                        is_lazy: ch.is_lazy,
+                    });
                 }
             }
             let written_map_path = if let (Some(map_str), Some(map_path)) =
@@ -313,6 +356,7 @@ pub extern "C" fn xtool_js_bundle(
                     } else {
                         None
                     },
+                    chunks: chunk_resps,
                     stats: out.stats,
                     warnings: out.warnings,
                 },
@@ -705,5 +749,48 @@ function _M0MPC16string6String20unsafe__range__equal(a, ao, b, bo, n) {
         assert!(out.code.contains(".startsWith("), "{}", out.code);
         assert!(out.code.contains("* 48271) % 2147483647"), "{}", out.code);
         assert!(out.code.contains("BigInt(__mx_n"), "{}", out.code);
+    }
+
+    #[test]
+    fn splits_lazy_routes_with_captured_locals_and_exclusive_subgraphs() {
+        let src = r#"
+function _M0FP38opraying4core6shared(x) { return x + "!"; }
+function _M0FP38opraying3app12settingsOnly(u) { return _M0FP38opraying4core6shared("Settings:" + u); }
+function _M0FP38opraying3app13analyticsOnly(u) { return _M0FP38opraying4core6shared("Analytics:" + u); }
+var _M0FP38opraying3app17__mx__lazy__import = (_name, fn) => Promise.resolve(fn());
+function _M0FP38opraying3app6router(route, user) {
+  if (route === "settings") {
+    return _M0FP38opraying3app17__mx__lazy__import("settings", () => _M0FP38opraying3app12settingsOnly(user));
+  }
+  return _M0FP38opraying3app17__mx__lazy__import("analytics", () => _M0FP38opraying3app13analyticsOnly(user));
+}
+globalThis.__run = _M0FP38opraying3app6router;
+"#;
+        let res = split::split_web_esm(src, "app.mjs", true, false)
+            .expect("split")
+            .expect("should split lazy routes");
+        assert_eq!(res.lazy_chunks_emitted, 2, "{:?}", res.extra_chunks);
+        let settings = res
+            .extra_chunks
+            .iter()
+            .find(|c| c.file_name.starts_with("route-settings.") && c.is_lazy)
+            .expect("route-settings chunk");
+        let analytics = res
+            .extra_chunks
+            .iter()
+            .find(|c| c.file_name.starts_with("route-analytics.") && c.is_lazy)
+            .expect("route-analytics chunk");
+        assert!(settings.code.contains("Settings:"), "{}", settings.code);
+        assert!(!settings.code.contains("Analytics:"), "{}", settings.code);
+        assert!(analytics.code.contains("Analytics:"), "{}", analytics.code);
+        assert!(!analytics.code.contains("Settings:"), "{}", analytics.code);
+        assert!(!res.entry_code.contains("Settings:"), "entry must not include lazy code: {}", res.entry_code);
+        assert!(!res.entry_code.contains("Analytics:"), "entry must not include lazy code: {}", res.entry_code);
+        assert!(
+            res.entry_code.contains("import(`./route-settings.")
+                || res.entry_code.contains("import(\"./route-settings."),
+            "{}",
+            res.entry_code
+        );
     }
 }
