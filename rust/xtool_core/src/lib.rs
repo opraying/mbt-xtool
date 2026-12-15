@@ -17,6 +17,7 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
 mod apple_sign;
+mod crypto_net;
 mod ios_devices;
 mod js;
 mod pe_manifest;
@@ -25,6 +26,12 @@ mod xip_extract;
 mod xwin_install;
 
 pub use apple_sign::{xtool_apple_sign, xtool_apple_verify_info};
+pub use crypto_net::{
+    xtool_crypto_ed25519_keygen, xtool_crypto_ed25519_sign, xtool_crypto_ed25519_verify,
+    xtool_crypto_es256_sign, xtool_crypto_es256_verify, xtool_crypto_p256_keygen,
+    xtool_gzip_compress, xtool_http_request, xtool_md5_hex, xtool_sha1_bytes,
+    xtool_udp_discover_recv, xtool_udp_send_to,
+};
 pub use ios_devices::xtool_ios_devices;
 pub use js::{xtool_js_bundle, xtool_js_capabilities, xtool_js_optimize};
 pub use pe_manifest::xtool_pe_embed_manifest;
@@ -46,7 +53,7 @@ pub(crate) unsafe fn slice_from_raw<'a>(ptr: *const u8, len: usize) -> Result<&'
     Ok(unsafe { slice::from_raw_parts(ptr, len) })
 }
 
-fn into_raw_bytes(bytes: Vec<u8>, out_len: *mut usize) -> *mut u8 {
+pub(crate) fn into_raw_bytes(bytes: Vec<u8>, out_len: *mut usize) -> *mut u8 {
     if out_len.is_null() {
         return ptr::null_mut();
     }
@@ -104,7 +111,7 @@ pub(crate) fn ffi_guard<F: FnOnce() -> *mut u8>(out_len: *mut usize, f: F) -> *m
     }
 }
 
-fn ffi_guard_bin<F: FnOnce() -> *mut u8>(out_len: *mut usize, f: F) -> *mut u8 {
+pub(crate) fn ffi_guard_bin<F: FnOnce() -> *mut u8>(out_len: *mut usize, f: F) -> *mut u8 {
     if out_len.is_null() {
         return ptr::null_mut();
     }
@@ -286,7 +293,7 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-fn md5_hex(data: &[u8]) -> String {
+pub(crate) fn md5_hex(data: &[u8]) -> String {
     const S: [u32; 64] = [
         7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
         5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,

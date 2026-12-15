@@ -836,10 +836,9 @@ fn parse_js_section(
   check_allowed_keys("js", tbl, [
     "bundler", "optimize", "minify", "sourcemap", "blit_checked", "bigint_const_hoist",
     "mangle_internal_props", "format", "external", "alias", "define", "jsx", "jsx_module",
-    "jsx_generate", "node_builtins_external", "ext_syntax", "assets",
-    "asset_density", "hermes_bytecode", "hermesc",
-    "hermes_bin", "bun_bytecode", "bun_bin", "workerd_compat_date", "workerd_nodejs_compat",
-    "workerd_port",
+    "jsx_generate", "node_builtins_external", "ext_syntax", "assets", "asset_density",
+    "hermes_bytecode", "hermesc", "hermes_bin", "bun_bytecode", "bun_bin", "workerd_compat_date",
+    "workerd_nodejs_compat", "workerd_port",
   ])
   let format = get_opt_str("js", tbl, "format", "").trim().to_owned().to_lower()
   if !format.is_empty() &&

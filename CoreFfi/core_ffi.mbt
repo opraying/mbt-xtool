@@ -809,6 +809,20 @@ pub(all) struct JsBundleChunk {
 
 ///|
 #derive(Debug, Eq)
+pub(all) struct JsBakedAsset {
+  id : String
+  kind : String
+  file : String
+  ext : String
+  derived_from : String
+  width : Int32
+  height : Int32
+  bytes_len : Int32
+  bytes_base64 : String?
+}
+
+///|
+#derive(Debug, Eq)
 pub(all) struct JsBundleResult {
   bytes : Int32
   output_path : String?
@@ -816,6 +830,7 @@ pub(all) struct JsBundleResult {
   code : String?
   map : String?
   chunks : Array[JsBundleChunk]
+  assets : Array[JsBakedAsset]
   stats : JsOptimizeStats
   warnings : Array[String]
 }
@@ -938,6 +953,61 @@ fn parse_js_bundle_chunks(obj : Map[String, Json]) -> Array[JsBundleChunk] {
 }
 
 ///|
+fn parse_js_bundle_assets(obj : Map[String, Json]) -> Array[JsBakedAsset] {
+  let out : Array[JsBakedAsset] = []
+  if obj.get("assets") is Some(Array(items)) {
+    for item in items {
+      if item is Object(a) {
+        let id = match a.get("id") {
+          Some(String(s)) => s
+          _ => continue
+        }
+        let kind = match a.get("kind") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let file = match a.get("file") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let ext = match a.get("ext") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let derived_from = match a.get("derived_from") {
+          Some(String(s)) => s
+          _ => ""
+        }
+        let width = match a.get("width") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 0
+        }
+        let height = match a.get("height") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 0
+        }
+        let bytes_len = match a.get("bytes_len") {
+          Some(Number(n, ..)) => n.to_int()
+          _ => 0
+        }
+        out.push({
+          id,
+          kind,
+          file,
+          ext,
+          derived_from,
+          width,
+          height,
+          bytes_len,
+          bytes_base64: get_opt_string_field(a, "bytes_base64"),
+        })
+      }
+    }
+  }
+  out
+}
+
+///|
 /// Bundles a JS/TS entry with Rolldown + MoonBit-JS Oxc optimization (`xtool_js_bundle`).
 pub fn js_bundle(spec_json : String) -> JsBundleResult raise CoreError {
   let obj = call_json_ffi(c_xtool_js_bundle, spec_json)
@@ -948,6 +1018,7 @@ pub fn js_bundle(spec_json : String) -> JsBundleResult raise CoreError {
     code: get_opt_string_field(obj, "code"),
     map: get_opt_string_field(obj, "map"),
     chunks: parse_js_bundle_chunks(obj),
+    assets: parse_js_bundle_assets(obj),
     stats: parse_js_optimize_stats(obj),
     warnings: get_string_array_field(obj, "warnings"),
   }

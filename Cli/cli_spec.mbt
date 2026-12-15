@@ -39,10 +39,10 @@ fn m_opts(m : @argparse.Matches, name : String) -> Array[String] {
 }
 
 ///|
-fn build_cli_command() -> @argparse.Command {
-  let ver_str = "mx \{@Xtool.version()} (core: \{@CoreFfi.core_version()})"
+pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
+  let ver_str = "\{prog_name} \{@Xtool.version()} (core: \{@CoreFfi.core_version()})"
   @argparse.Command(
-    "mx",
+    prog_name,
     about="Cross-platform MoonBit native build, check, inspect & packaging CLI",
     version=ver_str,
     arg_required_else_help=true,

@@ -1,0 +1,27 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/xtool/Cli"
+
+import {
+  "moonbitlang/core/argparse",
+}
+
+// Values
+pub fn build_cli_command(prog_name? : String) -> @argparse.Command
+
+pub async fn dispatch(Array[String], self_exe? : String, env_vars? : Map[String, String], prog_name? : String) -> Int32
+
+pub fn is_known_subcommand(String) -> Bool
+
+pub fn known_subcommands() -> Array[String]
+
+pub async fn run_argv(Array[String], prog_name? : String) -> Int32
+
+pub async fn run_main() -> Unit
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

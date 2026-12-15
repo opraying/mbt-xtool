@@ -6,7 +6,7 @@ Cross-platform native build, packaging, signing, and deployment CLI (`opraying/x
 
 | Path | Role |
 | :--- | :--- |
-| `main.mbt`, `cli_spec.mbt`, `cli_log.mbt`, `moon.pkg` | `mx` CLI entrypoint (`moonbitlang/core/argparse`), `stderr`-only structured logger, and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatcher |
+| `main.mbt`, `Cli/`, `moon.pkg` | `mx` CLI entrypoint & public programmatic `opraying/xtool/Cli` dispatcher (`dispatch`, `run_argv`, `run_main`, `known_subcommands`), `stderr`-only structured logger, and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatcher |
 | `Xml/` | Standalone pure-MoonBit W3C XML 1.0 parser, typed DOM AST, character/name validator & deterministic serializer |
 | `Plist/` | Standalone pure-MoonBit Apple XML & Binary (`bplist00`) Property List parser, `.mobileprovision` CMS inspector, typed `PlistValue` AST, deep-merge, Base64/CFDate & bounded decoder |
 | `Axml/` | Standalone pure-MoonBit Android Binary XML (`AXML`) & `resources.arsc` parser, encoder, and compiled APK manifest inspector |

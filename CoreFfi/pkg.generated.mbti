@@ -54,6 +54,16 @@ pub fn fs_write_bytes(String, Bytes) -> Unit raise CoreError
 
 pub fn fs_write_text(String, String, mode? : Int32) -> Unit raise CoreError
 
+pub fn generate_ed25519_pem_pair() -> (String, String) raise CoreError
+
+pub fn generate_p256_pem_pair() -> (String, String) raise CoreError
+
+pub fn gzip_compress(Bytes) -> Bytes raise CoreError
+
+pub fn http_request(String) -> HttpResponse raise CoreError
+
+pub fn http_send(String, method_? : String, headers? : Map[String, String], body? : String, body_bytes? : Bytes, timeout_ms? : Int32) -> HttpResponse raise CoreError
+
 pub fn icon_generate(String) -> Array[String] raise CoreError
 
 pub fn inspect_elf(String) -> ElfInspectInfo raise CoreError
@@ -70,6 +80,8 @@ pub fn js_optimize(String) -> JsOptimizeResult raise CoreError
 
 pub fn kill_pid(Int64) -> Bool
 
+pub fn md5_hex(Bytes) -> String raise CoreError
+
 pub fn monotonic_ms() -> Int64
 
 pub fn msix_pack(String) -> String raise CoreError
@@ -78,7 +90,15 @@ pub fn pe_embed_manifest(String) -> String raise CoreError
 
 pub fn rpm_pack(String) -> String raise CoreError
 
+pub fn sha1_base64(Bytes) -> String raise CoreError
+
+pub fn sha1_bytes(Bytes) -> Bytes raise CoreError
+
 pub fn sha256_file(String) -> String raise CoreError
+
+pub fn sign_ed25519_pem_base64(String, Bytes) -> String raise CoreError
+
+pub fn sign_es256_pem_der(String, Bytes) -> Bytes raise CoreError
 
 pub fn spawn_bg(String, Array[String], cwd? : String) -> Int64 raise CoreError
 
@@ -88,7 +108,15 @@ pub fn stdout_is_tty() -> Bool
 
 pub fn targz_pack(String) -> String raise CoreError
 
+pub fn udp_discover_recv(Int32, Int32, host? : String, max_packets? : Int32) -> Array[UdpPacket] raise CoreError
+
+pub fn udp_send_to(String, Int32, Bytes, broadcast? : Bool) -> Int32 raise CoreError
+
 pub fn unique_token() -> String
+
+pub fn verify_ed25519_pem_base64(String, Bytes, String) -> Bool
+
+pub fn verify_es256_pem_der(String, Bytes, Bytes) -> Bool
 
 pub fn winappsdk_install(String) -> String raise CoreError
 
@@ -124,6 +152,29 @@ pub(all) struct ExecOutput {
 }
 
 #derive(Eq, @debug.Debug)
+pub(all) struct HttpResponse {
+  status : Int32
+  headers : Map[String, String]
+  body : String
+  body_base64 : String
+  bytes_len : Int32
+}
+pub fn HttpResponse::body_bytes(Self) -> Bytes raise CoreError
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JsBakedAsset {
+  id : String
+  kind : String
+  file : String
+  ext : String
+  derived_from : String
+  width : Int32
+  height : Int32
+  bytes_len : Int32
+  bytes_base64 : String?
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct JsBundleChunk {
   file_name : String
   output_path : String?
@@ -139,6 +190,7 @@ pub(all) struct JsBundleResult {
   code : String?
   map : String?
   chunks : Array[JsBundleChunk]
+  assets : Array[JsBakedAsset]
   stats : JsOptimizeStats
   warnings : Array[String]
 }
@@ -174,6 +226,13 @@ pub(all) struct JsOptimizeStats {
   bigint_consts_hoisted : Int32
   esm_lowered : Bool
   minified : Bool
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct UdpPacket {
+  data : Bytes
+  src_host : String
+  src_port : Int32
 }
 
 // Type aliases

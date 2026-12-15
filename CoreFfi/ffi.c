@@ -46,6 +46,18 @@ extern uint8_t *xtool_ios_devices(const uint8_t *spec_ptr, size_t spec_len, size
 extern uint8_t *xtool_js_capabilities(size_t *out_len);
 extern uint8_t *xtool_js_optimize(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_js_bundle(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_crypto_ed25519_keygen(size_t *out_len);
+extern uint8_t *xtool_crypto_ed25519_sign(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_crypto_ed25519_verify(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_crypto_p256_keygen(size_t *out_len);
+extern uint8_t *xtool_crypto_es256_sign(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_crypto_es256_verify(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_md5_hex(const uint8_t *data_ptr, size_t data_len, size_t *out_len);
+extern uint8_t *xtool_sha1_bytes(const uint8_t *data_ptr, size_t data_len, size_t *out_len);
+extern uint8_t *xtool_gzip_compress(const uint8_t *data_ptr, size_t data_len, size_t *out_len);
+extern uint8_t *xtool_udp_send_to(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_udp_discover_recv(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_http_request(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 
 static int validate_slice(
     moonbit_bytes_t buf,
@@ -280,6 +292,88 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_js_bundle(
     int32_t off,
     int32_t len) {
   return call_rust_bytes_fn(xtool_js_bundle, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_crypto_ed25519_keygen(void) {
+  size_t out_len = 0;
+  uint8_t *res = xtool_crypto_ed25519_keygen(&out_len);
+  return copy_and_free(res, out_len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_crypto_ed25519_sign(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_crypto_ed25519_sign, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_crypto_ed25519_verify(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_crypto_ed25519_verify, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_crypto_p256_keygen(void) {
+  size_t out_len = 0;
+  uint8_t *res = xtool_crypto_p256_keygen(&out_len);
+  return copy_and_free(res, out_len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_crypto_es256_sign(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_crypto_es256_sign, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_crypto_es256_verify(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_crypto_es256_verify, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_md5_hex(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_md5_hex, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_sha1_bytes(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_sha1_bytes, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_gzip_compress(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_gzip_compress, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_udp_send_to(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_udp_send_to, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_udp_discover_recv(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_udp_discover_recv, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_http_request(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_http_request, buf, off, len);
 }
 
 MOONBIT_FFI_EXPORT void mbt_xtool_write_stderr(

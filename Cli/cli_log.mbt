@@ -1,4 +1,9 @@
 ///|
+priv suberror CliExit {
+  CliExit(Int32)
+}
+
+///|
 /// Structured CLI logger, progress renderer, table/report colorizer, and
 /// unified nested child-process formatter for `mx`.
 ///
@@ -458,7 +463,7 @@ fn[T] CliLogger::fail(
   msg : String,
   hint~ : String = "",
   code~ : Int32 = 1,
-) -> T {
+) -> T raise CliExit {
   if self.json {
     let obj : Map[String, Json] = {
       "ok": Json::boolean(false),
@@ -472,8 +477,7 @@ fn[T] CliLogger::fail(
   } else {
     self.error(msg, hint~)
   }
-  c_exit(code)
-  abort(msg)
+  raise CliExit(code)
 }
 
 ///|

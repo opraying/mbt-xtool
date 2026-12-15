@@ -808,7 +808,12 @@ pub fn pack_bun(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
         let sha = @CoreFfi.sha256_file(out_js) catch {
           err => raise PackError("sha256 '\{out_js}': \{err}")
         }
-        return { artifact_path: out_js, format: "esm", sha256: sha, extra_files, }
+        return {
+          artifact_path: out_js,
+          format: "esm",
+          sha256: sha,
+          extra_files,
+        }
       }
       None =>
         if force_bc {

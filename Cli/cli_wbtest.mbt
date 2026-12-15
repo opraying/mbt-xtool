@@ -226,3 +226,35 @@ test "CLI formatter helpers and new sdk/sign subcommands work cleanly" {
   assert_eq(m_flag(dsub, "no-run"), true)
   assert_eq(m_opt(dsub, "device"), "emulator-5554")
 }
+
+///|
+test "superset CLI alias normalization and known_subcommands introspection" {
+  assert_true(is_known_subcommand("build"))
+  assert_true(is_known_subcommand("notarize"))
+  assert_true(is_known_subcommand("plist"))
+  assert_true(is_known_subcommand("axml"))
+  assert_true(is_known_subcommand("holt"))
+  assert_false(is_known_subcommand("nonexistent-cmd"))
+
+  assert_eq(
+    normalize_superset_args(["notarize", "App.dmg", "--keychain-profile", "ci"]),
+    ["sign", "--notarize", "App.dmg", "--keychain-profile", "ci"],
+  )
+  assert_eq(normalize_superset_args(["--json", "plist", "Info.plist"]), [
+    "--json", "inspect", "Info.plist",
+  ])
+  assert_eq(normalize_superset_args(["axml", "AndroidManifest.xml"]), [
+    "inspect", "AndroidManifest.xml",
+  ])
+  assert_eq(normalize_superset_args(["holt", "--shell", "App.app"]), [
+    "inject", "--shell", "App.app",
+  ])
+}
+
+///|
+async test "Cli.dispatch runs in-process without exiting the process" {
+  let code_ok = dispatch(["version", "--json"], prog_name="verx")
+  assert_eq(code_ok, 0)
+  let code_bad = dispatch(["chek", "--json"], prog_name="verx")
+  assert_eq(code_bad, 2)
+}
