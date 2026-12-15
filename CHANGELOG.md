@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.3.4] - 2026-12-15
+
+_Changes since `bd8342b888129e95c90fdf15911b6a47e264024d`_
+
+### Features
+
+- feat: add stderr/TTY CLI logger, mx doctor target matrix, mobileprovision parser, repro flags, xattr clear, and install scripts (`9ff5301`)
+
 ## [0.3.3] - 2026-12-15
 
 _Changes since `0bd12e8d7ee8e686751455f17327d04d85eb6536`_
@@ -55,6 +63,7 @@ _Milestone xtool-v010: unpublished._
 - Zero-Docker packagers for Apple (`.app`/`.ipa` + cross-platform `apple-codesign`), Android (16 KiB page-aligned `.apk`), Linux (`.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs), Windows (`.zip`/Deflate `.msix`, pure-Rust PE `.rsrc` manifest merge, WinUI 3 `self-contained`/`framework`/`framework-bootstrap` via `sdk install winappsdk`), and `web`.
 - Holt `HOLTHBC1` shell injector (`xtool inject`), watch-classify dev loop (`xtool dev`), crash symbolizer, capability codegen (`xtool cap-gen`), device discovery, and host toolchain diagnostics.
 - Pure-MoonBit `scripts/prebuild.mbtx` resolving prebuilt `xtool_core` static archives (`core-v0.1.0`) with SHA-256 verification so registry consumers do not require Rust.
+
 
 
 
