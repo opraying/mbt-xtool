@@ -1,6 +1,6 @@
 [package]
 name = "xtool_core"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 license = "Apache-2.0"
 
@@ -8,7 +8,30 @@ license = "Apache-2.0"
 name = "xtool_core"
 crate-type = ["staticlib"]
 
+[features]
+default = ["js-bundler"]
+js-bundler = [
+    "dep:anyhow",
+    "dep:oxc_allocator",
+    "dep:oxc_ast",
+    "dep:oxc_ast_visit",
+    "dep:oxc_codegen",
+    "dep:oxc_minifier",
+    "dep:oxc_parser",
+    "dep:oxc_semantic",
+    "dep:oxc_span",
+    "dep:rolldown",
+    "dep:rolldown_common",
+    "dep:rolldown_error",
+    "dep:rolldown_plugin",
+    "dep:rolldown_sourcemap",
+    "dep:rolldown_utils",
+    "dep:string_wizard",
+    "dep:tokio",
+]
+
 [dependencies]
+anyhow = { version = "1", optional = true }
 apple-codesign = { version = "0.29", default-features = false }
 ar = "0.9"
 backhand = { version = "0.21", default-features = false, features = ["gzip"] }
@@ -18,15 +41,31 @@ goblin = "0.9"
 image = { version = "0.25", default-features = false, features = ["png"] }
 lzma-rs = "0.3"
 msi = "0.10"
+oxc_allocator = { version = "0.162.0", optional = true }
+oxc_ast = { version = "0.162.0", optional = true }
+oxc_ast_visit = { version = "0.162.0", optional = true }
+oxc_codegen = { version = "0.162.0", optional = true }
+oxc_minifier = { version = "0.162.0", optional = true }
+oxc_parser = { version = "0.162.0", optional = true }
+oxc_semantic = { version = "0.162.0", optional = true }
+oxc_span = { version = "0.162.0", optional = true }
 pem = "3"
 plist = "1.7"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "http2", "json", "rustls-tls-native-roots"] }
+rolldown = { version = "1.5.0", optional = true }
+rolldown_common = { version = "1.5.0", optional = true }
+rolldown_error = { version = "1.5.0", optional = true }
+rolldown_plugin = { version = "1.5.0", optional = true }
+rolldown_sourcemap = { version = "1.5.0", optional = true }
+rolldown_utils = { version = "1.5.0", optional = true }
 rpm = { version = "0.30", default-features = false, features = ["payload", "gzip-compression"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+string_wizard = { version = "1.5.0", optional = true }
 tar = "0.4"
+tokio = { version = "1.52.3", features = ["rt", "rt-multi-thread"], optional = true }
 x509-certificate = "0.24"
 xml-rs = "0.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }

@@ -62,6 +62,12 @@ pub fn ios_devices() -> String raise CoreError
 
 pub fn is_macho_file(String) -> Bool
 
+pub fn js_bundle(String) -> JsBundleResult raise CoreError
+
+pub fn js_capabilities() -> JsCapabilities raise CoreError
+
+pub fn js_optimize(String) -> JsOptimizeResult raise CoreError
+
 pub fn kill_pid(Int64) -> Bool
 
 pub fn monotonic_ms() -> Int64
@@ -115,6 +121,50 @@ pub(all) struct ExecOutput {
   exit_code : Int32
   stdout : String
   stderr : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JsBundleResult {
+  bytes : Int32
+  output_path : String?
+  sourcemap_path : String?
+  code : String?
+  map : String?
+  stats : JsOptimizeStats
+  warnings : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JsCapabilities {
+  js_bundler : Bool
+  oxc_version : String
+  rolldown_version : String
+  runtimes : Array[String]
+  passes : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JsOptimizeResult {
+  runtime : String
+  input_bytes : Int32
+  output_bytes : Int32
+  output_path : String?
+  sourcemap_path : String?
+  code : String?
+  map : String?
+  stats : JsOptimizeStats
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JsOptimizeStats {
+  blit_rewritten : Int32
+  oob_hoisted : Int32
+  string_builder_rewritten : Int32
+  bigint_divzero_pruned : Int32
+  bigint_wraps_folded : Int32
+  bigint_consts_hoisted : Int32
+  esm_lowered : Bool
+  minified : Bool
 }
 
 // Type aliases

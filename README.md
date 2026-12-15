@@ -2,7 +2,7 @@
 
 A unified, cross-platform native build, packaging, signing, and deployment toolchain for MoonBit (`opraying/ui-native`, `opraying/verx`) and Holt applications.
 
-Inspired by [`xtool-org/xtool`](https://github.com/xtool-org/xtool) and extended to cover **macOS, iOS, Android, Linux (GTK4), Windows (WinUI 3), and Web/Wasm** from any desktop host without generating Xcode or Gradle project boilerplate.
+Inspired by [`xtool-org/xtool`](https://github.com/xtool-org/xtool) and extended to cover **macOS, iOS, Android, Linux (GTK4), Windows (WinUI 3), and 6 JS/Web runtimes (`web`, `workerd`, `node`, `bun`, `hermes`, `tsn`)** with embedded **Oxc `0.162.0` + Rolldown `1.5.0`** from any desktop host without generating Xcode, Gradle, or external JS bundler boilerplate.
 
 ## Installation
 
@@ -17,8 +17,8 @@ irm https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.ps
 ## Commands
 
 ```bash
-# Inspect host toolchains, 11-target BUILD/PACK/RUN readiness matrix, Keychain identities, and connected devices
-mx doctor [--target <triple>] [--json]
+# Inspect host toolchains, 16-target BUILD/PACK/RUN readiness matrix (10 native + 6 JS/Web), Keychain identities, and connected devices
+mx doctor [--target <triple|js>] [--json]
 mx devices [--json]
 
 # Pre-flight & post-pack audit (incl. store channel compliance), plus universal artifact inspection
@@ -36,11 +36,12 @@ mx sdk extract-xcode <Xcode.xip> [--slim|--full]
 # Scaffold a new cross-platform MoonBit app with mx.toml
 mx new <dir> [--name <Name>] [--id <com.example.app>]
 
-# Cross-compile, pack (.app/.dmg/.pkg/macos-universal, .ipa, .apk/.aab/android-universal, .deb/.rpm/.AppImage/.tar.gz, .zip/.msix, web)
+# Cross-compile, pack (.app/.dmg/.pkg/macos-universal, .ipa, .apk/.aab/android-universal, .deb/.rpm/.AppImage/.tar.gz, .zip/.msix, web/workerd/node/bun/hermes/tsn)
 mx build -t <target[,target...]> [--variant <name>] [--release] [--size] [--json]
 mx pack -t <target[,target...]> [-f <fmt>] [--variant <name>] [--release] [--size] [--json]
 mx pack -t macos-universal [-f app|dmg|pkg] [--release] [--json]
 mx pack -t android-universal [-f aab|apk] [--release] [--json]
+mx pack -t web,workerd,node,bun,hermes [--release] [--json]
 
 # Sign, notarize (Apple), Authenticode-sign (Windows), GPG-sign (Linux), inject Holt shell, watch, run, symbolize & cap-gen
 mx sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
@@ -65,7 +66,7 @@ Secrets are always preferred via environment variables or system keychains/store
 - **Windows Authenticode**: `MX_WINDOWS_SIGN_COMMAND` (HSM `%1`), `MX_WINDOWS_CERT_PATH` (`MX_WINDOWS_PFX`), `MX_WINDOWS_CERT_PASSWORD` (`MX_WINDOWS_PFX_PASSWORD`), `MX_WINDOWS_CERT_SHA1` (Windows Certificate Store)
 - **Linux GPG**: `MX_GPG_KEY` (uses system `gpg-agent`)
 
-For the full **3 Hosts × 12 Targets** cross-compilation/packaging matrix, credentials specification, and verification ledger, see [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md).
+For the full **3 Hosts × 12 Native Targets** cross-compilation/packaging matrix, credentials specification, and verification ledger, see [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md). For the embedded **Oxc + Rolldown** multi-runtime JS/Web pipeline (`web`, `workerd`, `node`, `bun`, `hermes`, `tsn`), MoonBit-JS AST passes, and `[js]` schema, see [`docs/JS_RUNTIMES.md`](docs/JS_RUNTIMES.md).
 
 ## Library Usage (`opraying/xtool/*`)
 

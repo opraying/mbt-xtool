@@ -264,8 +264,19 @@ pub fn should_probe_category(
       if f == "llvm" {
         return category == "llvm"
       }
-      if f == "web" || f == "wasm" {
-        return false
+      if f == "web" ||
+        f == "wasm" ||
+        f == "js" ||
+        f == "workerd" ||
+        f == "cloudflare" ||
+        f == "cf-worker" ||
+        f == "node" ||
+        f == "nodejs" ||
+        f == "bun" ||
+        f == "hermes" ||
+        f == "hbc" ||
+        f == "tsn" {
+        return category == "js"
       }
       true
     }
@@ -1027,6 +1038,113 @@ fn pad_right(s : String, width : Int32) -> String {
 }
 
 ///|
+async fn probe_js_tools() -> Array[ProbeItem] {
+  let items : Array[ProbeItem] = []
+  let caps_item : ProbeItem = try {
+    let caps = @CoreFfi.js_capabilities()
+    if caps.js_bundler {
+      {
+        name: "oxc-rolldown",
+        category: "js",
+        ok: true,
+        path: "built-in (xtool_core)",
+        version: "oxc \{caps.oxc_version} + rolldown \{caps.rolldown_version}",
+        detail: "runtimes: " + caps.runtimes.join(", "),
+      }
+    } else {
+      {
+        name: "oxc-rolldown",
+        category: "js",
+        ok: false,
+        path: "",
+        version: "",
+        detail: "xtool_core compiled without js-bundler feature",
+      }
+    }
+  } catch {
+    err =>
+      {
+        name: "oxc-rolldown",
+        category: "js",
+        ok: false,
+        path: "",
+        version: "",
+        detail: "probe failed: \{err}",
+      }
+  }
+  items.push(caps_item)
+
+  items.push(probe_simple_tool("node", "js", "node", ["--version"], []))
+  items.push(probe_simple_tool("bun", "js", "bun", ["--version"], []))
+  items.push(probe_simple_tool("workerd", "js", "workerd", ["--version"], []))
+  items.push(probe_simple_tool("wrangler", "js", "wrangler", ["--version"], []))
+
+  let hermesc_env = match non_empty_env("MX_HERMESC") {
+    Some(p) => Some(p)
+    None => non_empty_env("HERMESC")
+  }
+  let hermesc_item = match hermesc_env {
+    Some(p) if is_executable_file(p) => {
+      let (_, out, err) = run_cmd(p, ["--version"])
+      let ver = first_line(if out.length() > 0 { out } else { err })
+      {
+        name: "hermesc",
+        category: "js",
+        ok: true,
+        path: p,
+        version: ver,
+        detail: "via MX_HERMESC/HERMESC",
+      }
+    }
+    _ => probe_simple_tool("hermesc", "js", "hermesc", ["--version"], [])
+  }
+  items.push(hermesc_item)
+
+  let hermes_env = match non_empty_env("MX_HERMES") {
+    Some(p) => Some(p)
+    None => non_empty_env("HERMES")
+  }
+  let hermes_item = match hermes_env {
+    Some(p) if is_executable_file(p) => {
+      let (_, out, err) = run_cmd(p, ["--version"])
+      let ver = first_line(if out.length() > 0 { out } else { err })
+      {
+        name: "hermes",
+        category: "js",
+        ok: true,
+        path: p,
+        version: ver,
+        detail: "via MX_HERMES/HERMES",
+      }
+    }
+    _ => probe_simple_tool("hermes", "js", "hermes", ["--version"], [])
+  }
+  items.push(hermes_item)
+
+  let tsn_env = match non_empty_env("MX_TSN") {
+    Some(p) => Some(p)
+    None => non_empty_env("TSN")
+  }
+  let tsn_item = match tsn_env {
+    Some(p) if is_executable_file(p) => {
+      let (_, out, err) = run_cmd(p, ["--version"])
+      let ver = first_line(if out.length() > 0 { out } else { err })
+      {
+        name: "tsn",
+        category: "js",
+        ok: true,
+        path: p,
+        version: ver,
+        detail: "via MX_TSN/TSN (optional)",
+      }
+    }
+    _ => probe_simple_tool("tsn", "js", "tsn", ["--version"], [])
+  }
+  items.push(tsn_item)
+  items
+}
+
+///|
 /// Computes the `<target> build | pack | run` readiness matrix from `DoctorReport`.
 pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
   let has_moon = probe_ok(report.probes, "moon")
@@ -1211,23 +1329,111 @@ pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
       ""
     },
   })
+  let has_oxc = probe_ok(report.probes, "oxc-rolldown")
+  let has_node = probe_ok(report.probes, "node")
+  let has_bun = probe_ok(report.probes, "bun")
+  let has_workerd = probe_ok(report.probes, "workerd") ||
+    probe_ok(report.probes, "wrangler")
+  let has_hermesc = probe_ok(report.probes, "hermesc")
+  let has_hermes = probe_ok(report.probes, "hermes")
+  let has_tsn = probe_ok(report.probes, "tsn")
+  let js_build = if has_moon && has_oxc { "ok" } else { "missing" }
   rows.push({
     target: "web",
-    build_state: if has_moon {
+    build_state: js_build,
+    pack_state: js_build,
+    run_state: if js_build == "ok" {
       "ok"
     } else {
       "missing"
     },
-    pack_state: if has_moon {
-      "ok"
-    } else {
-      "missing"
-    },
-    run_state: "na",
-    fix: if has_moon {
+    fix: if js_build == "ok" {
       ""
     } else {
-      "Install MoonBit CLI (`moon`)"
+      "Install MoonBit CLI (`moon`) with js-bundler xtool_core"
+    },
+  })
+  rows.push({
+    target: "workerd",
+    build_state: js_build,
+    pack_state: js_build,
+    run_state: if js_build == "ok" && has_workerd {
+      "ok"
+    } else {
+      "missing"
+    },
+    fix: if has_workerd {
+      ""
+    } else {
+      "Install wrangler or workerd for local `mx run --target workerd`"
+    },
+  })
+  rows.push({
+    target: "node",
+    build_state: js_build,
+    pack_state: js_build,
+    run_state: if js_build == "ok" && has_node {
+      "ok"
+    } else {
+      "missing"
+    },
+    fix: if has_node {
+      ""
+    } else {
+      "Install Node.js for `mx run --target node`"
+    },
+  })
+  rows.push({
+    target: "bun",
+    build_state: js_build,
+    pack_state: js_build,
+    run_state: if js_build == "ok" && has_bun {
+      "ok"
+    } else {
+      "missing"
+    },
+    fix: if has_bun {
+      ""
+    } else {
+      "Install Bun for `mx run --target bun`"
+    },
+  })
+  rows.push({
+    target: "hermes",
+    build_state: js_build,
+    pack_state: js_build,
+    run_state: if js_build == "ok" && has_hermes {
+      "ok"
+    } else {
+      "missing"
+    },
+    fix: if has_hermes && has_hermesc {
+      ""
+    } else {
+      "Set MX_HERMESC / MX_HERMES (or install hermesc/hermes on PATH) for .hbc & `mx run`"
+    },
+  })
+  rows.push({
+    target: "tsn",
+    build_state: if has_tsn {
+      "ok"
+    } else {
+      "missing"
+    },
+    pack_state: if has_tsn {
+      "ok"
+    } else {
+      "missing"
+    },
+    run_state: if has_tsn {
+      "ok"
+    } else {
+      "missing"
+    },
+    fix: if has_tsn {
+      ""
+    } else {
+      "Optional: set MX_TSN or install tsn on PATH for TS AOT"
     },
   })
   rows
@@ -1254,6 +1460,7 @@ pub async fn run_doctor(target_filter : String?) -> DoctorReport {
   let mut linux_items : Array[ProbeItem] = []
   let mut llvm_items : Array[ProbeItem] = []
   let mut win_items : Array[ProbeItem] = []
+  let mut js_items : Array[ProbeItem] = []
 
   let do_apple = should_probe_category(target_filter, "apple") &&
     (host_os == "macos" || target_filter is Some(_))
@@ -1261,6 +1468,7 @@ pub async fn run_doctor(target_filter : String?) -> DoctorReport {
   let do_linux = should_probe_category(target_filter, "linux")
   let do_llvm = should_probe_category(target_filter, "llvm")
   let do_win = should_probe_category(target_filter, "windows")
+  let do_js = should_probe_category(target_filter, "js")
 
   @async.with_task_group(group => {
     group.spawn_bg(() => {
@@ -1283,12 +1491,16 @@ pub async fn run_doctor(target_filter : String?) -> DoctorReport {
     if do_win {
       group.spawn_bg(() => win_items = probe_windows_tools(home))
     }
+    if do_js {
+      group.spawn_bg(() => js_items = probe_js_tools())
+    }
   })
 
   let probes : Array[ProbeItem] = []
   for
     batch in [
       core_items, apple_items, android_items, linux_items, llvm_items, win_items,
+      js_items,
     ] {
     for item in batch {
       probes.push(item)

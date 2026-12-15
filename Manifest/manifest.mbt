@@ -27,6 +27,12 @@ pub(all) struct EntrySection {
   linux : String?
   windows : String?
   web : String?
+  js : String?
+  workerd : String?
+  node : String?
+  bun : String?
+  hermes : String?
+  tsn : String?
   guest : String?
   shell_prebuilt : String?
   shell_package : String?
@@ -119,6 +125,30 @@ pub(all) struct WindowsSection {
 pub(all) struct WebSection {
   formats : Array[String]
   coop_coep : Bool
+  dev_port : Int32
+  html : String
+  css : Array[String]
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct JsSection {
+  bundler : Bool
+  optimize : Bool
+  minify : Bool?
+  sourcemap : Bool
+  blit_checked : Bool
+  bigint_const_hoist : Bool?
+  mangle_internal_props : Bool?
+  format : String
+  external : Array[String]
+  defines : Map[String, String]
+  hermes_bytecode : Bool
+  hermesc : String
+  hermes_bin : String
+  workerd_compat_date : String
+  workerd_nodejs_compat : Bool
+  workerd_port : Int32
 }
 
 ///|
@@ -145,6 +175,7 @@ pub(all) struct AppManifest {
   linux : LinuxSection
   windows : WindowsSection
   web : WebSection
+  js : JsSection
   variants : Map[String, VariantConfig]
 }
 
@@ -270,6 +301,18 @@ fn get_opt_str_option(
         Some(s)
       }
     }
+    None => None
+  }
+}
+
+///|
+fn get_opt_bool_option(
+  section : String,
+  tbl : Map[String, TomlValue],
+  key : String,
+) -> Bool? raise ManifestError {
+  match tbl.get(key) {
+    Some(v) => Some(expect_bool(section, key, v))
     None => None
   }
 }
@@ -457,8 +500,8 @@ fn parse_entry_section(
   tbl : Map[String, TomlValue],
 ) -> EntrySection raise ManifestError {
   check_allowed_keys("entry", tbl, [
-    "model", "default", "macos", "ios", "android", "linux", "windows", "web", "guest",
-    "shell_prebuilt", "shell_package",
+    "model", "default", "macos", "ios", "android", "linux", "windows", "web", "js",
+    "workerd", "node", "bun", "hermes", "tsn", "guest", "shell_prebuilt", "shell_package",
   ])
   let model = get_opt_str("entry", tbl, "model", "native")
   if model != "native" && model != "holt-guest" {
@@ -473,13 +516,19 @@ fn parse_entry_section(
   let linux = get_opt_str_option("entry", tbl, "linux")
   let windows = get_opt_str_option("entry", tbl, "windows")
   let web = get_opt_str_option("entry", tbl, "web")
+  let js = get_opt_str_option("entry", tbl, "js")
+  let workerd = get_opt_str_option("entry", tbl, "workerd")
+  let node = get_opt_str_option("entry", tbl, "node")
+  let bun = get_opt_str_option("entry", tbl, "bun")
+  let hermes = get_opt_str_option("entry", tbl, "hermes")
+  let tsn = get_opt_str_option("entry", tbl, "tsn")
   let guest = get_opt_str_option("entry", tbl, "guest")
   let shell_prebuilt = get_opt_str_option("entry", tbl, "shell_prebuilt")
   let shell_package = get_opt_str_option("entry", tbl, "shell_package")
   for
     opt in [
-      default_pkg, macos, ios, android, linux, windows, web, guest, shell_prebuilt,
-      shell_package,
+      default_pkg, macos, ios, android, linux, windows, web, js, workerd, node, bun,
+      hermes, tsn, guest, shell_prebuilt, shell_package,
     ] {
     if opt is Some(v) && !v.is_empty() {
       check_safe_rel_target(v, "'entry' path")
@@ -494,6 +543,12 @@ fn parse_entry_section(
     linux,
     windows,
     web,
+    js,
+    workerd,
+    node,
+    bun,
+    hermes,
+    tsn,
     guest,
     shell_prebuilt,
     shell_package,
@@ -748,10 +803,75 @@ fn parse_windows_section(
 fn parse_web_section(
   tbl : Map[String, TomlValue],
 ) -> WebSection raise ManifestError {
-  check_allowed_keys("web", tbl, ["formats", "coop_coep"])
+  check_allowed_keys("web", tbl, [
+    "formats", "coop_coep", "dev_port", "html", "css",
+  ])
+  let dev_port = get_opt_int("web", tbl, "dev_port", 4173)
+  if dev_port <= 0 || dev_port > 65535 {
+    raise ManifestError("Invalid 'web.dev_port' \{dev_port}; expected 1..65535")
+  }
   {
     formats: get_opt_str_array("web", tbl, "formats", ["dir"]),
     coop_coep: get_opt_bool("web", tbl, "coop_coep", false),
+    dev_port,
+    html: get_opt_str("web", tbl, "html", ""),
+    css: get_opt_str_array("web", tbl, "css", []),
+  }
+}
+
+///|
+fn parse_js_section(
+  tbl : Map[String, TomlValue],
+) -> JsSection raise ManifestError {
+  check_allowed_keys("js", tbl, [
+    "bundler", "optimize", "minify", "sourcemap", "blit_checked", "bigint_const_hoist",
+    "mangle_internal_props", "format", "external", "define", "hermes_bytecode", "hermesc",
+    "hermes_bin", "workerd_compat_date", "workerd_nodejs_compat", "workerd_port",
+  ])
+  let format = get_opt_str("js", tbl, "format", "").trim().to_owned().to_lower()
+  if !format.is_empty() &&
+    format != "esm" &&
+    format != "cjs" &&
+    format != "iife" &&
+    format != "script" {
+    raise ManifestError(
+      "Invalid 'js.format' '\{format}' (expected esm, cjs, iife, or script)",
+    )
+  }
+  let workerd_port = get_opt_int("js", tbl, "workerd_port", 8787)
+  if workerd_port <= 0 || workerd_port > 65535 {
+    raise ManifestError(
+      "Invalid 'js.workerd_port' \{workerd_port}; expected 1..65535",
+    )
+  }
+  let define_tbl = get_opt_table("js.define", tbl, "define")
+  let defines : Map[String, String] = Map([])
+  for k, v in define_tbl {
+    defines[k] = expect_str("js.define", k, v)
+  }
+  {
+    bundler: get_opt_bool("js", tbl, "bundler", true),
+    optimize: get_opt_bool("js", tbl, "optimize", true),
+    minify: get_opt_bool_option("js", tbl, "minify"),
+    sourcemap: get_opt_bool("js", tbl, "sourcemap", false),
+    blit_checked: get_opt_bool("js", tbl, "blit_checked", true),
+    bigint_const_hoist: get_opt_bool_option("js", tbl, "bigint_const_hoist"),
+    mangle_internal_props: get_opt_bool_option(
+      "js", tbl, "mangle_internal_props",
+    ),
+    format,
+    external: get_opt_str_array("js", tbl, "external", []),
+    defines,
+    hermes_bytecode: get_opt_bool("js", tbl, "hermes_bytecode", true),
+    hermesc: get_opt_str("js", tbl, "hermesc", ""),
+    hermes_bin: get_opt_str("js", tbl, "hermes_bin", ""),
+    workerd_compat_date: get_opt_str(
+      "js", tbl, "workerd_compat_date", "2025-01-01",
+    ),
+    workerd_nodejs_compat: get_opt_bool(
+      "js", tbl, "workerd_nodejs_compat", true,
+    ),
+    workerd_port,
   }
 }
 
@@ -840,7 +960,7 @@ pub fn parse_manifest(toml_src : String) -> AppManifest raise ManifestError {
   let root = parse_toml(toml_src)
   check_allowed_keys("", root, [
     "schema_version", "app", "entry", "capabilities", "apple", "android", "linux",
-    "windows", "web", "variant",
+    "windows", "web", "js", "variant",
   ])
   let schema_version = match root.get("schema_version") {
     Some(TInt(1)) => 1
@@ -871,6 +991,8 @@ pub fn parse_manifest(toml_src : String) -> AppManifest raise ManifestError {
   let windows = parse_windows_section(windows_tbl)
   let web_tbl = get_opt_table("web", root, "web")
   let web = parse_web_section(web_tbl)
+  let js_tbl = get_opt_table("js", root, "js")
+  let js = parse_js_section(js_tbl)
   let variant_tbl = get_opt_table("variant", root, "variant")
   let variants = parse_variants_section(variant_tbl)
   {
@@ -883,6 +1005,7 @@ pub fn parse_manifest(toml_src : String) -> AppManifest raise ManifestError {
     linux,
     windows,
     web,
+    js,
     variants,
   }
 }
@@ -896,24 +1019,77 @@ pub async fn load_manifest(path : String) -> AppManifest raise ManifestError {
 }
 
 ///|
+fn non_empty_opt(v : String?) -> String? {
+  match v {
+    Some(s) if s.trim().to_owned().length() > 0 => Some(s)
+    _ => None
+  }
+}
+
+///|
 pub fn resolve_entry_pkg(m : AppManifest, target_family : String) -> String? {
   let platform_pkg = match target_family {
-    "macos" => m.entry.macos
-    "ios" => m.entry.ios
-    "android" => m.entry.android
-    "linux" => m.entry.linux
-    "windows" => m.entry.windows
-    "web" => m.entry.web
-    "guest" | "holt-guest" => m.entry.guest
+    "macos" => non_empty_opt(m.entry.macos)
+    "ios" => non_empty_opt(m.entry.ios)
+    "android" => non_empty_opt(m.entry.android)
+    "linux" => non_empty_opt(m.entry.linux)
+    "windows" => non_empty_opt(m.entry.windows)
+    "web" =>
+      match non_empty_opt(m.entry.web) {
+        Some(p) => Some(p)
+        None => non_empty_opt(m.entry.js)
+      }
+    "workerd" =>
+      match non_empty_opt(m.entry.workerd) {
+        Some(p) => Some(p)
+        None =>
+          match non_empty_opt(m.entry.js) {
+            Some(p) => Some(p)
+            None => non_empty_opt(m.entry.web)
+          }
+      }
+    "node" =>
+      match non_empty_opt(m.entry.node) {
+        Some(p) => Some(p)
+        None =>
+          match non_empty_opt(m.entry.js) {
+            Some(p) => Some(p)
+            None => non_empty_opt(m.entry.web)
+          }
+      }
+    "bun" =>
+      match non_empty_opt(m.entry.bun) {
+        Some(p) => Some(p)
+        None =>
+          match non_empty_opt(m.entry.js) {
+            Some(p) => Some(p)
+            None => non_empty_opt(m.entry.web)
+          }
+      }
+    "hermes" =>
+      match non_empty_opt(m.entry.hermes) {
+        Some(p) => Some(p)
+        None =>
+          match non_empty_opt(m.entry.js) {
+            Some(p) => Some(p)
+            None => non_empty_opt(m.entry.web)
+          }
+      }
+    "tsn" =>
+      match non_empty_opt(m.entry.tsn) {
+        Some(p) => Some(p)
+        None =>
+          match non_empty_opt(m.entry.js) {
+            Some(p) => Some(p)
+            None => non_empty_opt(m.entry.web)
+          }
+      }
+    "guest" | "holt-guest" => non_empty_opt(m.entry.guest)
     _ => None
   }
   match platform_pkg {
-    Some(p) if p.trim().to_owned().length() > 0 => Some(p)
-    _ =>
-      match m.entry.default_pkg {
-        Some(d) if d.trim().to_owned().length() > 0 => Some(d)
-        _ => None
-      }
+    Some(p) => Some(p)
+    None => non_empty_opt(m.entry.default_pkg)
   }
 }
 

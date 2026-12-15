@@ -11,20 +11,20 @@ Cross-platform native build, packaging, signing, and deployment CLI (`opraying/x
 | `Plist/` | Standalone pure-MoonBit Apple XML & Binary (`bplist00`) Property List parser, `.mobileprovision` CMS inspector, typed `PlistValue` AST, deep-merge, Base64/CFDate & bounded decoder |
 | `Axml/` | Standalone pure-MoonBit Android Binary XML (`AXML`) & `resources.arsc` parser, encoder, and compiled APK manifest inspector |
 | `Desktop/` | Standalone pure-MoonBit freedesktop.org `.desktop` entry parser, AST & deterministic serializer |
-| `Manifest/` | Strict `mx.toml` parser, unknown-key rejection, `[variant.<name>]` overlays, `[app].channel` (`direct`/`store`), `[capabilities]` OS mapper & `cap-gen` |
-| `Doctor/` | Host, `MOON_WORK`, Apple/Keychain/Android/Linux/Windows toolchain probes & 11-target `BUILD`/`PACK`/`RUN` readiness matrix (`--json`) |
+| `Manifest/` | Strict `mx.toml` parser, unknown-key rejection, `[variant.<name>]` overlays, `[app].channel` (`direct`/`store`), `[web]`/`[js]` runtime config, `[capabilities]` OS mapper & `cap-gen` |
+| `Doctor/` | Host, `MOON_WORK`, Apple/Keychain/Android/Linux/Windows/JS (`oxc-rolldown`, `node`, `bun`, `workerd`, `wrangler`, `hermes`, `hermesc`, `tsn`) toolchain probes & 16-target `BUILD`/`PACK`/`RUN` readiness matrix (`--json`) |
 | `Devices/` | Unified target discovery (`adb devices`, `xcrun simctl`/`devicectl`, `usbmuxd`, desktop, web) |
 | `Sdk/` | Cross-platform SDK probes & installers (`Xcode.xip` extractor, `xwin`, `winappsdk`, `linux-stubs`) |
 | `Shim/` | Unified `MOON_CC`/`ar` shim driver, target triple table, inner `ccache` wrapper, reproducible Release flags & flag sanitizer |
 | `Build/` | `MOON_WORK` discovery, `_build/xtool/<triple>` isolation, cross-arch host guards, iOS/Android shims, and `moon` build orchestration |
-| `Pack/` | AST-backed zero-Docker packagers (`.app`/`.dmg`/`.pkg`/`macos-universal`/`.ipa` with `UIApplicationSceneManifest`, 16KB `.apk` & zero-Gradle `.aab` with custom `AndroidManifest.xml` AST merge & `android-universal` multi-ABI, `.deb`/`.rpm`/`.AppImage`/`.tar.gz` with ELF `DT_NEEDED`/`GLIBC_*` checks, `.zip`/Deflate `.msix` + WinUI 3, `web`, PNG→icons) |
+| `Pack/` | AST-backed zero-Docker packagers (`.app`/`.dmg`/`.pkg`/`macos-universal`/`.ipa` with `UIApplicationSceneManifest`, 16KB `.apk` & zero-Gradle `.aab` with custom `AndroidManifest.xml` AST merge & `android-universal` multi-ABI, `.deb`/`.rpm`/`.AppImage`/`.tar.gz` with ELF `DT_NEEDED`/`GLIBC_*` checks, `.zip`/Deflate `.msix` + WinUI 3, `web`/`workerd`/`node`/`bun`/`hermes`/`tsn` via embedded Oxc+Rolldown, PNG→icons) |
 | `Sign/` | Cross-platform Apple inside-out Mach-O/`.app` signing (`apple-codesign` + `xattr -cr`), Apple `notarytool`/`stapler` + `AuthKey_*.p8` discovery, Windows Authenticode (`signtool`/`osslsigncode`/HSM + `0600` passfile + TSA failover), Linux GPG (`dpkg-sig`/`debsigs`/`rpmsign`/`.asc`), Android `apksigner`/`jarsigner` |
 | `Symbolize/` | Crash log parser (Android/Linux/Apple/Windows PE+PDB) & batch `llvm-symbolizer`/`atos` multi-module stem & relative-address resolution |
 | `Xtool/` | Programmatic MoonBit library facade (`XtoolContext`, `check`, `inspect_artifact`, `pack_macos_universal`, `pack_android_universal`, `notarize_apple`, `sign_windows`, `PackSummary`, JSON formatters) for source consumers |
 | `Holt/` | Model-B `HOLTHBC1` 16 KiB trailer codec (`trailer.mbt`) & prebuilt shell injector (`inject_shell`) |
 | `Dev/` | Incremental directory watch snapshot, diff & `GuestOnly`/`NativeRebuild`/`ManifestChanged` classifier (paired with `mx dev` live auto-restart) |
 | `CoreFfi/` | Safe `#borrow` C11 glue and typed MoonBit bindings over `libxtool_core.a` |
-| `rust/xtool_core/` | Rust `staticlib` (`libxtool_core.a`) for ZIP/16KB, `.deb`, `.rpm`, `.AppImage`, Deflate `.msix`, PE `.rsrc` (`pe_manifest.rs`), `winappsdk` (`winappsdk.rs`), icons, `apple-codesign`, `xip`, `xwin`, `usbmuxd` |
+| `rust/xtool_core/` | Rust `staticlib` (`libxtool_core.a`) for embedded Oxc `0.162.0` + Rolldown `1.5.0` JS optimizer/bundler (`src/js/`), ZIP/16KB, `.deb`, `.rpm`, `.AppImage`, Deflate `.msix`, PE `.rsrc` (`pe_manifest.rs`), `winappsdk` (`winappsdk.rs`), icons, `apple-codesign`, `xip`, `xwin`, `usbmuxd` |
 | `scripts/build-core.sh` | Builds `rust/xtool_core/target/release/libxtool_core.a` |
 
 ## Invariants

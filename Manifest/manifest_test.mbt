@@ -604,3 +604,56 @@ test "parse_manifest accepts framework-bootstrap & subsystem and rejects invalid
   }
   assert_true(bad_orient)
 }
+
+///|
+test "parses [js] section and per-runtime JS entries with fallback chain" {
+  let toml =
+    #|schema_version = 1
+    #|[app]
+    #|name = "MultiJS"
+    #|id = "dev.opraying.multijs"
+    #|[entry]
+    #|default = "app"
+    #|js = "cmd/js"
+    #|workerd = "cmd/worker"
+    #|hermes = "cmd/hermes"
+    #|[web]
+    #|formats = ["dir", "zip"]
+    #|coop_coep = true
+    #|dev_port = 5173
+    #|css = ["assets/app.css"]
+    #|[js]
+    #|bundler = true
+    #|optimize = true
+    #|minify = true
+    #|sourcemap = true
+    #|blit_checked = false
+    #|bigint_const_hoist = true
+    #|format = "esm"
+    #|external = ["node:fs"]
+    #|hermes_bytecode = true
+    #|workerd_compat_date = "2026-01-01"
+    #|workerd_nodejs_compat = true
+    #|workerd_port = 9000
+    #|[js.define]
+    #|__APP_ENV__ = "\"prod\""
+    #|
+  let m = @Manifest.parse_manifest(toml)
+  assert_eq(@Manifest.resolve_entry_pkg(m, "workerd"), Some("cmd/worker"))
+  assert_eq(@Manifest.resolve_entry_pkg(m, "hermes"), Some("cmd/hermes"))
+  assert_eq(@Manifest.resolve_entry_pkg(m, "node"), Some("cmd/js"))
+  assert_eq(@Manifest.resolve_entry_pkg(m, "bun"), Some("cmd/js"))
+  assert_eq(@Manifest.resolve_entry_pkg(m, "web"), Some("cmd/js"))
+  assert_eq(m.web.coop_coep, true)
+  assert_eq(m.web.dev_port, 5173)
+  assert_eq(m.web.css, ["assets/app.css"])
+  assert_eq(m.js.bundler, true)
+  assert_eq(m.js.minify, Some(true))
+  assert_eq(m.js.sourcemap, true)
+  assert_eq(m.js.blit_checked, false)
+  assert_eq(m.js.bigint_const_hoist, Some(true))
+  assert_eq(m.js.external, ["node:fs"])
+  assert_eq(m.js.defines.get("__APP_ENV__"), Some("\"prod\""))
+  assert_eq(m.js.workerd_compat_date, "2026-01-01")
+  assert_eq(m.js.workerd_port, 9000)
+}

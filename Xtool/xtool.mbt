@@ -693,8 +693,11 @@ async fn prepare_pack_binary(
   if !should_strip || binary_path.is_empty() {
     return (binary_path, None, false)
   }
+  if @Shim.is_js_target(target) {
+    return (binary_path, None, false)
+  }
   match target {
-    Web | WindowsX86_64 | WindowsArm64 => return (binary_path, None, false)
+    WindowsX86_64 | WindowsArm64 => return (binary_path, None, false)
     _ => ()
   }
   let tid = @Shim.target_id(target)
@@ -1122,7 +1125,8 @@ pub async fn XtoolContext::pack(
   }
   let effective_release = release || opt_size
   let should_strip = strip_symbols.unwrap_or(effective_release) &&
-    !(target is (Web | WindowsX86_64 | WindowsArm64))
+    !@Shim.is_js_target(target) &&
+    !(target is (WindowsX86_64 | WindowsArm64))
   let caps = @Manifest.map_capabilities(
     self.manifest.capabilities.allow,
     self.manifest.capabilities.reasons,
@@ -1863,24 +1867,124 @@ pub async fn XtoolContext::pack(
       }
     }
     Web => {
-      if !fmt_override.is_empty() &&
-        fmt_override != "web" &&
-        fmt_override != "dir" {
+      let fmt = if !fmt_override.is_empty() {
+        fmt_override
+      } else if !self.manifest.web.formats.is_empty() {
+        self.manifest.web.formats[0].trim().to_owned().to_lower()
+      } else {
+        "dir"
+      }
+      if fmt != "web" && fmt != "dir" && fmt != "zip" {
         raise XtoolError(
-          "Unsupported Web pack format '\{format}' (expected 'web' or 'dir')",
+          "Unsupported Web pack format '\{fmt}' (expected 'dir', 'web', or 'zip')",
         )
+      }
+      let js_opts = @Pack.JsBuildOptions::new(
+        bundler=self.manifest.js.bundler,
+        optimize=self.manifest.js.optimize,
+        release=effective_release,
+        minify=self.manifest.js.minify,
+        sourcemap=self.manifest.js.sourcemap,
+        blit_checked=self.manifest.js.blit_checked,
+        bigint_const_hoist=self.manifest.js.bigint_const_hoist,
+        mangle_internal_props=self.manifest.js.mangle_internal_props,
+        format=self.manifest.js.format,
+        external=self.manifest.js.external,
+        defines=self.manifest.js.defines,
+      )
+      let html_template : String? = if !self.manifest.web.html.trim().is_empty() {
+        let p = self.manifest.web.html.trim().to_owned()
+        let abs = if is_abs_path(p) {
+          p
+        } else {
+          join_path(self.project_dir, p)
+        }
+        Some(abs)
+      } else {
+        match @Manifest.resolve_entry_pkg(self.manifest, "web") {
+          Some(entry_dir) => {
+            let cand = join_path(
+              join_path(self.project_dir, entry_dir),
+              "index.html",
+            )
+            if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+              Some(cand)
+            } else {
+              None
+            }
+          }
+          None => None
+        }
       }
       let spec = @Pack.WebPackSpec::new(
         app_name=self.manifest.app.name,
         slug=self.manifest.app.slug,
         js_path=bres.artifact_path,
+        project_dir=self.project_dir,
         out_dir=join_path(self.out_dir, "web"),
         title=self.manifest.app.name,
         icon_png~,
         assets=manifest_assets,
+        html_template~,
+        css_files=self.manifest.web.css,
+        coop_coep=self.manifest.web.coop_coep,
+        format=fmt,
+        js_opts~,
       )
       @Pack.pack_web(spec) catch {
         err => raise XtoolError("Pack web failed: \{err}")
+      }
+    }
+    Workerd | Node | Bun | Hermes | Tsn => {
+      let js_opts = @Pack.JsBuildOptions::new(
+        bundler=self.manifest.js.bundler,
+        optimize=self.manifest.js.optimize,
+        release=effective_release,
+        minify=self.manifest.js.minify,
+        sourcemap=self.manifest.js.sourcemap,
+        blit_checked=self.manifest.js.blit_checked,
+        bigint_const_hoist=self.manifest.js.bigint_const_hoist,
+        mangle_internal_props=self.manifest.js.mangle_internal_props,
+        format=self.manifest.js.format,
+        external=self.manifest.js.external,
+        defines=self.manifest.js.defines,
+      )
+      let spec = @Pack.JsRuntimePackSpec::new(
+        app_name=self.manifest.app.name,
+        slug=self.manifest.app.slug,
+        entry_path=bres.artifact_path,
+        project_dir=self.project_dir,
+        out_dir=join_path(self.out_dir, tid),
+        format=fmt_override,
+        js_opts~,
+        assets=manifest_assets,
+        hermes_bytecode=self.manifest.js.hermes_bytecode,
+        hermesc_bin=self.manifest.js.hermesc,
+        workerd_compat_date=self.manifest.js.workerd_compat_date,
+        workerd_nodejs_compat=self.manifest.js.workerd_nodejs_compat,
+      )
+      match target {
+        Workerd =>
+          @Pack.pack_workerd(spec) catch {
+            err => raise XtoolError("Pack workerd failed: \{err}")
+          }
+        Node =>
+          @Pack.pack_node(spec) catch {
+            err => raise XtoolError("Pack node failed: \{err}")
+          }
+        Bun =>
+          @Pack.pack_bun(spec) catch {
+            err => raise XtoolError("Pack bun failed: \{err}")
+          }
+        Hermes =>
+          @Pack.pack_hermes(spec) catch {
+            err => raise XtoolError("Pack hermes failed: \{err}")
+          }
+        Tsn =>
+          @Pack.pack_tsn(spec) catch {
+            err => raise XtoolError("Pack tsn failed: \{err}")
+          }
+        _ => raise XtoolError("Unexpected JS target '\{tid}'")
       }
     }
   }

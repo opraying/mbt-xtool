@@ -62,6 +62,7 @@ pub(all) struct AppManifest {
   linux : LinuxSection
   windows : WindowsSection
   web : WebSection
+  js : JsSection
   variants : Map[String, VariantConfig]
 }
 pub fn AppManifest::apply_variant(Self, String) -> Self raise ManifestError
@@ -142,9 +143,35 @@ pub(all) struct EntrySection {
   linux : String?
   windows : String?
   web : String?
+  js : String?
+  workerd : String?
+  node : String?
+  bun : String?
+  hermes : String?
+  tsn : String?
   guest : String?
   shell_prebuilt : String?
   shell_package : String?
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct JsSection {
+  bundler : Bool
+  optimize : Bool
+  minify : Bool?
+  sourcemap : Bool
+  blit_checked : Bool
+  bigint_const_hoist : Bool?
+  mangle_internal_props : Bool?
+  format : String
+  external : Array[String]
+  defines : Map[String, String]
+  hermes_bytecode : Bool
+  hermesc : String
+  hermes_bin : String
+  workerd_compat_date : String
+  workerd_nodejs_compat : Bool
+  workerd_port : Int32
 }
 
 #derive(Eq, @debug.Debug)
@@ -177,6 +204,9 @@ pub(all) struct VariantConfig {
 pub(all) struct WebSection {
   formats : Array[String]
   coop_coep : Bool
+  dev_port : Int32
+  html : String
+  css : Array[String]
 }
 
 #derive(Eq, @debug.Debug)

@@ -296,6 +296,21 @@ extern "C" fn c_xtool_ios_devices(
 ) -> Bytes = "mbt_xtool_ios_devices"
 
 ///|
+extern "C" fn c_xtool_js_capabilities() -> Bytes = "mbt_xtool_js_capabilities"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_js_optimize(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_js_optimize"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_js_bundle(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_js_bundle"
+
+///|
 fn call_json_checked(
   f : (Bytes, Int32, Int32) -> Bytes,
   payload : String,
@@ -744,5 +759,155 @@ pub fn exec(
     exit_code: get_int_field(obj, "exit_code"),
     stdout: get_string_field(obj, "stdout"),
     stderr: get_string_field(obj, "stderr"),
+  }
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct JsCapabilities {
+  js_bundler : Bool
+  oxc_version : String
+  rolldown_version : String
+  runtimes : Array[String]
+  passes : Array[String]
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct JsOptimizeStats {
+  blit_rewritten : Int32
+  oob_hoisted : Int32
+  string_builder_rewritten : Int32
+  bigint_divzero_pruned : Int32
+  bigint_wraps_folded : Int32
+  bigint_consts_hoisted : Int32
+  esm_lowered : Bool
+  minified : Bool
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct JsOptimizeResult {
+  runtime : String
+  input_bytes : Int32
+  output_bytes : Int32
+  output_path : String?
+  sourcemap_path : String?
+  code : String?
+  map : String?
+  stats : JsOptimizeStats
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct JsBundleResult {
+  bytes : Int32
+  output_path : String?
+  sourcemap_path : String?
+  code : String?
+  map : String?
+  stats : JsOptimizeStats
+  warnings : Array[String]
+}
+
+///|
+fn get_opt_string_field(obj : Map[String, Json], key : String) -> String? {
+  match obj.get(key) {
+    Some(String(s)) => Some(s)
+    _ => None
+  }
+}
+
+///|
+fn get_string_array_field(
+  obj : Map[String, Json],
+  key : String,
+) -> Array[String] {
+  let out : Array[String] = []
+  if obj.get(key) is Some(Array(items)) {
+    for item in items {
+      if item is String(s) {
+        out.push(s)
+      }
+    }
+  }
+  out
+}
+
+///|
+fn parse_js_optimize_stats(
+  obj : Map[String, Json],
+) -> JsOptimizeStats raise CoreError {
+  guard obj.get("stats") is Some(Object(s)) else {
+    raise CoreError("missing 'stats' object in xtool_core JS response")
+  }
+  {
+    blit_rewritten: get_int_field(s, "blit_rewritten"),
+    oob_hoisted: get_int_field(s, "oob_hoisted"),
+    string_builder_rewritten: match s.get("string_builder_rewritten") {
+      Some(Number(n, ..)) => n.to_int()
+      _ => 0
+    },
+    bigint_divzero_pruned: get_int_field(s, "bigint_divzero_pruned"),
+    bigint_wraps_folded: get_int_field(s, "bigint_wraps_folded"),
+    bigint_consts_hoisted: get_int_field(s, "bigint_consts_hoisted"),
+    esm_lowered: get_bool_field(s, "esm_lowered"),
+    minified: get_bool_field(s, "minified"),
+  }
+}
+
+///|
+/// Queries compiled-in Oxc & Rolldown capabilities from `xtool_core`.
+pub fn js_capabilities() -> JsCapabilities raise CoreError {
+  let resp = c_xtool_js_capabilities()
+  if resp.length() == 0 {
+    raise CoreError("empty response from xtool_js_capabilities")
+  }
+  let text = @utf8.decode_lossy(resp[:])
+  let parsed = @json.parse(text) catch {
+    err => raise CoreError("invalid JSON from xtool_js_capabilities: \{err}")
+  }
+  guard parsed is Object(obj) else {
+    raise CoreError("expected JSON object from xtool_js_capabilities")
+  }
+  {
+    js_bundler: get_bool_field(obj, "js_bundler"),
+    oxc_version: get_opt_string_field(obj, "oxc_version").unwrap_or(""),
+    rolldown_version: get_opt_string_field(obj, "rolldown_version").unwrap_or(
+      "",
+    ),
+    runtimes: get_string_array_field(obj, "runtimes"),
+    passes: get_string_array_field(obj, "passes"),
+  }
+}
+
+///|
+/// Runs the MoonBit-JS Oxc AST post-processing pipeline (`xtool_js_optimize`).
+pub fn js_optimize(spec_json : String) -> JsOptimizeResult raise CoreError {
+  let obj = call_json_ffi(c_xtool_js_optimize, spec_json)
+  {
+    runtime: get_string_field(obj, "runtime"),
+    input_bytes: get_int_field(obj, "input_bytes"),
+    output_bytes: get_int_field(obj, "output_bytes"),
+    output_path: get_opt_string_field(obj, "output_path"),
+    sourcemap_path: get_opt_string_field(obj, "sourcemap_path"),
+    code: get_opt_string_field(obj, "code"),
+    map: get_opt_string_field(obj, "map"),
+    stats: parse_js_optimize_stats(obj),
+  }
+}
+
+///|
+/// Bundles a JS/TS entry with Rolldown + MoonBit-JS Oxc optimization (`xtool_js_bundle`).
+pub fn js_bundle(spec_json : String) -> JsBundleResult raise CoreError {
+  let obj = call_json_ffi(c_xtool_js_bundle, spec_json)
+  {
+    bytes: get_int_field(obj, "bytes"),
+    output_path: get_opt_string_field(obj, "output_path"),
+    sourcemap_path: get_opt_string_field(obj, "sourcemap_path"),
+    code: get_opt_string_field(obj, "code"),
+    map: get_opt_string_field(obj, "map"),
+    stats: parse_js_optimize_stats(obj),
+    warnings: get_string_array_field(obj, "warnings"),
   }
 }

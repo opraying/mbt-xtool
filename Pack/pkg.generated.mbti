@@ -3,6 +3,7 @@ package "opraying/xtool/Pack"
 
 import {
   "moonbitlang/core/debug",
+  "opraying/xtool/CoreFfi",
   "opraying/xtool/Plist",
 }
 
@@ -14,6 +15,12 @@ pub fn build_macos_info_plist_dict(MacosPackSpec) -> Map[String, @Plist.PlistVal
 pub fn compile_windows_res(WindowsPackSpec, String, include_manifest? : Bool) -> String? raise PackError
 
 pub fn discover_android_tools(AndroidPackSpec) -> AndroidToolchain raise PackError
+
+pub fn discover_hermes_bin(explicit? : String) -> String?
+
+pub fn discover_hermesc(explicit? : String) -> String?
+
+pub fn discover_tsn_bin() -> String?
 
 pub fn encode_bundle_config_pb(uncompressed_globs? : Array[String]) -> Bytes
 
@@ -49,6 +56,10 @@ pub fn pack_android_apk(AndroidPackSpec) -> PackOutput raise PackError
 
 pub fn pack_android_apk_with_options(AndroidPackSpec, extra_abi_slices? : Array[AndroidAbiSlice], custom_manifest_xml? : String?) -> PackOutput raise PackError
 
+pub fn pack_bun(JsRuntimePackSpec) -> PackOutput raise PackError
+
+pub fn pack_hermes(JsRuntimePackSpec) -> PackOutput raise PackError
+
 pub fn pack_ios_app(IosPackSpec) -> PackOutput raise PackError
 
 pub fn pack_ios_ipa(IosPackSpec) -> PackOutput raise PackError
@@ -67,11 +78,17 @@ pub fn pack_macos_dmg(String, String, dmg_name? : String, volume_name? : String,
 
 pub fn pack_macos_pkg(String, String, pkg_name? : String, installer_identity? : String?) -> PackOutput raise PackError
 
+pub fn pack_node(JsRuntimePackSpec) -> PackOutput raise PackError
+
+pub fn pack_tsn(JsRuntimePackSpec) -> PackOutput raise PackError
+
 pub fn pack_web(WebPackSpec) -> PackOutput raise PackError
 
 pub fn pack_windows_msix(WindowsPackSpec) -> PackOutput raise PackError
 
 pub fn pack_windows_zip(WindowsPackSpec) -> PackOutput raise PackError
+
+pub fn pack_workerd(JsRuntimePackSpec) -> PackOutput raise PackError
 
 pub fn prepare_windows_manifest_exe(WindowsPackSpec, String, String, String) -> Unit raise PackError
 
@@ -92,6 +109,8 @@ pub fn render_windows_manifest_with_servers(WindowsPackSpec, Array[(String, Arra
 pub fn render_windows_rc(WindowsPackSpec, String?, String, include_manifest? : Bool) -> String
 
 pub fn route_symbol_to_soname(String, String) -> String
+
+pub fn run_js_pipeline(String, String, String, String?, String, JsBuildOptions) -> @CoreFfi.JsOptimizeStats raise PackError
 
 pub fn sign_macos_bundle(String, bundle_id~ : String, codesign_identity? : String?, entitlements_plist? : String?, hardened_runtime? : Bool) -> Unit raise PackError
 
@@ -203,6 +222,40 @@ pub(all) struct IosPackSpec {
 }
 pub fn IosPackSpec::new(app_name~ : String, bundle_id~ : String, version~ : String, binary_path~ : String, out_dir~ : String, exec_name? : String, build_number? : String, min_ios_version? : String, devices? : Array[String], orientations? : Array[String], scene_delegate? : String, multiple_scenes? : Bool, is_simulator? : Bool, usage_descriptions? : Map[String, String], extra_plist_keys? : Map[String, String], plist_overrides? : Map[String, @Plist.PlistValue], icon_png? : String?, prebuilt_assets_car? : String?, mobileprovision_path? : String?, codesign_identity? : String?, entitlements_plist? : String?, hardened_runtime? : Bool, skip_codesign? : Bool, assets? : Array[(String, String)]) -> Self
 
+#derive(Eq, @debug.Debug)
+pub(all) struct JsBuildOptions {
+  bundler : Bool
+  optimize : Bool
+  release : Bool
+  minify : Bool?
+  sourcemap : Bool
+  blit_checked : Bool
+  bigint_const_hoist : Bool?
+  mangle_internal_props : Bool?
+  format : String
+  external : Array[String]
+  defines : Map[String, String]
+}
+pub fn JsBuildOptions::default(release? : Bool) -> Self
+pub fn JsBuildOptions::new(bundler? : Bool, optimize? : Bool, release? : Bool, minify? : Bool?, sourcemap? : Bool, blit_checked? : Bool, bigint_const_hoist? : Bool?, mangle_internal_props? : Bool?, format? : String, external? : Array[String], defines? : Map[String, String]) -> Self
+
+#derive(@debug.Debug)
+pub(all) struct JsRuntimePackSpec {
+  app_name : String
+  slug : String
+  entry_path : String
+  project_dir : String
+  out_dir : String
+  format : String
+  js_opts : JsBuildOptions
+  assets : Array[(String, String)]
+  hermes_bytecode : Bool
+  hermesc_bin : String
+  workerd_compat_date : String
+  workerd_nodejs_compat : Bool
+}
+pub fn JsRuntimePackSpec::new(app_name~ : String, entry_path~ : String, project_dir~ : String, out_dir~ : String, slug? : String, format? : String, js_opts? : JsBuildOptions, assets? : Array[(String, String)], hermes_bytecode? : Bool, hermesc_bin? : String, workerd_compat_date? : String, workerd_nodejs_compat? : Bool) -> Self
+
 #derive(@debug.Debug)
 pub(all) struct LinuxPackSpec {
   package_name : String
@@ -264,6 +317,7 @@ pub(all) struct WebPackSpec {
   app_name : String
   slug : String
   js_path : String
+  project_dir : String
   wasm_path : String?
   out_dir : String
   title : String
@@ -272,8 +326,13 @@ pub(all) struct WebPackSpec {
   background_color : String
   icon_png : String?
   assets : Array[(String, String)]
+  html_template : String?
+  css_files : Array[String]
+  coop_coep : Bool
+  format : String
+  js_opts : JsBuildOptions
 }
-pub fn WebPackSpec::new(app_name~ : String, js_path~ : String, out_dir~ : String, slug? : String, wasm_path? : String?, title? : String, short_name? : String, theme_color? : String, background_color? : String, icon_png? : String?, assets? : Array[(String, String)]) -> Self
+pub fn WebPackSpec::new(app_name~ : String, js_path~ : String, out_dir~ : String, project_dir? : String, slug? : String, wasm_path? : String?, title? : String, short_name? : String, theme_color? : String, background_color? : String, icon_png? : String?, assets? : Array[(String, String)], html_template? : String?, css_files? : Array[String], coop_coep? : Bool, format? : String, js_opts? : JsBuildOptions) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct WindowsPackSpec {

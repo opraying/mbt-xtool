@@ -1,0 +1,597 @@
+///|
+/// Shared JS/Web Oxc + Rolldown optimization & bundling options.
+#derive(Debug, Eq)
+pub(all) struct JsBuildOptions {
+  bundler : Bool
+  optimize : Bool
+  release : Bool
+  minify : Bool?
+  sourcemap : Bool
+  blit_checked : Bool
+  bigint_const_hoist : Bool?
+  mangle_internal_props : Bool?
+  format : String
+  external : Array[String]
+  defines : Map[String, String]
+}
+
+///|
+pub fn JsBuildOptions::default(release~ : Bool = false) -> JsBuildOptions {
+  {
+    bundler: true,
+    optimize: true,
+    release,
+    minify: None,
+    sourcemap: false,
+    blit_checked: true,
+    bigint_const_hoist: None,
+    mangle_internal_props: None,
+    format: "",
+    external: [],
+    defines: Map([]),
+  }
+}
+
+///|
+pub fn JsBuildOptions::new(
+  bundler~ : Bool = true,
+  optimize~ : Bool = true,
+  release~ : Bool = false,
+  minify~ : Bool? = None,
+  sourcemap~ : Bool = false,
+  blit_checked~ : Bool = true,
+  bigint_const_hoist~ : Bool? = None,
+  mangle_internal_props~ : Bool? = None,
+  format~ : String = "",
+  external~ : Array[String] = [],
+  defines~ : Map[String, String] = Map([]),
+) -> JsBuildOptions {
+  {
+    bundler,
+    optimize,
+    release,
+    minify,
+    sourcemap,
+    blit_checked,
+    bigint_const_hoist,
+    mangle_internal_props,
+    format,
+    external,
+    defines,
+  }
+}
+
+///|
+fn build_passes_json(opts : JsBuildOptions, runtime : String) -> Json {
+  let passes : Map[String, Json] = {
+    "blit_checked": Json::boolean(opts.blit_checked),
+    "sourcemap": Json::boolean(opts.sourcemap),
+  }
+  if !opts.optimize {
+    passes["blit_memmove"] = Json::boolean(false)
+    passes["oob_hoist"] = Json::boolean(false)
+    passes["bigint_dead_divzero"] = Json::boolean(false)
+    passes["bigint_wrap_fold"] = Json::boolean(false)
+    passes["bigint_const_hoist"] = Json::boolean(false)
+  } else if opts.bigint_const_hoist is Some(hoist) {
+    passes["bigint_const_hoist"] = Json::boolean(hoist)
+  }
+  if opts.minify is Some(m) {
+    passes["minify"] = Json::boolean(m)
+  }
+  if opts.mangle_internal_props is Some(mp) {
+    passes["mangle_internal_props"] = Json::boolean(mp)
+  }
+  if runtime == "hermes" {
+    passes["lower_esm_script"] = Json::boolean(true)
+  }
+  Json::object(passes)
+}
+
+///|
+/// Runs the embedded Rolldown + Oxc MoonBit-JS optimization pipeline from `entry_path`
+/// to `out_js_path`, returning AST optimization statistics.
+pub fn run_js_pipeline(
+  entry_path : String,
+  cwd : String,
+  out_js_path : String,
+  sourcemap_path : String?,
+  runtime : String,
+  opts : JsBuildOptions,
+) -> @CoreFfi.JsOptimizeStats raise PackError {
+  let profile = if opts.release { "release" } else { "debug" }
+  if opts.bundler {
+    let fields : Map[String, Json] = {
+      "entry": Json::string(entry_path),
+      "cwd": Json::string(cwd),
+      "output_path": Json::string(out_js_path),
+      "runtime": Json::string(runtime),
+      "profile": Json::string(profile),
+      "optimize_mbt_js": Json::boolean(opts.optimize),
+      "sourcemap": Json::boolean(opts.sourcemap),
+      "passes": build_passes_json(opts, runtime),
+      "return_code": Json::boolean(false),
+    }
+    if sourcemap_path is Some(sp) && opts.sourcemap {
+      fields["sourcemap_path"] = Json::string(sp)
+    }
+    if !opts.format.trim().is_empty() {
+      fields["format"] = Json::string(opts.format.trim().to_owned())
+    }
+    if opts.minify is Some(m) {
+      fields["minify"] = Json::boolean(m)
+    }
+    if !opts.external.is_empty() {
+      fields["external"] = Json::array(
+        opts.external.map(fn(s) { Json::string(s) }),
+      )
+    }
+    if !opts.defines.is_empty() {
+      let def_obj : Map[String, Json] = Map([])
+      for k, v in opts.defines {
+        def_obj[k] = Json::string(v)
+      }
+      fields["define"] = Json::object(def_obj)
+    }
+    let res = @CoreFfi.js_bundle(Json::object(fields).stringify()) catch {
+      err => raise PackError("js_bundle (\{runtime}): \{err}")
+    }
+    res.stats
+  } else {
+    let fields : Map[String, Json] = {
+      "input_path": Json::string(entry_path),
+      "output_path": Json::string(out_js_path),
+      "runtime": Json::string(runtime),
+      "profile": Json::string(profile),
+      "passes": build_passes_json(opts, runtime),
+      "return_code": Json::boolean(false),
+    }
+    if sourcemap_path is Some(sp) && opts.sourcemap {
+      fields["sourcemap_path"] = Json::string(sp)
+    }
+    let res = @CoreFfi.js_optimize(Json::object(fields).stringify()) catch {
+      err => raise PackError("js_optimize (\{runtime}): \{err}")
+    }
+    res.stats
+  }
+}
+
+///|
+/// Discovers `hermesc` from explicit manifest config, env (`MX_HERMESC`/`HERMESC`),
+/// or `PATH`.
+pub fn discover_hermesc(explicit~ : String = "") -> String? {
+  let exp = explicit.trim().to_owned()
+  if !exp.is_empty() && (@CoreFfi.fs_is_file(exp) catch { _ => false }) {
+    return Some(exp)
+  }
+  for env_key in ["MX_HERMESC", "HERMESC"] {
+    let v = @env.get_env_var(env_key).unwrap_or("").trim().to_owned()
+    if !v.is_empty() && (@CoreFfi.fs_is_file(v) catch { _ => false }) {
+      return Some(v)
+    }
+  }
+  find_in_path("hermesc")
+}
+
+///|
+/// Discovers `hermes` runtime binary from explicit manifest config, env (`MX_HERMES`/`HERMES`),
+/// or `PATH`.
+pub fn discover_hermes_bin(explicit~ : String = "") -> String? {
+  let exp = explicit.trim().to_owned()
+  if !exp.is_empty() && (@CoreFfi.fs_is_file(exp) catch { _ => false }) {
+    return Some(exp)
+  }
+  for env_key in ["MX_HERMES", "HERMES"] {
+    let v = @env.get_env_var(env_key).unwrap_or("").trim().to_owned()
+    if !v.is_empty() && (@CoreFfi.fs_is_file(v) catch { _ => false }) {
+      return Some(v)
+    }
+  }
+  find_in_path("hermes")
+}
+
+///|
+/// Discovers `tsn` AOT compiler binary from env (`MX_TSN`/`TSN`) or `PATH`.
+pub fn discover_tsn_bin() -> String? {
+  for env_key in ["MX_TSN", "TSN"] {
+    let v = @env.get_env_var(env_key).unwrap_or("").trim().to_owned()
+    if !v.is_empty() && (@CoreFfi.fs_is_file(v) catch { _ => false }) {
+      return Some(v)
+    }
+  }
+  find_in_path("tsn")
+}
+
+///|
+/// Specification for packing a non-browser JS runtime target (`workerd`, `node`,
+/// `bun`, `hermes`, `tsn`).
+#derive(Debug)
+pub(all) struct JsRuntimePackSpec {
+  app_name : String
+  slug : String
+  entry_path : String
+  project_dir : String
+  out_dir : String
+  format : String
+  js_opts : JsBuildOptions
+  assets : Array[(String, String)]
+  hermes_bytecode : Bool
+  hermesc_bin : String
+  workerd_compat_date : String
+  workerd_nodejs_compat : Bool
+}
+
+///|
+pub fn JsRuntimePackSpec::new(
+  app_name~ : String,
+  entry_path~ : String,
+  project_dir~ : String,
+  out_dir~ : String,
+  slug~ : String = "",
+  format~ : String = "",
+  js_opts~ : JsBuildOptions = JsBuildOptions::default(),
+  assets~ : Array[(String, String)] = [],
+  hermes_bytecode~ : Bool = true,
+  hermesc_bin~ : String = "",
+  workerd_compat_date~ : String = "2025-01-01",
+  workerd_nodejs_compat~ : Bool = true,
+) -> JsRuntimePackSpec {
+  let resolved_slug = if slug.is_empty() {
+    sanitize_slug(app_name)
+  } else {
+    sanitize_slug(slug)
+  }
+  {
+    app_name,
+    slug: resolved_slug,
+    entry_path,
+    project_dir,
+    out_dir,
+    format,
+    js_opts,
+    assets,
+    hermes_bytecode,
+    hermesc_bin,
+    workerd_compat_date,
+    workerd_nodejs_compat,
+  }
+}
+
+///|
+fn copy_runtime_assets(
+  out_dir : String,
+  assets : Array[(String, String)],
+  extra_files : Array[String],
+) -> Unit raise PackError {
+  for pair in assets {
+    let (src, raw_rel) = pair
+    let rel = validate_rel_path(raw_rel)
+    let dst = join_path(out_dir, rel)
+    let copied = copy_tree(src, dst)
+    for p in copied {
+      extra_files.push(p)
+    }
+  }
+}
+
+///|
+fn zip_directory_to(
+  src_dir : String,
+  zip_path : String,
+) -> String raise PackError {
+  let files = walk_dir_files(src_dir)
+  let entries : Array[Json] = []
+  for pair in files {
+    let (rel, abs) = pair
+    entries.push(
+      Json::object({
+        "archive_path": Json::string(rel),
+        "src_path": Json::string(abs),
+        "mode": Json::number(420.0),
+        "store": Json::boolean(false),
+        "align": Json::number(0.0),
+      }),
+    )
+  }
+  let spec = Json::object({
+    "out_path": Json::string(zip_path),
+    "entries": Json::array(entries),
+  })
+  @CoreFfi.zip_pack(spec.stringify()) catch {
+    err => raise PackError("zip_pack '\{zip_path}': \{err}")
+  }
+}
+
+///|
+fn walk_dir_files(root : String) -> Array[(String, String)] raise PackError {
+  let out : Array[(String, String)] = []
+  fn visit(dir : String, prefix : String) -> Unit raise PackError {
+    let names = @CoreFfi.fs_list_dir(dir) catch {
+      err => raise PackError("list_dir '\{dir}': \{err}")
+    }
+    names.sort()
+    for name in names {
+      let abs = join_path(dir, name)
+      let rel = if prefix.is_empty() { name } else { "\{prefix}/\{name}" }
+      if (@CoreFfi.fs_is_dir(abs) catch { _ => false }) {
+        visit(abs, rel)
+      } else if (@CoreFfi.fs_is_file(abs) catch { _ => false }) {
+        out.push((rel, abs))
+      }
+    }
+  }
+  visit(root, "")
+  out
+}
+
+///|
+/// Packs a Cloudflare Workers (`workerd`) single-file ESM bundle + `wrangler.toml`.
+pub fn pack_workerd(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
+  if spec.out_dir.is_empty() {
+    raise PackError("workerd out_dir must not be empty")
+  }
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+  let worker_js = join_path(spec.out_dir, "worker.mjs")
+  let map_path = join_path(spec.out_dir, "worker.mjs.map")
+  let opts = {
+    ..spec.js_opts,
+    format: if spec.js_opts.format.is_empty() {
+      "esm"
+    } else {
+      spec.js_opts.format
+    },
+  }
+  let _ = run_js_pipeline(
+    spec.entry_path,
+    spec.project_dir,
+    worker_js,
+    Some(map_path),
+    "workerd",
+    opts,
+  )
+  let extra_files : Array[String] = []
+  if opts.sourcemap && (@CoreFfi.fs_is_file(map_path) catch { _ => false }) {
+    extra_files.push(map_path)
+  }
+  let compat_flags = if spec.workerd_nodejs_compat {
+    "compatibility_flags = [\"nodejs_compat\"]\n"
+  } else {
+    ""
+  }
+  let compat_date = if spec.workerd_compat_date.trim().is_empty() {
+    "2025-01-01"
+  } else {
+    spec.workerd_compat_date.trim().to_owned()
+  }
+  let wrangler_toml =
+    $|name = "\{spec.slug}"
+    $|main = "worker.mjs"
+    $|compatibility_date = "\{compat_date}"
+    $|\{compat_flags}
+  let wrangler_path = join_path(spec.out_dir, "wrangler.toml")
+  @CoreFfi.fs_write_text(wrangler_path, wrangler_toml, mode=420) catch {
+    err => raise PackError("write wrangler.toml: \{err}")
+  }
+  extra_files.push(wrangler_path)
+  copy_runtime_assets(spec.out_dir, spec.assets, extra_files)
+
+  let fmt = spec.format.trim().to_owned().to_lower()
+  if fmt == "zip" {
+    let zip_path = "\{spec.out_dir}/\{spec.slug}-workerd.zip"
+    let _ = zip_directory_to(spec.out_dir, zip_path)
+    let sha = @CoreFfi.sha256_file(zip_path) catch {
+      err => raise PackError("sha256 '\{zip_path}': \{err}")
+    }
+    return { artifact_path: zip_path, format: "zip", sha256: sha, extra_files, }
+  }
+  let sha = @CoreFfi.sha256_file(worker_js) catch {
+    err => raise PackError("sha256 '\{worker_js}': \{err}")
+  }
+  { artifact_path: worker_js, format: "worker", sha256: sha, extra_files, }
+}
+
+///|
+/// Packs a Node.js ESM or CJS bundle + `package.json`.
+pub fn pack_node(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
+  if spec.out_dir.is_empty() {
+    raise PackError("node out_dir must not be empty")
+  }
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+  let fmt = spec.format.trim().to_owned().to_lower()
+  let effective_fmt = if fmt == "cjs" || spec.js_opts.format == "cjs" {
+    "cjs"
+  } else {
+    "esm"
+  }
+  let ext = if effective_fmt == "cjs" { "cjs" } else { "mjs" }
+  let out_js = join_path(spec.out_dir, "\{spec.slug}.\{ext}")
+  let map_path = "\{out_js}.map"
+  let opts = { ..spec.js_opts, format: effective_fmt, }
+  let _ = run_js_pipeline(
+    spec.entry_path,
+    spec.project_dir,
+    out_js,
+    Some(map_path),
+    "node",
+    opts,
+  )
+  let extra_files : Array[String] = []
+  if opts.sourcemap && (@CoreFfi.fs_is_file(map_path) catch { _ => false }) {
+    extra_files.push(map_path)
+  }
+  let pkg_type = if effective_fmt == "cjs" { "commonjs" } else { "module" }
+  let pkg_json = Json::object({
+    "name": Json::string(spec.slug),
+    "private": Json::boolean(true),
+    "type": Json::string(pkg_type),
+    "main": Json::string("\{spec.slug}.\{ext}"),
+  })
+  let pkg_path = join_path(spec.out_dir, "package.json")
+  @CoreFfi.fs_write_text(
+    pkg_path,
+    pkg_json.stringify(indent=2) + "\n",
+    mode=420,
+  ) catch {
+    err => raise PackError("write package.json: \{err}")
+  }
+  extra_files.push(pkg_path)
+  copy_runtime_assets(spec.out_dir, spec.assets, extra_files)
+  let sha = @CoreFfi.sha256_file(out_js) catch {
+    err => raise PackError("sha256 '\{out_js}': \{err}")
+  }
+  { artifact_path: out_js, format: effective_fmt, sha256: sha, extra_files, }
+}
+
+///|
+/// Packs a Bun ESM bundle.
+pub fn pack_bun(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
+  if spec.out_dir.is_empty() {
+    raise PackError("bun out_dir must not be empty")
+  }
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+  let out_js = join_path(spec.out_dir, "\{spec.slug}.mjs")
+  let map_path = "\{out_js}.map"
+  let opts = {
+    ..spec.js_opts,
+    format: if spec.js_opts.format.is_empty() {
+      "esm"
+    } else {
+      spec.js_opts.format
+    },
+  }
+  let _ = run_js_pipeline(
+    spec.entry_path,
+    spec.project_dir,
+    out_js,
+    Some(map_path),
+    "bun",
+    opts,
+  )
+  let extra_files : Array[String] = []
+  if opts.sourcemap && (@CoreFfi.fs_is_file(map_path) catch { _ => false }) {
+    extra_files.push(map_path)
+  }
+  copy_runtime_assets(spec.out_dir, spec.assets, extra_files)
+  let sha = @CoreFfi.sha256_file(out_js) catch {
+    err => raise PackError("sha256 '\{out_js}': \{err}")
+  }
+  { artifact_path: out_js, format: "esm", sha256: sha, extra_files, }
+}
+
+///|
+/// Packs a Hermes target: Oxc MBT-JS optimized + ESM-lowered IIFE `.jsbundle`,
+/// plus optional `hermesc -O -emit-binary` `.hbc` bytecode compilation.
+pub fn pack_hermes(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
+  if spec.out_dir.is_empty() {
+    raise PackError("hermes out_dir must not be empty")
+  }
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+  let jsbundle_path = join_path(spec.out_dir, "\{spec.slug}.jsbundle")
+  let map_path = "\{jsbundle_path}.map"
+  let opts = { ..spec.js_opts, format: "script", }
+  let _ = run_js_pipeline(
+    spec.entry_path,
+    spec.project_dir,
+    jsbundle_path,
+    Some(map_path),
+    "hermes",
+    opts,
+  )
+  let extra_files : Array[String] = []
+  if opts.sourcemap && (@CoreFfi.fs_is_file(map_path) catch { _ => false }) {
+    extra_files.push(map_path)
+  }
+  copy_runtime_assets(spec.out_dir, spec.assets, extra_files)
+
+  let fmt = spec.format.trim().to_owned().to_lower()
+  let want_hbc = fmt == "hbc" || (fmt != "jsbundle" && spec.hermes_bytecode)
+  if want_hbc {
+    match discover_hermesc(explicit=spec.hermesc_bin) {
+      Some(hermesc) => {
+        let hbc_path = join_path(spec.out_dir, "\{spec.slug}.hbc")
+        let args : Array[String] = if spec.js_opts.release {
+          ["-O", "-emit-binary", "-out", hbc_path, jsbundle_path]
+        } else {
+          ["-emit-binary", "-out", hbc_path, jsbundle_path]
+        }
+        let exec_res = @CoreFfi.exec(hermesc, args) catch {
+          err => raise PackError("exec hermesc '\{hermesc}': \{err}")
+        }
+        if exec_res.exit_code != 0 {
+          raise PackError(
+            "hermesc failed (exit \{exec_res.exit_code}): \{exec_res.stderr.trim()}",
+          )
+        }
+        extra_files.push(jsbundle_path)
+        let sha = @CoreFfi.sha256_file(hbc_path) catch {
+          err => raise PackError("sha256 '\{hbc_path}': \{err}")
+        }
+        return {
+          artifact_path: hbc_path,
+          format: "hbc",
+          sha256: sha,
+          extra_files,
+        }
+      }
+      None =>
+        if fmt == "hbc" {
+          raise PackError(
+            "hermesc not found (required for -f hbc); set [js].hermesc, MX_HERMESC, or add hermesc to PATH",
+          )
+        }
+    }
+  }
+  let sha = @CoreFfi.sha256_file(jsbundle_path) catch {
+    err => raise PackError("sha256 '\{jsbundle_path}': \{err}")
+  }
+  {
+    artifact_path: jsbundle_path,
+    format: "jsbundle",
+    sha256: sha,
+    extra_files,
+  }
+}
+
+///|
+/// Packs a `tsn` ahead-of-time native target (best suited for direct `.ts` entries).
+pub fn pack_tsn(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
+  if spec.out_dir.is_empty() {
+    raise PackError("tsn out_dir must not be empty")
+  }
+  @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
+    err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
+  }
+  guard discover_tsn_bin() is Some(tsn_bin) else {
+    raise PackError("tsn compiler not found; set MX_TSN or install tsn on PATH")
+  }
+  let out_bin = join_path(spec.out_dir, spec.slug)
+  let args : Array[String] = ["build"]
+  if spec.js_opts.release {
+    args.push("--release")
+    args.push("--strip")
+  }
+  args.push(spec.entry_path)
+  args.push("-o")
+  args.push(out_bin)
+  let exec_res = @CoreFfi.exec(tsn_bin, args, cwd=spec.project_dir) catch {
+    err => raise PackError("exec tsn '\{tsn_bin}': \{err}")
+  }
+  if exec_res.exit_code != 0 {
+    let detail = (exec_res.stderr + "\n" + exec_res.stdout).trim().to_owned()
+    raise PackError("tsn build failed (exit \{exec_res.exit_code}): \{detail}")
+  }
+  let extra_files : Array[String] = []
+  copy_runtime_assets(spec.out_dir, spec.assets, extra_files)
+  let sha = @CoreFfi.sha256_file(out_bin) catch {
+    err => raise PackError("sha256 '\{out_bin}': \{err}")
+  }
+  { artifact_path: out_bin, format: "bin", sha256: sha, extra_files, }
+}

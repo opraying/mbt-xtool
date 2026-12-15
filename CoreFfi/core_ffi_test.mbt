@@ -13,7 +13,7 @@ fn read_u32_le(bytes : Bytes, off : Int32) -> Int32 {
 
 ///|
 test "core_version returns expected crate version" {
-  assert_eq(@CoreFfi.core_version(), "xtool_core/0.2.0")
+  assert_eq(@CoreFfi.core_version(), "xtool_core/0.3.0")
 }
 
 ///|
@@ -555,4 +555,78 @@ test "xwin_install rejects unaccepted license and ios_devices returns valid JSON
     assert_true(pid > 0L)
     assert_true(@CoreFfi.kill_pid(pid))
   }
+}
+
+///|
+test "js_capabilities, js_optimize, and js_bundle work end-to-end" {
+  let caps = @CoreFfi.js_capabilities()
+  assert_true(caps.js_bundler)
+  assert_eq(caps.oxc_version, "0.162.0")
+  assert_eq(caps.rolldown_version, "1.5.0")
+  assert_true(caps.runtimes.contains("workerd"))
+  assert_true(caps.runtimes.contains("hermes"))
+  assert_true(caps.runtimes.contains("tsn"))
+
+  // Optimize MoonBit-JS blit + BigInt loop
+  let sample_js =
+    #|function $oob() { throw new Error("oob"); }
+    #|function $panic() { throw new Error("panic"); }
+    #|function _M0MPC15array10FixedArray12unsafe__blitGRPB17UnsafeMaybeUninitGdEE(dst, dst_offset, src, src_offset, len) {
+    #|  if (dst === src && dst_offset < src_offset) {
+    #|    let _tmp = 0; while (true) { if (_tmp < len) { dst[dst_offset + _tmp] = src[src_offset + _tmp]; _tmp++; continue; } else { return; } }
+    #|  } else {
+    #|    let _tmp = len - 1; while (true) { if (_tmp >= 0) { dst[dst_offset + _tmp] = src[src_offset + _tmp]; _tmp--; continue; } else { return; } }
+    #|  }
+    #|}
+    #|(() => {
+    #|  let s = 0n;
+    #|  for (let i = 0; i < 10; i++) {
+    #|    if (999983n === 0n) { $panic(); }
+    #|    s = BigInt.asUintN(64, BigInt.asIntN(64, BigInt.asUintN(64, s + 7n)) % BigInt.asIntN(64, 999983n));
+    #|  }
+    #|  return s;
+    #|})();
+  let opt_req = Json::object({
+    "code": Json::string(sample_js),
+    "runtime": Json::string("hermes"),
+    "profile": Json::string("debug"),
+  })
+  let opt_res = @CoreFfi.js_optimize(opt_req.stringify())
+  assert_eq(opt_res.runtime, "hermes")
+  assert_eq(opt_res.stats.blit_rewritten, 1)
+  assert_eq(opt_res.stats.bigint_divzero_pruned, 1)
+  assert_true(opt_res.stats.bigint_wraps_folded >= 2)
+  assert_true(opt_res.stats.bigint_consts_hoisted >= 2)
+  assert_true(opt_res.stats.esm_lowered)
+  guard opt_res.code is Some(opt_code) else { fail("expected optimized code") }
+  assert_true(opt_code.contains("for (let i = 0; i < len; i++)"))
+  assert_true(opt_code.contains("const __mx_bi_0="))
+
+  // Bundle with Rolldown for workerd and hermes
+  let base = "scratchpad/core_ffi_js_bundle_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  @CoreFfi.fs_write_text(
+    "\{base}/math.js",
+    "export function mul(a, b) { return a * b; }\nexport function deadFn() { return 12345; }\n",
+  )
+  @CoreFfi.fs_write_text(
+    "\{base}/entry.js",
+    "import { mul } from './math.js';\nexport default { fetch() { return mul(6, 7); } };\n",
+  )
+  let out_worker = "\{base}/worker.mjs"
+  let b_req = Json::object({
+    "entry": Json::string("\{base}/entry.js"),
+    "cwd": Json::string(base),
+    "output_path": Json::string(out_worker),
+    "runtime": Json::string("workerd"),
+    "profile": Json::string("release"),
+  })
+  let b_res = @CoreFfi.js_bundle(b_req.stringify())
+  assert_true(b_res.bytes > 0)
+  assert_true(b_res.stats.minified)
+  let worker_js = @CoreFfi.fs_read_text(out_worker)
+  assert_true(worker_js.contains("export"))
+  assert_false(worker_js.contains("deadFn"))
+  @CoreFfi.fs_remove_all(base)
 }

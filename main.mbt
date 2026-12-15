@@ -161,7 +161,7 @@ fn parse_targets_csv(
       None =>
         log.fail(
           "Unknown target '\{s}'",
-          hint="Supported: macos-arm64, macos-x86_64, ios-arm64, ios-sim-arm64, android-arm64, android-x86_64, linux-x86_64, linux-arm64, windows-x86_64, windows-arm64, web",
+          hint="Supported: macos-arm64, macos-x86_64, ios-arm64, ios-sim-arm64, android-arm64, android-x86_64, linux-x86_64, linux-arm64, windows-x86_64, windows-arm64, web, workerd, node, bun, hermes, tsn",
           code=2,
         )
     }
@@ -792,7 +792,8 @@ async fn cmd_pack(
       format_override == "pkg" ||
       format_override == "macos-pkg"
     let will_strip = strip_symbols.unwrap_or(release || opt_size) &&
-      !(target is (Web | WindowsX86_64 | WindowsArm64))
+      !@Shim.is_js_target(target) &&
+      !(target is (WindowsX86_64 | WindowsArm64))
     let total_steps = 2 +
       (if will_strip { 1 } else { 0 }) +
       (if has_wrap { 1 } else { 0 })
@@ -1049,6 +1050,7 @@ async fn restart_dev_app(
   state : DevProcessState,
   target : @Shim.TargetTriple,
   summary : @Xtool.PackSummary,
+  manifest : @Manifest.AppManifest,
   device_id : String,
   log : CliLogger,
 ) -> Unit {
@@ -1312,7 +1314,7 @@ async fn restart_dev_app(
       }
       log.ok("dev", "restarted \{pkg_id} on Android \{dev_id}")
     }
-    IosArm64 | Web =>
+    IosArm64 =>
       if !state.warned_non_runnable {
         state.warned_non_runnable = true
         log.info(
@@ -1320,6 +1322,127 @@ async fn restart_dev_app(
           "watch-repack mode active for \{summary.target} (pass `mx run` to deploy)",
         )
       }
+    Web =>
+      if state.desktop_pid == 0L {
+        let web_dir = parent_dir(summary.artifact_path)
+        let port = manifest.web.dev_port
+        let py_script = build_web_static_server_script(
+          web_dir,
+          port,
+          manifest.web.coop_coep,
+        )
+        let pid = @CoreFfi.spawn_bg("python3", ["-c", py_script]) catch {
+          err => {
+            log.warn("dev web server failed to start: \{err}")
+            return
+          }
+        }
+        state.desktop_pid = pid
+        log.ok(
+          "dev",
+          "serving \{web_dir} at http://127.0.0.1:\{port} (pid=\{pid})",
+        )
+      } else {
+        log.ok(
+          "dev",
+          "rebuilt web assets in \{parent_dir(summary.artifact_path)}",
+        )
+      }
+    Workerd => {
+      stop_dev_app(state)
+      let worker_dir = parent_dir(summary.artifact_path)
+      let wport = manifest.js.workerd_port.to_string()
+      let pid = @CoreFfi.spawn_bg(
+        "wrangler",
+        ["dev", "--local", "--port", wport],
+        cwd=worker_dir,
+      ) catch {
+        err => {
+          if !state.warned_non_runnable {
+            state.warned_non_runnable = true
+            log.warn(
+              "dev workerd server skipped (wrangler not available: \{err})",
+            )
+          }
+          return
+        }
+      }
+      state.desktop_pid = pid
+      log.ok(
+        "dev",
+        "running wrangler dev pid=\{pid} (port=\{wport}, \{worker_dir})",
+      )
+    }
+    Node => {
+      stop_dev_app(state)
+      let pid = @CoreFfi.spawn_bg("node", [summary.artifact_path]) catch {
+        err => {
+          log.error("dev node launch failed: \{err}")
+          return
+        }
+      }
+      state.desktop_pid = pid
+      log.ok(
+        "dev",
+        "running node pid=\{pid} (\{basename_str(summary.artifact_path)})",
+      )
+    }
+    Bun => {
+      stop_dev_app(state)
+      let pid = @CoreFfi.spawn_bg("bun", ["run", summary.artifact_path]) catch {
+        err => {
+          log.error("dev bun launch failed: \{err}")
+          return
+        }
+      }
+      state.desktop_pid = pid
+      log.ok(
+        "dev",
+        "running bun pid=\{pid} (\{basename_str(summary.artifact_path)})",
+      )
+    }
+    Hermes => {
+      stop_dev_app(state)
+      match @Pack.discover_hermes_bin(explicit=manifest.js.hermes_bin) {
+        Some(hbin) => {
+          let pid = @CoreFfi.spawn_bg(hbin, [
+            "-Xjit=force",
+            summary.artifact_path,
+          ]) catch {
+            err => {
+              log.error("dev hermes launch failed: \{err}")
+              return
+            }
+          }
+          state.desktop_pid = pid
+          log.ok(
+            "dev",
+            "running hermes pid=\{pid} (\{basename_str(summary.artifact_path)})",
+          )
+        }
+        None =>
+          if !state.warned_non_runnable {
+            state.warned_non_runnable = true
+            log.warn(
+              "dev: hermes runtime not found (set MX_HERMES or add hermes to PATH); continuing watch-repack",
+            )
+          }
+      }
+    }
+    Tsn => {
+      stop_dev_app(state)
+      let pid = @CoreFfi.spawn_bg(summary.artifact_path, []) catch {
+        err => {
+          log.error("dev tsn launch failed: \{err}")
+          return
+        }
+      }
+      state.desktop_pid = pid
+      log.ok(
+        "dev",
+        "running tsn pid=\{pid} (\{basename_str(summary.artifact_path)})",
+      )
+    }
   }
 }
 
@@ -1382,7 +1505,7 @@ async fn cmd_dev(
   }
   defer stop_dev_app(dev_state)
   if !no_run {
-    restart_dev_app(dev_state, target, initial, device_id, log)
+    restart_dev_app(dev_state, target, initial, ctx.manifest, device_id, log)
   }
 
   log.info("dev", "watching \{ctx.project_dir} (poll=\{poll_ms}ms)...")
@@ -1394,7 +1517,7 @@ async fn cmd_dev(
     match kind {
       NoChange => ()
       GuestOnly =>
-        if target == Web ||
+        if @Shim.is_js_target(target) ||
           ctx.manifest.entry.model == "holt-guest" ||
           !ctx.manifest.app.assets.is_empty() {
           log.info("dev", "change (GuestOnly, repackaging): \{changed_str}")
@@ -1406,7 +1529,14 @@ async fn cmd_dev(
           }
           log.ok("dev", "updated \{updated.target} -> \{updated.artifact_path}")
           if !no_run {
-            restart_dev_app(dev_state, target, updated, device_id, log)
+            restart_dev_app(
+              dev_state,
+              target,
+              updated,
+              ctx.manifest,
+              device_id,
+              log,
+            )
           }
         } else {
           log.debug(
@@ -1438,7 +1568,14 @@ async fn cmd_dev(
         }
         log.ok("dev", "updated \{updated.target} -> \{updated.artifact_path}")
         if !no_run {
-          restart_dev_app(dev_state, target, updated, device_id, log)
+          restart_dev_app(
+            dev_state,
+            target,
+            updated,
+            ctx.manifest,
+            device_id,
+            log,
+          )
         }
       }
     }
@@ -1694,10 +1831,163 @@ async fn cmd_run(
       if res.exit_code != 0 {
         c_exit(res.exit_code)
       }
+    } else if tid == "web" {
+      let web_dir = parent_dir(artifact)
+      let coop_coep = @CoreFfi.fs_is_file(join_path(web_dir, "_headers")) catch {
+        _ => false
+      }
+      let py_script = build_web_static_server_script(web_dir, 4173, coop_coep)
+      log.info("run", "serving \{web_dir} at http://127.0.0.1:4173")
+      let res = @process.run(
+        "python3",
+        ["-c", py_script][:],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => log.fail("Failed to start web dev server: \{err}")
+      }
+      if res.exit_code != 0 {
+        c_exit(res.exit_code)
+      }
+    } else if tid == "workerd" {
+      let worker_dir = parent_dir(artifact)
+      log.info("run", "starting wrangler dev in \{worker_dir}")
+      let w_args : Array[String] = ["dev", "--local"]
+      for a in app_args {
+        w_args.push(a)
+      }
+      let res = @process.run(
+        "wrangler",
+        w_args[:],
+        cwd=worker_dir,
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err =>
+          log.fail(
+            "Failed to run wrangler dev: \{err}",
+            hint="Install wrangler (`npm i -g wrangler`) or run the bundled worker at \{artifact}",
+          )
+      }
+      if res.exit_code != 0 {
+        c_exit(res.exit_code)
+      }
+    } else if tid == "node" {
+      let run_args : Array[String] = [artifact]
+      for a in app_args {
+        run_args.push(a)
+      }
+      log.info("run", "node \{artifact}")
+      let res = @process.run(
+        "node",
+        run_args[:],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => log.fail("Failed to run node: \{err}")
+      }
+      if res.exit_code != 0 {
+        c_exit(res.exit_code)
+      }
+    } else if tid == "bun" {
+      let run_args : Array[String] = ["run", artifact]
+      for a in app_args {
+        run_args.push(a)
+      }
+      log.info("run", "bun run \{artifact}")
+      let res = @process.run(
+        "bun",
+        run_args[:],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => log.fail("Failed to run bun: \{err}")
+      }
+      if res.exit_code != 0 {
+        c_exit(res.exit_code)
+      }
+    } else if tid == "hermes" {
+      guard @Pack.discover_hermes_bin() is Some(hbin) else {
+        log.fail(
+          "Hermes runtime not found",
+          hint="Set MX_HERMES=/path/to/hermes or install hermes on PATH (artifact ready at \{artifact})",
+          code=2,
+        )
+      }
+      let run_args : Array[String] = ["-Xjit=force", artifact]
+      for a in app_args {
+        run_args.push(a)
+      }
+      log.info("run", "\{hbin} -Xjit=force \{artifact}")
+      let res = @process.run(
+        hbin,
+        run_args[:],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => log.fail("Failed to run hermes: \{err}")
+      }
+      if res.exit_code != 0 {
+        c_exit(res.exit_code)
+      }
+    } else if tid == "tsn" {
+      log.info("run", "launching \{artifact}")
+      let res = @process.run(
+        artifact,
+        app_args[:],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => log.fail("Failed to run tsn binary \{artifact}: \{err}")
+      }
+      if res.exit_code != 0 {
+        c_exit(res.exit_code)
+      }
     } else {
       log.ok("run", "packaged artifact ready at \{artifact}")
     }
   }
+}
+
+///|
+fn build_web_static_server_script(
+  web_dir : String,
+  port : Int32,
+  coop_coep : Bool,
+) -> String {
+  let esc_dir = web_dir
+    .replace_all(old="\\", new="\\\\")
+    .replace_all(old="\"", new="\\\"")
+  let headers_code = if coop_coep {
+    "        self.send_header('Cross-Origin-Opener-Policy', 'same-origin')\n        self.send_header('Cross-Origin-Embedder-Policy', 'require-corp')\n"
+  } else {
+    ""
+  }
+  "import http.server, socketserver, functools\n" +
+  "class H(http.server.SimpleHTTPRequestHandler):\n" +
+  "    def end_headers(self):\n" +
+  headers_code +
+  "        super().end_headers()\n" +
+  "handler = functools.partial(H, directory=\"" +
+  esc_dir +
+  "\")\n" +
+  "socketserver.TCPServer.allow_reuse_address = True\n" +
+  "with socketserver.TCPServer(('127.0.0.1', " +
+  port.to_string() +
+  "), handler) as httpd:\n" +
+  "    httpd.serve_forever()\n"
 }
 
 ///|

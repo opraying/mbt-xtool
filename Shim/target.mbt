@@ -13,6 +13,11 @@ pub(all) enum TargetTriple {
   WindowsX86_64
   WindowsArm64
   Web
+  Workerd
+  Node
+  Bun
+  Hermes
+  Tsn
 }
 
 ///|
@@ -43,7 +48,13 @@ pub fn parse_target(s : String) -> TargetTriple? {
     | "windows" => Some(WindowsX86_64)
     "windows-arm64" | "windows_arm64" | "win32-arm64" | "windows-aarch64" =>
       Some(WindowsArm64)
-    "web" | "wasm" | "js" => Some(Web)
+    "web" | "browser" | "wasm" => Some(Web)
+    "workerd" | "cloudflare" | "cf-worker" | "worker" => Some(Workerd)
+    "node" | "nodejs" => Some(Node)
+    "bun" => Some(Bun)
+    "hermes" | "hbc" => Some(Hermes)
+    "tsn" => Some(Tsn)
+    "js" => Some(Web)
     _ => None
   }
 }
@@ -63,11 +74,26 @@ pub fn target_id(t : TargetTriple) -> String {
     WindowsX86_64 => "windows-x86_64"
     WindowsArm64 => "windows-arm64"
     Web => "web"
+    Workerd => "workerd"
+    Node => "node"
+    Bun => "bun"
+    Hermes => "hermes"
+    Tsn => "tsn"
   }
 }
 
 ///|
-/// Returns the platform family (`"macos"`, `"ios"`, `"android"`, `"linux"`, `"windows"`, `"web"`).
+/// Returns true if the target executes on a JavaScript / Web runtime.
+pub fn is_js_target(t : TargetTriple) -> Bool {
+  match t {
+    Web | Workerd | Node | Bun | Hermes | Tsn => true
+    _ => false
+  }
+}
+
+///|
+/// Returns the platform family (`"macos"`, `"ios"`, `"android"`, `"linux"`,
+/// `"windows"`, `"web"`, `"workerd"`, `"node"`, `"bun"`, `"hermes"`, or `"tsn"`).
 pub fn target_family(t : TargetTriple) -> String {
   match t {
     MacosArm64 | MacosX86_64 => "macos"
@@ -76,6 +102,11 @@ pub fn target_family(t : TargetTriple) -> String {
     LinuxX86_64 | LinuxArm64 => "linux"
     WindowsX86_64 | WindowsArm64 => "windows"
     Web => "web"
+    Workerd => "workerd"
+    Node => "node"
+    Bun => "bun"
+    Hermes => "hermes"
+    Tsn => "tsn"
   }
 }
 
@@ -94,11 +125,12 @@ pub fn target_dumpmachine(t : TargetTriple) -> String {
     WindowsX86_64 => "x86_64-pc-windows-msvc"
     WindowsArm64 => "aarch64-pc-windows-msvc"
     Web => "wasm32-unknown-unknown"
+    Workerd | Node | Bun | Hermes | Tsn => "js-unknown-unknown"
   }
 }
 
 ///|
-/// Returns the normalized architecture name (`"arm64"`, `"x86_64"`, or `"wasm32"`).
+/// Returns the normalized architecture name (`"arm64"`, `"x86_64"`, `"wasm32"`, or `"js"`).
 pub fn target_arch(t : TargetTriple) -> String {
   match t {
     MacosArm64
@@ -109,5 +141,6 @@ pub fn target_arch(t : TargetTriple) -> String {
     | WindowsArm64 => "arm64"
     MacosX86_64 | AndroidX86_64 | LinuxX86_64 | WindowsX86_64 => "x86_64"
     Web => "wasm32"
+    Workerd | Node | Bun | Hermes | Tsn => "js"
   }
 }

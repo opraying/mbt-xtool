@@ -18,6 +18,7 @@ use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
 mod apple_sign;
 mod ios_devices;
+mod js;
 mod pe_manifest;
 mod winappsdk;
 mod xip_extract;
@@ -25,6 +26,7 @@ mod xwin_install;
 
 pub use apple_sign::{xtool_apple_sign, xtool_apple_verify_info};
 pub use ios_devices::xtool_ios_devices;
+pub use js::{xtool_js_bundle, xtool_js_capabilities, xtool_js_optimize};
 pub use pe_manifest::xtool_pe_embed_manifest;
 pub use winappsdk::xtool_winappsdk_install;
 pub use xip_extract::xtool_xip_extract;

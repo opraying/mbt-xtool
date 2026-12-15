@@ -1338,3 +1338,131 @@ test "DPI normalization, iOS hyphenated orientations, Windows framework-bootstra
 
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+test "pack_web, pack_workerd, pack_node, pack_bun, and pack_hermes run Oxc + Rolldown" {
+  let base = "scratchpad/pack_multi_js_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  @CoreFfi.fs_write_text(
+    "\{base}/helper.js",
+    "export function greet(name) { return 'hello ' + name; }\nexport function unusedHelper() { return 999; }\n",
+  )
+  @CoreFfi.fs_write_text(
+    "\{base}/entry.js",
+    "import { greet } from './helper.js';\nexport default { fetch() { return greet('world'); } };\n",
+  )
+  @CoreFfi.fs_write_text("\{base}/app.css", "body { color: #111; }\n")
+
+  // 1. Web (Rolldown + Oxc minify + CSS + COOP/COEP _headers)
+  let web_out = @Pack.pack_web(
+    @Pack.WebPackSpec::new(
+      app_name="MultiWeb",
+      slug="multiweb",
+      js_path="\{base}/entry.js",
+      project_dir=base,
+      out_dir="\{base}/out_web",
+      css_files=["app.css"],
+      coop_coep=true,
+      js_opts=@Pack.JsBuildOptions::default(release=true),
+    ),
+  )
+  assert_eq(web_out.format, "web")
+  let html = @CoreFfi.fs_read_text(web_out.artifact_path)
+  assert_true(html.contains("<link rel=\"stylesheet\" href=\"./multiweb.0."))
+  assert_true(@CoreFfi.fs_is_file("\{base}/out_web/_headers"))
+  let headers = @CoreFfi.fs_read_text("\{base}/out_web/_headers")
+  assert_true(headers.contains("Cross-Origin-Opener-Policy: same-origin"))
+
+  // 1b. Web with custom index.html template auto-rewriting script & local CSS
+  @CoreFfi.fs_write_text(
+    "\{base}/index.html",
+    "<!doctype html><html><head><link rel=\"stylesheet\" href=\"./app.css\" /><style>#app{height:100%}</style></head><body><div id=\"app\"></div><script src=\"./old-bundle.js\"></script></body></html>\n",
+  )
+  let tpl_out = @Pack.pack_web(
+    @Pack.WebPackSpec::new(
+      app_name="TplWeb",
+      slug="tplweb",
+      js_path="\{base}/entry.js",
+      project_dir=base,
+      out_dir="\{base}/out_web_tpl",
+      html_template=Some("\{base}/index.html"),
+      js_opts=@Pack.JsBuildOptions::default(release=true),
+    ),
+  )
+  let tpl_html = @CoreFfi.fs_read_text(tpl_out.artifact_path)
+  assert_true(tpl_html.contains("#app{height:100%}"))
+  assert_true(
+    tpl_html.contains("<link rel=\"stylesheet\" href=\"./tplweb.tpl0."),
+  )
+  assert_true(tpl_html.contains("<script type=\"module\" src=\"./tplweb."))
+  assert_false(tpl_html.contains("old-bundle.js"))
+  assert_true(tpl_html.contains("manifest.webmanifest"))
+
+  // 2. Cloudflare workerd (worker.mjs + wrangler.toml)
+  let w_out = @Pack.pack_workerd(
+    @Pack.JsRuntimePackSpec::new(
+      app_name="MultiWorker",
+      slug="multiworker",
+      entry_path="\{base}/entry.js",
+      project_dir=base,
+      out_dir="\{base}/out_workerd",
+      js_opts=@Pack.JsBuildOptions::default(release=true),
+    ),
+  )
+  assert_eq(w_out.format, "worker")
+  let w_js = @CoreFfi.fs_read_text(w_out.artifact_path)
+  assert_true(w_js.contains("export"))
+  assert_false(w_js.contains("unusedHelper"))
+  let wrangler = @CoreFfi.fs_read_text("\{base}/out_workerd/wrangler.toml")
+  assert_true(wrangler.contains("main = \"worker.mjs\""))
+  assert_true(wrangler.contains("nodejs_compat"))
+
+  // 3. Node (ESM + package.json)
+  let n_out = @Pack.pack_node(
+    @Pack.JsRuntimePackSpec::new(
+      app_name="MultiNode",
+      slug="multinode",
+      entry_path="\{base}/entry.js",
+      project_dir=base,
+      out_dir="\{base}/out_node",
+      js_opts=@Pack.JsBuildOptions::default(release=true),
+    ),
+  )
+  assert_eq(n_out.format, "esm")
+  assert_true(@CoreFfi.fs_is_file("\{base}/out_node/package.json"))
+
+  // 4. Bun (ESM)
+  let b_out = @Pack.pack_bun(
+    @Pack.JsRuntimePackSpec::new(
+      app_name="MultiBun",
+      slug="multibun",
+      entry_path="\{base}/entry.js",
+      project_dir=base,
+      out_dir="\{base}/out_bun",
+      js_opts=@Pack.JsBuildOptions::default(release=true),
+    ),
+  )
+  assert_eq(b_out.format, "esm")
+  assert_true(@CoreFfi.fs_is_file(b_out.artifact_path))
+
+  // 5. Hermes (LowerEsm IIFE script, jsbundle)
+  let h_out = @Pack.pack_hermes(
+    @Pack.JsRuntimePackSpec::new(
+      app_name="MultiHermes",
+      slug="multihermes",
+      entry_path="\{base}/entry.js",
+      project_dir=base,
+      out_dir="\{base}/out_hermes",
+      format="jsbundle",
+      hermes_bytecode=false,
+      js_opts=@Pack.JsBuildOptions::default(release=false),
+    ),
+  )
+  assert_eq(h_out.format, "jsbundle")
+  let h_js = @CoreFfi.fs_read_text(h_out.artifact_path)
+  assert_false(h_js.contains("export "))
+  assert_true(h_js.has_prefix("(function(){"))
+
+  @CoreFfi.fs_remove_all(base)
+}

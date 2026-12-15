@@ -43,6 +43,9 @@ extern uint8_t *xtool_xwin_install(const uint8_t *spec_ptr, size_t spec_len, siz
 extern uint8_t *xtool_winappsdk_install(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_pe_embed_manifest(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_ios_devices(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_js_capabilities(size_t *out_len);
+extern uint8_t *xtool_js_optimize(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_js_bundle(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 
 static int validate_slice(
     moonbit_bytes_t buf,
@@ -257,6 +260,26 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_ios_devices(
     int32_t off,
     int32_t len) {
   return call_rust_bytes_fn(xtool_ios_devices, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_js_capabilities(void) {
+  size_t out_len = 0;
+  uint8_t *res = xtool_js_capabilities(&out_len);
+  return copy_and_free(res, out_len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_js_optimize(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_js_optimize, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_js_bundle(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_js_bundle, buf, off, len);
 }
 
 MOONBIT_FFI_EXPORT void mbt_xtool_write_stderr(

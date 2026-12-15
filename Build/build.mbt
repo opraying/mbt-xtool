@@ -666,10 +666,10 @@ pub fn build_shim_manifest(
         }
       }
     }
-    Web =>
+    Web | Workerd | Node | Bun | Hermes | Tsn =>
       {
-        target_id: "web",
-        dumpmachine: "wasm32-unknown-unknown",
+        target_id: @Shim.target_id(plan.target),
+        dumpmachine: @Shim.target_dumpmachine(plan.target),
         cc_bin: "",
         ar_bin: "",
         cc_prefix_args: [],
@@ -909,20 +909,44 @@ fn stable_short_hash(s : String) -> String {
 }
 
 ///|
-fn read_root_pkg_stem(project_dir : String) -> String {
-  for fname in ["moon.mod.json", "moon.mod"] {
+fn read_module_name(project_dir : String) -> String {
+  for fname in ["moon.mod", "moon.mod.json"] {
     let p = join_path(project_dir, fname)
     let raw = @CoreFfi.fs_read_text(p) catch { _ => continue }
+    if fname == "moon.mod" {
+      for line in raw.split("\n") {
+        let trimmed = line.trim_start(chars=" \t\r")
+        guard trimmed.strip_prefix("name") is Some(rest) else { continue }
+        guard rest.trim_start(chars=" \t").strip_prefix("=") is Some(rest) else {
+          continue
+        }
+        guard rest.trim_start(chars=" \t").strip_prefix("\"") is Some(rest) else {
+          continue
+        }
+        if rest.find("\"") is Some(end) && end > 0 {
+          return rest[:end].to_owned()
+        }
+      }
+    }
     let parsed = @json.parse(raw) catch { _ => continue }
     if parsed is Object(obj) && obj.get("name") is Some(String(mod_name)) {
       let trimmed = mod_name.trim().to_owned()
       if !trimmed.is_empty() {
-        return match trimmed.rev_find("/") {
-          Some(i) =>
-            trimmed.clamped_view(start=i + 1, end=trimmed.length()).to_owned()
-          None => trimmed
-        }
+        return trimmed
       }
+    }
+  }
+  ""
+}
+
+///|
+fn read_root_pkg_stem(project_dir : String) -> String {
+  let mod_name = read_module_name(project_dir)
+  if !mod_name.is_empty() {
+    return match mod_name.rev_find("/") {
+      Some(i) =>
+        mod_name.clamped_view(start=i + 1, end=mod_name.length()).to_owned()
+      None => mod_name
     }
   }
   ""
@@ -1079,8 +1103,22 @@ async fn find_built_artifact_with_ext(
   ) catch {
     _ => ()
   }
+  let mod_name = read_module_name(project_dir)
   if preferred_stem.length() > 0 {
     let preferred_file = preferred_stem + ext
+    if !mod_name.is_empty() {
+      let mod_suffix = if clean_entry != "." && clean_entry.length() > 0 {
+        "/\{mod_name}/\{clean_entry}/\{preferred_file}"
+      } else {
+        "/\{mod_name}/\{preferred_file}"
+      }
+      for cand in candidates {
+        let norm = cand.replace(old="\\", new="/")
+        if norm.has_suffix(mod_suffix) {
+          return cand
+        }
+      }
+    }
     if clean_entry != "." && clean_entry.length() > 0 {
       let pkg_suffix = "/\{clean_entry}/\{preferred_file}"
       for cand in candidates {
@@ -1177,7 +1215,35 @@ pub async fn execute_build(
   }
   extra_env["MBT_TARGET"] = triple_id
 
-  if plan.target == Web {
+  if @Shim.is_js_target(plan.target) {
+    // Support direct JS/TS entry files (e.g. for pure-TS workerd/node/bun/hermes/tsn projects)
+    // alongside standard MoonBit packages compiled with `moon build --target js`.
+    let lower_entry = plan.entry_pkg.to_lower()
+    if lower_entry.has_suffix(".js") ||
+      lower_entry.has_suffix(".mjs") ||
+      lower_entry.has_suffix(".cjs") ||
+      lower_entry.has_suffix(".ts") ||
+      lower_entry.has_suffix(".tsx") {
+      let direct_path = if plan.entry_pkg.has_prefix("/") ||
+        (plan.entry_pkg.length() >= 2 && plan.entry_pkg[1] == ':') {
+        plan.entry_pkg
+      } else {
+        join_path(plan.project_dir, plan.entry_pkg)
+      }
+      if @CoreFfi.fs_is_file(direct_path) {
+        return {
+          ok: true,
+          target: plan.target,
+          artifact_path: direct_path,
+          target_dir,
+          exit_code: 0,
+          stdout: "",
+          stderr: "",
+          error_msg: "",
+          elapsed_ms: @CoreFfi.monotonic_ms() - t0,
+        }
+      }
+    }
     let args : Array[String] = ["build"]
     if plan.release {
       args.push("--release")
@@ -1418,7 +1484,7 @@ pub async fn execute_build(
           }
       }
     }
-    Web => ("", "", "", "")
+    Web | Workerd | Node | Bun | Hermes | Tsn => ("", "", "", "")
   }
 
   let use_host_msvc = @async.platform is Windows &&

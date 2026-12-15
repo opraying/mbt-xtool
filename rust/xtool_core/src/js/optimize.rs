@@ -1,0 +1,1098 @@
+//! Oxc-based AST post-processing pipeline for MoonBit-generated JavaScript.
+//!
+//! MoonBit's `--target js` output contains several codegen patterns that cause
+//! severe performance cliffs on Hermes (and suboptimal storage/code quality on
+//! V8/workerd/Node and JSC/Bun):
+//!
+//! 1. `blit_memmove`: `FixedArray.unsafe_blit` defaults to a reverse loop when
+//!    `dst !== src` (every `new Array(n)` growth), triggering O(N^2) left-expansion
+//!    in Hermes `ArrayStorage::resizeLeft` and holey arrays on V8/JSC. Rewrites to
+//!    standard forward-first `memmove` direction with O(1) hoisted bounds check.
+//! 2. `oob_hoist`: Hoists `$oob()` out of hot value ternary expressions into cold
+//!    `if (...) { ... } else { $oob(); }` branches.
+//! 3. `bigint_dead_divzero`: Eliminates unreachable constant division-by-zero
+//!    guards such as `if (2147483647n === 0n) { $panic(); }`.
+//! 4. `bigint_wrap_fold`: Folds constant `BigInt.asUintN(64, <lit>)` / `asIntN`,
+//!    collapses idempotent nested 64-bit wraps, and strips redundant inner 64-bit
+//!    wraps inside modular `+`/`-`/`&`/`|`/`^` (and depth-1 `*`) expressions
+//!    enclosed by an outer 64-bit wrap.
+//! 5. `bigint_const_hoist`: Hoists `BigInt` literals (and negated BigInt literals)
+//!    out of loops into top-level `const __mx_bi_N = ...;` bindings, avoiding
+//!    per-iteration `LoadConstBigInt` heap allocations on Hermes.
+//! 6. `lower_esm_script`: Strips ESM `export`s and wraps in a single IIFE for
+//!    Hermes (`hermesc`).
+//! 7. `minify`: Runs `oxc_minifier` + `oxc_codegen` after all MoonBit-JS passes.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{
+    AssignmentOperator, BinaryOperator, CallExpression, Expression, Function, IfStatement,
+    Statement, UnaryOperator,
+};
+use oxc_ast_visit::{walk, Visit};
+use oxc_codegen::{Codegen, CodegenOptions, CommentOptions, LegalComment};
+use oxc_minifier::{
+    CompressOptions, MangleOptions, ManglePropertiesOptions, Minifier, MinifierOptions,
+};
+use oxc_parser::Parser;
+use oxc_span::{GetSpan, SourceType};
+use serde::{Deserialize, Serialize};
+use string_wizard::{Hires, MagicString, SourceMapOptions};
+
+use super::lower_esm::{self, Edit};
+
+/// Target JS runtime profile controlling default post-processing passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum JsRuntime {
+    Web,
+    Workerd,
+    Node,
+    Bun,
+    Hermes,
+    Tsn,
+}
+
+impl JsRuntime {
+    pub fn parse(raw: &str) -> Result<Self, String> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "" | "web" | "browser" => Ok(Self::Web),
+            "workerd" | "cloudflare" | "cf-worker" | "worker" => Ok(Self::Workerd),
+            "node" | "nodejs" => Ok(Self::Node),
+            "bun" => Ok(Self::Bun),
+            "hermes" | "hbc" => Ok(Self::Hermes),
+            "tsn" => Ok(Self::Tsn),
+            other => Err(format!(
+                "unsupported JS runtime '{other}' (expected web, workerd, node, bun, hermes, or tsn)"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Web => "web",
+            Self::Workerd => "workerd",
+            Self::Node => "node",
+            Self::Bun => "bun",
+            Self::Hermes => "hermes",
+            Self::Tsn => "tsn",
+        }
+    }
+}
+
+/// Optional per-pass overrides exposed over JSON FFI / `mx.toml`.
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct JsPassOptions {
+    pub blit_memmove: Option<bool>,
+    pub blit_checked: Option<bool>,
+    pub oob_hoist: Option<bool>,
+    pub string_builder_concat: Option<bool>,
+    pub bigint_dead_divzero: Option<bool>,
+    pub bigint_wrap_fold: Option<bool>,
+    pub bigint_const_hoist: Option<bool>,
+    pub lower_esm_script: Option<bool>,
+    pub minify: Option<bool>,
+    pub mangle_internal_props: Option<bool>,
+    pub sourcemap: Option<bool>,
+}
+
+/// Resolved concrete pass switches for a given `(JsRuntime, release)` pair.
+#[derive(Clone, Debug)]
+pub struct ResolvedPasses {
+    pub blit_memmove: bool,
+    pub blit_checked: bool,
+    pub oob_hoist: bool,
+    pub string_builder_concat: bool,
+    pub bigint_dead_divzero: bool,
+    pub bigint_wrap_fold: bool,
+    pub bigint_const_hoist: bool,
+    pub lower_esm_script: bool,
+    pub minify: bool,
+    pub mangle_internal_props: bool,
+    pub sourcemap: bool,
+}
+
+impl ResolvedPasses {
+    pub fn for_runtime(
+        runtime: JsRuntime,
+        release: bool,
+        overrides: Option<&JsPassOptions>,
+    ) -> Self {
+        let mut passes = match runtime {
+            JsRuntime::Hermes => Self {
+                blit_memmove: true,
+                blit_checked: true,
+                oob_hoist: true,
+                string_builder_concat: true,
+                bigint_dead_divzero: true,
+                bigint_wrap_fold: true,
+                bigint_const_hoist: true,
+                lower_esm_script: true,
+                minify: release,
+                mangle_internal_props: release,
+                sourcemap: false,
+            },
+            JsRuntime::Tsn => Self {
+                blit_memmove: true,
+                blit_checked: true,
+                oob_hoist: true,
+                string_builder_concat: true,
+                bigint_dead_divzero: true,
+                bigint_wrap_fold: true,
+                bigint_const_hoist: false,
+                lower_esm_script: false,
+                minify: false,
+                mangle_internal_props: false,
+                sourcemap: false,
+            },
+            JsRuntime::Web | JsRuntime::Workerd | JsRuntime::Node | JsRuntime::Bun => Self {
+                blit_memmove: true,
+                blit_checked: true,
+                oob_hoist: true,
+                string_builder_concat: true,
+                bigint_dead_divzero: true,
+                bigint_wrap_fold: true,
+                bigint_const_hoist: false,
+                lower_esm_script: false,
+                minify: release,
+                mangle_internal_props: release,
+                sourcemap: false,
+            },
+        };
+        if let Some(ov) = overrides {
+            if let Some(v) = ov.blit_memmove {
+                passes.blit_memmove = v;
+            }
+            if let Some(v) = ov.blit_checked {
+                passes.blit_checked = v;
+            }
+            if let Some(v) = ov.oob_hoist {
+                passes.oob_hoist = v;
+            }
+            if let Some(v) = ov.string_builder_concat {
+                passes.string_builder_concat = v;
+            }
+            if let Some(v) = ov.bigint_dead_divzero {
+                passes.bigint_dead_divzero = v;
+            }
+            if let Some(v) = ov.bigint_wrap_fold {
+                passes.bigint_wrap_fold = v;
+            }
+            if let Some(v) = ov.bigint_const_hoist {
+                passes.bigint_const_hoist = v;
+            }
+            if let Some(v) = ov.lower_esm_script {
+                passes.lower_esm_script = v;
+            }
+            if let Some(v) = ov.minify {
+                passes.minify = v;
+            }
+            if let Some(v) = ov.mangle_internal_props {
+                passes.mangle_internal_props = v;
+            }
+            if let Some(v) = ov.sourcemap {
+                passes.sourcemap = v;
+            }
+        }
+        passes
+    }
+}
+
+/// Statistics emitted by the MoonBit-JS Oxc optimization pipeline.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OptimizeStats {
+    pub blit_rewritten: usize,
+    pub oob_hoisted: usize,
+    pub string_builder_rewritten: usize,
+    pub bigint_divzero_pruned: usize,
+    pub bigint_wraps_folded: usize,
+    pub bigint_consts_hoisted: usize,
+    pub esm_lowered: bool,
+    pub minified: bool,
+}
+
+impl OptimizeStats {
+    pub fn merge_from(&mut self, other: &Self) {
+        self.blit_rewritten += other.blit_rewritten;
+        self.oob_hoisted += other.oob_hoisted;
+        self.string_builder_rewritten += other.string_builder_rewritten;
+        self.bigint_divzero_pruned += other.bigint_divzero_pruned;
+        self.bigint_wraps_folded += other.bigint_wraps_folded;
+        self.bigint_consts_hoisted += other.bigint_consts_hoisted;
+        self.esm_lowered = self.esm_lowered || other.esm_lowered;
+        self.minified = self.minified || other.minified;
+    }
+}
+
+/// Output of `optimize_source`.
+pub struct OptimizedOutput {
+    pub code: String,
+    pub map: Option<String>,
+    pub stats: OptimizeStats,
+}
+
+fn source_type_for(filename: &str) -> SourceType {
+    SourceType::from_path(filename).unwrap_or_else(|_| SourceType::mjs())
+}
+
+fn apply_edits(source: &str, mut edits: Vec<Edit>) -> Result<String, String> {
+    if edits.is_empty() {
+        return Ok(source.to_owned());
+    }
+    edits.sort_by_key(|e| (e.start, e.end));
+    let mut ms = MagicString::new(source);
+    let mut last_end = 0u32;
+    for edit in edits {
+        if edit.start < last_end {
+            continue;
+        }
+        if edit.text.is_empty() {
+            ms.remove(edit.start, edit.end)
+                .map_err(|e| format!("js optimize: remove edit failed: {e}"))?;
+        } else {
+            ms.update(edit.start, edit.end, edit.text)
+                .map_err(|e| format!("js optimize: update edit failed: {e}"))?;
+        }
+        last_end = edit.end;
+    }
+    Ok(ms.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Sub-pass A: blit_memmove + oob_hoist + bigint_dead_divzero
+// ---------------------------------------------------------------------------
+
+fn is_oob_call(expr: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = expr.without_parentheses() else {
+        return false;
+    };
+    call.arguments.is_empty() && call.callee.is_specific_id("$oob")
+}
+
+fn is_panic_call(expr: &Expression<'_>) -> bool {
+    let Expression::CallExpression(call) = expr.without_parentheses() else {
+        return false;
+    };
+    call.callee.is_specific_id("$panic")
+}
+
+fn is_moonbit_blit_fn(func: &Function<'_>) -> bool {
+    let Some(id) = &func.id else {
+        return false;
+    };
+    let name = id.name.as_str();
+    if !name.starts_with("_M0MPC15array10FixedArray12unsafe__blit") {
+        return false;
+    }
+    let params = &func.params.items;
+    if params.len() != 5 {
+        return false;
+    }
+    // Verify expected parameter binding identifiers so our generated body matches exact names.
+    params
+        .iter()
+        .all(|p| p.pattern.get_binding_identifier().is_some())
+}
+
+fn render_blit_body(func: &Function<'_>, checked: bool) -> Option<String> {
+    let names: Vec<&str> = func
+        .params
+        .items
+        .iter()
+        .map(|p| p.pattern.get_binding_identifier().map(|id| id.name.as_str()))
+        .collect::<Option<Vec<_>>>()?;
+    let [dst, dst_off, src, src_off, len] = names.as_slice() else {
+        return None;
+    };
+    let guard = if checked {
+        format!(
+            "\n  if ({len} > 0 && ({dst_off} < 0 || {src_off} < 0 || {dst_off} + {len} > {dst}.length || {src_off} + {len} > {src}.length)) {{\n    $oob();\n  }}"
+        )
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "{guard}\n  if ({dst} === {src} && {dst_off} > {src_off} && {dst_off} < {src_off} + {len}) {{\n    for (let i = {len} - 1; i >= 0; i--) {{\n      {dst}[{dst_off} + i] = {src}[{src_off} + i];\n    }}\n  }} else {{\n    for (let i = 0; i < {len}; i++) {{\n      {dst}[{dst_off} + i] = {src}[{src_off} + i];\n    }}\n  }}\n"
+    ))
+}
+
+/// Parses a JS BigInt literal (decimal, hex, octal, binary, with optional `_` separators).
+fn parse_bigint_literal(raw: &str) -> Option<i128> {
+    let s = raw.trim().strip_suffix('n')?;
+    let cleaned: String = s.chars().filter(|&c| c != '_').collect();
+    if let Some(hex) = cleaned
+        .strip_prefix("0x")
+        .or_else(|| cleaned.strip_prefix("0X"))
+    {
+        i128::from_str_radix(hex, 16).ok()
+    } else if let Some(bin) = cleaned
+        .strip_prefix("0b")
+        .or_else(|| cleaned.strip_prefix("0B"))
+    {
+        i128::from_str_radix(bin, 2).ok()
+    } else if let Some(oct) = cleaned
+        .strip_prefix("0o")
+        .or_else(|| cleaned.strip_prefix("0O"))
+    {
+        i128::from_str_radix(oct, 8).ok()
+    } else {
+        cleaned.parse::<i128>().ok()
+    }
+}
+
+fn eval_const_bigint(expr: &Expression<'_>, source: &str) -> Option<i128> {
+    match expr.without_parentheses() {
+        Expression::BigIntLiteral(lit) => parse_bigint_literal(lit.span.source_text(source)),
+        Expression::UnaryExpression(u) => match u.operator {
+            UnaryOperator::UnaryNegation => eval_const_bigint(&u.argument, source)?.checked_neg(),
+            UnaryOperator::UnaryPlus => eval_const_bigint(&u.argument, source),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn is_dead_bigint_divzero_if(stmt: &IfStatement<'_>, source: &str) -> bool {
+    if stmt.alternate.is_some() {
+        return false;
+    }
+    let Expression::BinaryExpression(bin) = stmt.test.without_parentheses() else {
+        return false;
+    };
+    if bin.operator != BinaryOperator::StrictEquality {
+        return false;
+    }
+    let (Some(lhs), Some(rhs)) = (
+        eval_const_bigint(&bin.left, source),
+        eval_const_bigint(&bin.right, source),
+    ) else {
+        return false;
+    };
+    if lhs == rhs {
+        return false;
+    }
+    // Confirm the consequent only calls `$panic(...)` (with optional single statement block).
+    match &stmt.consequent {
+        Statement::ExpressionStatement(es) => is_panic_call(&es.expression),
+        Statement::BlockStatement(block) if block.body.len() == 1 => {
+            matches!(&block.body[0], Statement::ExpressionStatement(es) if is_panic_call(&es.expression))
+        }
+        _ => false,
+    }
+}
+
+struct StructuralPass<'s> {
+    source: &'s str,
+    passes: &'s ResolvedPasses,
+    edits: Vec<Edit>,
+    stats: &'s mut OptimizeStats,
+}
+
+impl<'a> Visit<'a> for StructuralPass<'_> {
+    fn visit_function(&mut self, func: &Function<'a>, flags: oxc_semantic::ScopeFlags) {
+        if self.passes.blit_memmove && is_moonbit_blit_fn(func) {
+            if let (Some(body), Some(replacement)) =
+                (&func.body, render_blit_body(func, self.passes.blit_checked))
+            {
+                self.edits.push(Edit {
+                    start: body.span.start + 1,
+                    end: body.span.end - 1,
+                    text: replacement,
+                });
+                self.stats.blit_rewritten += 1;
+                return;
+            }
+        }
+        walk::walk_function(self, func, flags);
+    }
+
+    fn visit_assignment_expression(&mut self, assign: &oxc_ast::ast::AssignmentExpression<'a>) {
+        // Rewrite MoonBit StringBuilder template concat:
+        //   `sb.val = `${sb.val}${rhs}``  ->  `sb.val += rhs`
+        if self.passes.string_builder_concat && assign.operator == AssignmentOperator::Assign {
+            if let Some(member) = assign.left.as_member_expression() {
+                if let Expression::Identifier(lhs_id) = member.object().without_parentheses() {
+                    if member.static_property_name().is_some_and(|n| n == "val") {
+                        if let Expression::TemplateLiteral(tpl) = assign.right.without_parentheses()
+                        {
+                            if tpl.expressions.len() == 2
+                                && tpl.quasis.len() == 3
+                                && tpl.quasis.iter().all(|q| q.value.raw.is_empty())
+                            {
+                                if let Some(first_mem) = tpl.expressions[0].as_member_expression() {
+                                    if let Expression::Identifier(first_id) =
+                                        first_mem.object().without_parentheses()
+                                    {
+                                        if first_mem
+                                            .static_property_name()
+                                            .is_some_and(|n| n == "val")
+                                            && first_id.name == lhs_id.name
+                                        {
+                                            let rhs_src =
+                                                tpl.expressions[1].span().source_text(self.source);
+                                            self.edits.push(Edit {
+                                                start: assign.span.start,
+                                                end: assign.span.end,
+                                                text: format!("{}.val += ({rhs_src})", lhs_id.name),
+                                            });
+                                            self.stats.string_builder_rewritten += 1;
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk::walk_assignment_expression(self, assign);
+    }
+
+    fn visit_if_statement(&mut self, stmt: &IfStatement<'a>) {
+        if self.passes.bigint_dead_divzero && is_dead_bigint_divzero_if(stmt, self.source) {
+            self.edits.push(Edit {
+                start: stmt.span.start,
+                end: stmt.span.end,
+                text: String::new(),
+            });
+            self.stats.bigint_divzero_pruned += 1;
+            return;
+        }
+        if self.passes.oob_hoist {
+            if let Statement::BlockStatement(cons) = &stmt.consequent {
+                if cons.body.len() == 1 {
+                    if let Statement::ExpressionStatement(es) = &cons.body[0] {
+                        if let Expression::AssignmentExpression(assign) = &es.expression {
+                            if assign.operator == AssignmentOperator::Assign {
+                                if let Expression::ConditionalExpression(cond) =
+                                    assign.right.without_parentheses()
+                                {
+                                    if is_oob_call(&cond.alternate) {
+                                        let alt_ok = match &stmt.alternate {
+                                            None => true,
+                                            Some(Statement::BlockStatement(b))
+                                                if b.body.len() == 1 =>
+                                            {
+                                                matches!(
+                                                    &b.body[0],
+                                                    Statement::ExpressionStatement(aes)
+                                                        if is_oob_call(&aes.expression)
+                                                )
+                                            }
+                                            Some(Statement::ExpressionStatement(aes)) => {
+                                                is_oob_call(&aes.expression)
+                                            }
+                                            _ => false,
+                                        };
+                                        if alt_ok {
+                                            let test_src = stmt.test.span().source_text(self.source);
+                                            let rhs_test_src =
+                                                cond.test.span().source_text(self.source);
+                                            let lhs_src =
+                                                assign.left.span().source_text(self.source);
+                                            let val_src =
+                                                cond.consequent.span().source_text(self.source);
+                                            let replacement = format!(
+                                                "if (({test_src}) && ({rhs_test_src})) {{\n  {lhs_src} = {val_src};\n}} else {{\n  $oob();\n}}"
+                                            );
+                                            self.edits.push(Edit {
+                                                start: stmt.span.start,
+                                                end: stmt.span.end,
+                                                text: replacement,
+                                            });
+                                            self.stats.oob_hoisted += 1;
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk::walk_if_statement(self, stmt);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sub-pass B: bigint_wrap_fold
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BigIntWrapKind {
+    Uint64,
+    Int64,
+}
+
+impl BigIntWrapKind {
+    fn fn_name(self) -> &'static str {
+        match self {
+            Self::Uint64 => "BigInt.asUintN",
+            Self::Int64 => "BigInt.asIntN",
+        }
+    }
+
+    fn fold_const(self, val: i128) -> String {
+        match self {
+            Self::Uint64 => format!("{}n", val as u64),
+            Self::Int64 => format!("{}n", val as i64),
+        }
+    }
+}
+
+fn match_bigint_wrap64<'a, 'b>(call: &'b CallExpression<'a>) -> Option<(BigIntWrapKind, &'b Expression<'a>)> {
+    if call.arguments.len() != 2 {
+        return None;
+    }
+    let kind = if call.callee.is_specific_member_access("BigInt", "asUintN") {
+        BigIntWrapKind::Uint64
+    } else if call.callee.is_specific_member_access("BigInt", "asIntN") {
+        BigIntWrapKind::Int64
+    } else {
+        return None;
+    };
+    let bits_expr = call.arguments[0].as_expression()?.without_parentheses();
+    let Expression::NumericLiteral(bits) = bits_expr else {
+        return None;
+    };
+    if bits.value != 64.0 {
+        return None;
+    }
+    let arg = call.arguments[1].as_expression()?;
+    Some((kind, arg))
+}
+
+/// Returns true when an expression is syntactically guaranteed to produce a JS BigInt
+/// (so stripping a redundant inner `BigInt.asUintN/asIntN(64, ...)` cannot turn a
+/// Number/String conversion into a TypeError).
+fn is_guaranteed_bigint(expr: &Expression<'_>) -> bool {
+    match expr.without_parentheses() {
+        Expression::BigIntLiteral(_) => true,
+        Expression::CallExpression(call) => {
+            call.callee.is_specific_id("BigInt") || match_bigint_wrap64(call).is_some()
+        }
+        Expression::UnaryExpression(u) => {
+            matches!(
+                u.operator,
+                UnaryOperator::UnaryNegation | UnaryOperator::BitwiseNot
+            ) && is_guaranteed_bigint(&u.argument)
+        }
+        Expression::BinaryExpression(b) => {
+            matches!(
+                b.operator,
+                BinaryOperator::Addition
+                    | BinaryOperator::Subtraction
+                    | BinaryOperator::Multiplication
+                    | BinaryOperator::Division
+                    | BinaryOperator::Remainder
+                    | BinaryOperator::BitwiseAnd
+                    | BinaryOperator::BitwiseOR
+                    | BinaryOperator::BitwiseXOR
+                    | BinaryOperator::ShiftLeft
+                    | BinaryOperator::ShiftRight
+            ) && (is_guaranteed_bigint(&b.left) || is_guaranteed_bigint(&b.right))
+        }
+        _ => false,
+    }
+}
+
+/// Renders an expression inside a modular 2^64 context (or outside one), folding
+/// redundant `BigInt.asUintN(64, ...)` / `BigInt.asIntN(64, ...)` calls bottom-up.
+///
+/// Soundness invariants:
+/// - `BigInt.asUintN(64, <const>)` and `BigInt.asIntN(64, <const>)` always fold to
+///   exact 64-bit two's complement BigInt literals.
+/// - `BigInt.as*N(64, BigInt.as*N(64, e))` collapses to the outer wrap for ALL JS
+///   values `e` (both `asUintN` and `asIntN` depend solely on `ToBigInt(e) mod 2^64`).
+/// - Inside an outer 64-bit wrap (`in_mod64 == true`), inner 64-bit wraps on operands
+///   of `+`, `-`, `&`, `|`, `^` (and at most 1 level of `*` so intermediate bit width
+///   stays bounded to <= 128 bits) are dropped ONLY when the wrapped inner expression
+///   is guaranteed to already be a `BigInt` (`is_guaranteed_bigint`).
+fn render_bigint_expr(
+    expr: &Expression<'_>,
+    source: &str,
+    in_mod64: bool,
+    mul_depth: u8,
+    folded_count: &mut usize,
+) -> (String, bool) {
+    let inner = expr.without_parentheses();
+    if let Expression::CallExpression(call) = inner {
+        if let Some((kind, arg)) = match_bigint_wrap64(call) {
+            if let Some(const_val) = eval_const_bigint(arg, source) {
+                *folded_count += 1;
+                return (kind.fold_const(const_val), true);
+            }
+            // Strip directly nested wraps `as*N(64, as*N(64, x))` first.
+            let mut cur = arg.without_parentheses();
+            let mut stripped_direct = 0usize;
+            while let Expression::CallExpression(inner_call) = cur {
+                if let Some((_, next_arg)) = match_bigint_wrap64(inner_call) {
+                    cur = next_arg.without_parentheses();
+                    stripped_direct += 1;
+                } else {
+                    break;
+                }
+            }
+            if let Some(const_val) = eval_const_bigint(cur, source) {
+                *folded_count += stripped_direct + 1;
+                return (kind.fold_const(const_val), true);
+            }
+            if in_mod64 && is_guaranteed_bigint(cur) {
+                *folded_count += stripped_direct + 1;
+                let (rendered, _) = render_bigint_expr(cur, source, true, mul_depth, folded_count);
+                return (format!("({rendered})"), true);
+            }
+            *folded_count += stripped_direct;
+            let (rendered_arg, child_changed) =
+                render_bigint_expr(cur, source, true, 0, folded_count);
+            if stripped_direct > 0 || child_changed {
+                return (format!("{}(64, {rendered_arg})", kind.fn_name()), true);
+            }
+            return (expr.span().source_text(source).to_owned(), false);
+        }
+    }
+
+    if let Expression::BinaryExpression(bin) = inner {
+        let is_ring_op = matches!(
+            bin.operator,
+            BinaryOperator::Addition
+                | BinaryOperator::Subtraction
+                | BinaryOperator::BitwiseAnd
+                | BinaryOperator::BitwiseOR
+                | BinaryOperator::BitwiseXOR
+        );
+        let is_mul = bin.operator == BinaryOperator::Multiplication;
+        let child_in_mod64 = if in_mod64 && is_ring_op {
+            true
+        } else if in_mod64 && is_mul && mul_depth == 0 {
+            true
+        } else {
+            false
+        };
+        let next_mul_depth = if is_mul { mul_depth.saturating_add(1) } else { mul_depth };
+
+        let (lhs_str, lhs_changed) =
+            render_bigint_expr(&bin.left, source, child_in_mod64, next_mul_depth, folded_count);
+        let (rhs_str, rhs_changed) =
+            render_bigint_expr(&bin.right, source, child_in_mod64, next_mul_depth, folded_count);
+        if lhs_changed || rhs_changed {
+            return (
+                format!("{lhs_str} {} {rhs_str}", bin.operator.as_str()),
+                true,
+            );
+        }
+    }
+
+    (expr.span().source_text(source).to_owned(), false)
+}
+
+struct BigIntFoldPass<'s> {
+    source: &'s str,
+    edits: Vec<Edit>,
+    stats: &'s mut OptimizeStats,
+}
+
+impl<'a> Visit<'a> for BigIntFoldPass<'_> {
+    fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+        if match_bigint_wrap64(call).is_some() {
+            let mut folded = 0usize;
+            let expr_span = call.span;
+            // Construct an Expression reference by inspecting this call directly via helper.
+            let (rendered, changed) =
+                render_top_bigint_wrap(call, self.source, &mut folded);
+            if changed {
+                self.edits.push(Edit {
+                    start: expr_span.start,
+                    end: expr_span.end,
+                    text: rendered,
+                });
+                self.stats.bigint_wraps_folded += folded;
+                return;
+            }
+        }
+        walk::walk_call_expression(self, call);
+    }
+}
+
+fn render_top_bigint_wrap(
+    call: &CallExpression<'_>,
+    source: &str,
+    folded_count: &mut usize,
+) -> (String, bool) {
+    let Some((kind, arg)) = match_bigint_wrap64(call) else {
+        return (call.span.source_text(source).to_owned(), false);
+    };
+    if let Some(const_val) = eval_const_bigint(arg, source) {
+        *folded_count += 1;
+        return (kind.fold_const(const_val), true);
+    }
+    let mut cur = arg.without_parentheses();
+    let mut stripped_direct = 0usize;
+    while let Expression::CallExpression(inner_call) = cur {
+        if let Some((_, next_arg)) = match_bigint_wrap64(inner_call) {
+            cur = next_arg.without_parentheses();
+            stripped_direct += 1;
+        } else {
+            break;
+        }
+    }
+    if let Some(const_val) = eval_const_bigint(cur, source) {
+        *folded_count += stripped_direct + 1;
+        return (kind.fold_const(const_val), true);
+    }
+    *folded_count += stripped_direct;
+    let (rendered_arg, child_changed) = render_bigint_expr(cur, source, true, 0, folded_count);
+    if stripped_direct > 0 || child_changed {
+        (format!("{}(64, {rendered_arg})", kind.fn_name()), true)
+    } else {
+        (call.span.source_text(source).to_owned(), false)
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Sub-pass C: bigint_const_hoist (LICM for Hermes LoadConstBigInt)
+// ---------------------------------------------------------------------------
+
+struct BigIntHoistPass<'s> {
+    source: &'s str,
+    loop_depth: usize,
+    /// Map from canonical BigInt source text (e.g. `"48271n"`, `"-1n"`) to hoisted identifier.
+    pool: BTreeMap<String, String>,
+    order: Vec<(String, String)>,
+    edits: Vec<Edit>,
+}
+
+impl<'s> BigIntHoistPass<'s> {
+    fn intern(&mut self, literal_text: &str) -> String {
+        if let Some(existing) = self.pool.get(literal_text) {
+            return existing.clone();
+        }
+        let name = format!("__mx_bi_{}", self.order.len());
+        self.pool.insert(literal_text.to_owned(), name.clone());
+        self.order.push((name.clone(), literal_text.to_owned()));
+        name
+    }
+}
+
+impl<'a> Visit<'a> for BigIntHoistPass<'_> {
+    fn visit_while_statement(&mut self, it: &oxc_ast::ast::WhileStatement<'a>) {
+        self.loop_depth += 1;
+        walk::walk_while_statement(self, it);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_for_statement(&mut self, it: &oxc_ast::ast::ForStatement<'a>) {
+        self.loop_depth += 1;
+        walk::walk_for_statement(self, it);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_do_while_statement(&mut self, it: &oxc_ast::ast::DoWhileStatement<'a>) {
+        self.loop_depth += 1;
+        walk::walk_do_while_statement(self, it);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_for_in_statement(&mut self, it: &oxc_ast::ast::ForInStatement<'a>) {
+        self.loop_depth += 1;
+        walk::walk_for_in_statement(self, it);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_for_of_statement(&mut self, it: &oxc_ast::ast::ForOfStatement<'a>) {
+        self.loop_depth += 1;
+        walk::walk_for_of_statement(self, it);
+        self.loop_depth -= 1;
+    }
+
+    fn visit_expression(&mut self, expr: &Expression<'a>) {
+        if self.loop_depth > 0 {
+            if let Expression::UnaryExpression(u) = expr {
+                if u.operator == UnaryOperator::UnaryNegation {
+                    if let Expression::BigIntLiteral(lit) = u.argument.without_parentheses() {
+                        let raw = format!("-{}", lit.span.source_text(self.source));
+                        let name = self.intern(&raw);
+                        self.edits.push(Edit {
+                            start: u.span.start,
+                            end: u.span.end,
+                            text: name,
+                        });
+                        return;
+                    }
+                }
+            }
+            if let Expression::BigIntLiteral(lit) = expr {
+                let raw = lit.span.source_text(self.source);
+                let name = self.intern(raw);
+                self.edits.push(Edit {
+                    start: lit.span.start,
+                    end: lit.span.end,
+                    text: name,
+                });
+                return;
+            }
+        }
+        walk::walk_expression(self, expr);
+    }
+}
+
+fn run_bigint_const_hoist(source: &str, filename: &str, stats: &mut OptimizeStats) -> Result<String, String> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type_for(filename)).parse();
+    if let Some(err) = parsed.diagnostics.errors().next() {
+        return Err(format!("js optimize (bigint_const_hoist): {err}"));
+    }
+    let mut pass = BigIntHoistPass {
+        source,
+        loop_depth: 0,
+        pool: BTreeMap::new(),
+        order: Vec::new(),
+        edits: Vec::new(),
+    };
+    pass.visit_program(&parsed.program);
+    if pass.edits.is_empty() {
+        return Ok(source.to_owned());
+    }
+    stats.bigint_consts_hoisted += pass.order.len();
+
+    // Find insertion offset:
+    // - If the entire program is a single IIFE `(function(){ ... })();` or `(() => { ... })();`,
+    //   hoist inside the IIFE body so bindings stay function-scoped (no global pollution and
+    //   faster Hermes environment-slot lookup than global property access).
+    // - Otherwise insert right after any directives and top-level `import` declarations.
+    let mut insert_at = 0u32;
+    let mut inside_iife = false;
+    if let [Statement::ExpressionStatement(es)] = parsed.program.body.as_slice() {
+        if let Expression::CallExpression(call) = es.expression.without_parentheses() {
+            match call.callee.without_parentheses() {
+                Expression::FunctionExpression(f) => {
+                    if let Some(body) = &f.body {
+                        insert_at = body.span.start + 1;
+                        inside_iife = true;
+                    }
+                }
+                Expression::ArrowFunctionExpression(a) if a.get_expression().is_none() => {
+                    insert_at = a.body.span().start + 1;
+                    inside_iife = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !inside_iife {
+        for dir in &parsed.program.directives {
+            insert_at = insert_at.max(dir.span.end);
+        }
+        for stmt in &parsed.program.body {
+            if matches!(stmt, Statement::ImportDeclaration(_)) {
+                insert_at = insert_at.max(stmt.span().end);
+            } else {
+                break;
+            }
+        }
+    }
+
+    let mut decls = String::new();
+    if insert_at > 0 && !inside_iife {
+        decls.push('\n');
+    }
+    for (name, lit) in &pass.order {
+        decls.push_str(&format!("const {name}={lit};"));
+    }
+    if !inside_iife {
+        decls.push('\n');
+    }
+
+    let mut ms = MagicString::new(source);
+    if insert_at == 0 {
+        ms.prepend(decls);
+    } else {
+        ms.append_right(insert_at, decls)
+            .map_err(|e| format!("js optimize (bigint_const_hoist): {e}"))?;
+    }
+    pass.edits.sort_by_key(|e| (e.start, e.end));
+    let mut last_end = 0u32;
+    for edit in pass.edits {
+        if edit.start < last_end {
+            continue;
+        }
+        ms.update(edit.start, edit.end, edit.text)
+            .map_err(|e| format!("js optimize (bigint_const_hoist): {e}"))?;
+        last_end = edit.end;
+    }
+    Ok(ms.to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Sub-pass E: Oxc Minifier + Codegen
+// ---------------------------------------------------------------------------
+
+const MOONBIT_INTERNAL_PROP_PATTERN: &str = r"^(?:\$tag|capacity_mask|method_table|method_\d+)$";
+
+fn run_oxc_minify(
+    source: &str,
+    filename: &str,
+    emit_sourcemap: bool,
+    mangle_top_level: bool,
+    mangle_internal_props: bool,
+) -> Result<(String, Option<String>), String> {
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type_for(filename)).parse();
+    if let Some(err) = parsed.diagnostics.errors().next() {
+        return Err(format!("js minify parse error: {err}"));
+    }
+    let mut program = parsed.program;
+    let mangle_properties = if mangle_internal_props {
+        Some(
+            ManglePropertiesOptions::from_pattern(MOONBIT_INTERNAL_PROP_PATTERN)
+                .map_err(|e| format!("js minify property pattern error: {e}"))?,
+        )
+    } else {
+        None
+    };
+    let minifier_opts = MinifierOptions {
+        mangle: Some(MangleOptions {
+            top_level: Some(mangle_top_level),
+            ..MangleOptions::default()
+        }),
+        compress: Some(CompressOptions::default()),
+        mangle_properties,
+    };
+    let minifier_ret = Minifier::new(minifier_opts).minify(&allocator, &mut program);
+    let mut codegen = Codegen::new().with_options(CodegenOptions {
+        minify: true,
+        comments: CommentOptions {
+            normal: false,
+            jsdoc: false,
+            annotation: false,
+            legal: LegalComment::None,
+        },
+        source_map_path: emit_sourcemap.then(|| std::path::PathBuf::from(filename)),
+        ..CodegenOptions::default()
+    });
+    if let Some(scoping) = minifier_ret.scoping {
+        codegen = codegen.with_scoping(Some(scoping));
+    }
+    let built = codegen.build(&program);
+    let map = built.map.map(|m| m.to_json_string());
+    Ok((built.code, map))
+}
+
+// ---------------------------------------------------------------------------
+// Public entry point
+// ---------------------------------------------------------------------------
+
+/// Runs the MoonBit-JS Oxc AST optimization pipeline on `source`.
+pub fn optimize_source(
+    source: &str,
+    filename: &str,
+    passes: &ResolvedPasses,
+) -> Result<OptimizedOutput, String> {
+    let mut stats = OptimizeStats::default();
+    let mut current = source.to_owned();
+
+    // Sub-pass A: blit_memmove + oob_hoist + string_builder_concat + bigint_dead_divzero
+    if passes.blit_memmove
+        || passes.oob_hoist
+        || passes.string_builder_concat
+        || passes.bigint_dead_divzero
+    {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, &current, source_type_for(filename)).parse();
+        if let Some(err) = parsed.diagnostics.errors().next() {
+            return Err(format!("js optimize parse error: {err}"));
+        }
+        let mut structural = StructuralPass {
+            source: &current,
+            passes,
+            edits: Vec::new(),
+            stats: &mut stats,
+        };
+        structural.visit_program(&parsed.program);
+        let edits = structural.edits;
+        current = apply_edits(&current, edits)?;
+    }
+
+    // Sub-pass B: bigint_wrap_fold
+    if passes.bigint_wrap_fold {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, &current, source_type_for(filename)).parse();
+        if let Some(err) = parsed.diagnostics.errors().next() {
+            return Err(format!("js optimize (bigint_wrap_fold) parse error: {err}"));
+        }
+        let mut fold_pass = BigIntFoldPass {
+            source: &current,
+            edits: Vec::new(),
+            stats: &mut stats,
+        };
+        fold_pass.visit_program(&parsed.program);
+        let edits = fold_pass.edits;
+        current = apply_edits(&current, edits)?;
+    }
+
+    // Sub-pass C: lower_esm_script
+    let mut final_map: Option<String> = None;
+    if passes.lower_esm_script {
+        let (lowered, sm) = lower_esm::lower(&current, filename)?;
+        current = lowered;
+        stats.esm_lowered = true;
+        if passes.sourcemap && !passes.minify {
+            final_map = Some(sm.to_json_string());
+        }
+    } else if passes.sourcemap && !passes.minify {
+        let mut ms = MagicString::new(&current);
+        let sm = ms.source_map(SourceMapOptions {
+            include_content: false,
+            source: Arc::from(filename),
+            hires: Hires::Boundary,
+        });
+        final_map = Some(sm.to_json_string());
+    }
+
+    // Sub-pass D: minify (with top-level mangling, optional internal-prop mangling & stripped comments)
+    if passes.minify {
+        let (minified, map) = run_oxc_minify(
+            &current,
+            filename,
+            passes.sourcemap,
+            true,
+            passes.mangle_internal_props,
+        )?;
+        current = minified;
+        stats.minified = true;
+        if map.is_some() {
+            final_map = map;
+        }
+    }
+
+    // Sub-pass E: bigint_const_hoist (must run AFTER minify so oxc_minifier does not
+    // inline hoisted `const __mx_bi_N = <lit>;` constants back into hot loops!)
+    if passes.bigint_const_hoist {
+        current = run_bigint_const_hoist(&current, filename, &mut stats)?;
+    }
+
+    // Sanity-check output parses cleanly when modified.
+    if stats.blit_rewritten > 0
+        || stats.oob_hoisted > 0
+        || stats.string_builder_rewritten > 0
+        || stats.bigint_divzero_pruned > 0
+        || stats.bigint_wraps_folded > 0
+        || stats.bigint_consts_hoisted > 0
+    {
+        let allocator = Allocator::default();
+        let recheck = Parser::new(&allocator, &current, source_type_for(filename)).parse();
+        if let Some(err) = recheck.diagnostics.errors().next() {
+            return Err(format!("js optimize emitted invalid JS: {err}"));
+        };
+    }
+
+    Ok(OptimizedOutput {
+        code: current,
+        map: final_map,
+        stats,
+    })
+}
