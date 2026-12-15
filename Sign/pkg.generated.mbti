@@ -14,6 +14,8 @@ pub fn sign_android_apk(apk_path~ : String, keystore_path~ : String, keystore_pa
 
 pub fn sign_apple(AppleSignSpec) -> String raise SignError
 
+pub fn sign_linux_package(LinuxSignSpec) -> String raise SignError
+
 pub fn sign_windows(WindowsSignSpec) -> String raise SignError
 
 pub fn verify_apple(String) -> AppleVerifyReport raise SignError
@@ -71,6 +73,14 @@ pub(all) struct AppleVerifyReport {
   sdk : String
   sdk_warning : String
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct LinuxSignSpec {
+  path : String
+  gpg_key : String?
+  detached : Bool
+}
+pub fn LinuxSignSpec::new(String, gpg_key? : String?, detached? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct WindowsSignSpec {

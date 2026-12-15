@@ -72,6 +72,9 @@ pub(all) struct BuildResult {
   target_dir : String
   artifact_path : String
   error_msg : String
+  stdout : String
+  stderr : String
+  elapsed_ms : Int64
 }
 
 // Type aliases

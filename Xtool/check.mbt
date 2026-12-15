@@ -498,6 +498,56 @@ pub fn XtoolContext::check(
         }
       }
     }
+    let prov_cfg = self.manifest.apple.ios.mobileprovision.trim().to_owned()
+    if !prov_cfg.is_empty() {
+      let abs_prov = if is_abs_path(prov_cfg) {
+        prov_cfg
+      } else {
+        join_path(self.project_dir, prov_cfg)
+      }
+      let raw_prov = @CoreFfi.fs_read_bytes(abs_prov) catch { _ => b"" }
+      if raw_prov.is_empty() {
+        findings.push({
+          severity: "error",
+          category: "ios",
+          message: "apple.ios.mobileprovision file not found: '\{prov_cfg}'",
+          hint: "Check [apple.ios].mobileprovision path in mbt-app.toml",
+        })
+      } else {
+        match
+          (Ok(@Plist.parse_mobileprovision(raw_prov)) catch { e => Err(e) }) {
+          Ok(prof) => {
+            let team_label = if prof.team_ids.is_empty() {
+              prof.team_name
+            } else {
+              prof.team_ids.join(",")
+            }
+            if !prof.matches_bundle_id(self.manifest.app.id) {
+              findings.push({
+                severity: "error",
+                category: "ios",
+                message: "iOS mobileprovision '\{prof.name}' pattern '\{prof.app_id_pattern}' does not match [app].id '\{self.manifest.app.id}'",
+                hint: "Use a provisioning profile matching '\{self.manifest.app.id}' or update [app].id",
+              })
+            } else {
+              findings.push({
+                severity: "ok",
+                category: "ios",
+                message: "iOS mobileprovision '\{prof.name}' verified (team=\{team_label}, pattern=\{prof.app_id_pattern}, expires=\{prof.expiration_date})",
+                hint: "",
+              })
+            }
+          }
+          Err(e) =>
+            findings.push({
+              severity: "error",
+              category: "ios",
+              message: "Invalid CMS/plist in apple.ios.mobileprovision '\{prov_cfg}': \{e}",
+              hint: "Download a valid .mobileprovision from Apple Developer Portal",
+            })
+        }
+      }
+    }
     check_apple_bundle_artifact(
       findings,
       "ios",

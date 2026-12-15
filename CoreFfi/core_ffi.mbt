@@ -33,6 +33,16 @@ extern "C" fn c_xtool_write_stderr(
 extern "C" fn c_xtool_stderr_is_tty() -> Int32 = "mbt_xtool_stderr_is_tty"
 
 ///|
+extern "C" fn c_xtool_stdout_is_tty() -> Int32 = "mbt_xtool_stdout_is_tty"
+
+///|
+extern "C" fn c_xtool_monotonic_ms() -> Int64 = "mbt_xtool_monotonic_ms"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_file_size(buf : Bytes, off : Int32, len : Int32) -> Int64 = "mbt_xtool_file_size"
+
+///|
 /// Writes UTF-8 text directly to `stderr` (keeping `stdout` pipe-clean).
 pub fn write_stderr(text : String) -> Unit {
   let bytes = @utf8.encode(text[:])
@@ -43,6 +53,25 @@ pub fn write_stderr(text : String) -> Unit {
 /// Returns true if `stderr` is attached to an interactive terminal (TTY).
 pub fn stderr_is_tty() -> Bool {
   c_xtool_stderr_is_tty() != 0
+}
+
+///|
+/// Returns true if `stdout` is attached to an interactive terminal (TTY).
+pub fn stdout_is_tty() -> Bool {
+  c_xtool_stdout_is_tty() != 0
+}
+
+///|
+/// Returns monotonic clock timestamp in milliseconds for elapsed step timing.
+pub fn monotonic_ms() -> Int64 {
+  c_xtool_monotonic_ms()
+}
+
+///|
+/// Returns regular file size in bytes, or `-1` if missing or not a regular file.
+pub fn file_size(path : String) -> Int64 {
+  let bytes = @utf8.encode(path[:])
+  c_xtool_file_size(bytes, 0, bytes.length())
 }
 
 ///|

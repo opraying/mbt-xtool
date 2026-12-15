@@ -55,6 +55,9 @@ pub(all) struct BuildResult {
   target_dir : String
   artifact_path : String
   error_msg : String
+  stdout : String
+  stderr : String
+  elapsed_ms : Int64
 }
 
 ///|
@@ -1120,8 +1123,21 @@ fn failed_result(
   target_dir : String,
   exit_code : Int32,
   error_msg : String,
+  stdout~ : String = "",
+  stderr~ : String = "",
+  elapsed_ms~ : Int64 = 0L,
 ) -> BuildResult {
-  { target, ok: false, exit_code, target_dir, artifact_path: "", error_msg, }
+  {
+    target,
+    ok: false,
+    exit_code,
+    target_dir,
+    artifact_path: "",
+    error_msg,
+    stdout,
+    stderr,
+    elapsed_ms,
+  }
 }
 
 ///|
@@ -1132,6 +1148,8 @@ pub async fn execute_build(
   xtool_exe : String,
   quiet~ : Bool = false,
 ) -> BuildResult {
+  let _ = quiet
+  let t0 = @CoreFfi.monotonic_ms()
   if validate_build_plan(plan) is Some(err) {
     return failed_result(plan.target, "", 2, err)
   }
@@ -1158,15 +1176,14 @@ pub async fn execute_build(
     args.push("--target-dir")
     args.push(target_dir)
 
-    let out_stream = if quiet { @process.Collect } else { @process.Inherit }
     let res = @process.run(
       moon_bin,
       args[:],
       extra_env~,
       cwd=plan.project_dir,
       stdin=Inherit,
-      stdout=out_stream,
-      stderr=Inherit,
+      stdout=@process.Collect,
+      stderr=@process.Collect,
       accepted_exit_code=_ => true,
     ) catch {
       err =>
@@ -1175,8 +1192,12 @@ pub async fn execute_build(
           target_dir,
           127,
           "failed to run moon: \{err}",
+          elapsed_ms=@CoreFfi.monotonic_ms() - t0,
         )
     }
+    let out_txt = res.stdout_text() catch { _ => "" }
+    let err_txt = res.stderr_text() catch { _ => "" }
+    let elapsed_ms = @CoreFfi.monotonic_ms() - t0
     let artifact_path = if res.exit_code == 0 {
       find_built_artifact(
         plan.project_dir,
@@ -1189,20 +1210,15 @@ pub async fn execute_build(
       ""
     }
     let ok = res.exit_code == 0 && !artifact_path.is_empty()
+    let combined_detail = (err_txt + "\n" + out_txt).trim().to_owned()
     let error_msg = if ok {
       ""
     } else if res.exit_code == 0 {
       "moon build exited 0 but produced no artifact in '\{target_dir}'"
-    } else if quiet {
-      let detail = res.stdout_text() catch { _ => "" }
-      let t = detail.trim().to_owned()
-      if t.is_empty() {
-        "moon build failed with exit code \{res.exit_code}"
-      } else {
-        "moon build failed with exit code \{res.exit_code}: \{t}"
-      }
-    } else {
+    } else if combined_detail.is_empty() {
       "moon build failed with exit code \{res.exit_code}"
+    } else {
+      "moon build failed with exit code \{res.exit_code}\n\{combined_detail}"
     }
     return {
       target: plan.target,
@@ -1217,6 +1233,9 @@ pub async fn execute_build(
       target_dir,
       artifact_path,
       error_msg,
+      stdout: out_txt,
+      stderr: err_txt,
+      elapsed_ms,
     }
   }
 
@@ -1424,18 +1443,19 @@ pub async fn execute_build(
       "\{plan.project_dir}:\{plan.entry_pkg}:\{target_dir}",
     )
     let manifest_path = join_path(runs_dir, "\{triple_id}-\{manifest_key}.json")
-    @fs.write_text(
-      manifest_path,
-      @Shim.shim_manifest_to_json(manifest),
-      create_mode=CreateOrTruncate,
-    ) catch {
-      err =>
-        return failed_result(
-          plan.target,
-          target_dir,
-          2,
-          "failed to write shim manifest '\{manifest_path}': \{err}",
-        )
+    let manifest_json = @Shim.shim_manifest_to_json(manifest)
+    let prev_json = @CoreFfi.fs_read_text(manifest_path) catch { _ => "" }
+    if prev_json != manifest_json {
+      @fs.write_text(manifest_path, manifest_json, create_mode=CreateOrTruncate) catch {
+        err =>
+          return failed_result(
+            plan.target,
+            target_dir,
+            2,
+            "failed to write shim manifest '\{manifest_path}': \{err}",
+            elapsed_ms=@CoreFfi.monotonic_ms() - t0,
+          )
+      }
     }
 
     let shim_dir = prepare_shim_dir(xtool_exe, triple_id) catch {
@@ -1471,15 +1491,14 @@ pub async fn execute_build(
   args.push("--target-dir")
   args.push(target_dir)
 
-  let out_stream = if quiet { @process.Collect } else { @process.Inherit }
   let res = @process.run(
     moon_bin,
     args[:],
     extra_env~,
     cwd=plan.project_dir,
     stdin=Inherit,
-    stdout=out_stream,
-    stderr=Inherit,
+    stdout=@process.Collect,
+    stderr=@process.Collect,
     accepted_exit_code=_ => true,
   ) catch {
     err =>
@@ -1488,8 +1507,12 @@ pub async fn execute_build(
         target_dir,
         127,
         "failed to run moon: \{err}",
+        elapsed_ms=@CoreFfi.monotonic_ms() - t0,
       )
   }
+  let out_txt = res.stdout_text() catch { _ => "" }
+  let err_txt = res.stderr_text() catch { _ => "" }
+  let elapsed_ms = @CoreFfi.monotonic_ms() - t0
 
   let is_android = plan.target is (AndroidArm64 | AndroidX86_64)
   let mut artifact_path = if res.exit_code == 0 {
@@ -1511,25 +1534,28 @@ pub async fn execute_build(
       plan.stub_libs,
     )
     if !link_ok {
-      return failed_result(plan.target, target_dir, 1, link_err)
+      return failed_result(
+        plan.target,
+        target_dir,
+        1,
+        link_err,
+        stdout=out_txt,
+        stderr=err_txt,
+        elapsed_ms~,
+      )
     }
     artifact_path = linked_so
   }
   let ok = res.exit_code == 0 && !artifact_path.is_empty()
+  let combined_detail = (err_txt + "\n" + out_txt).trim().to_owned()
   let error_msg = if ok {
     ""
   } else if res.exit_code == 0 {
     "moon build exited 0 but produced no artifact in '\{target_dir}'"
-  } else if quiet {
-    let detail = res.stdout_text() catch { _ => "" }
-    let t = detail.trim().to_owned()
-    if t.is_empty() {
-      "moon build failed with exit code \{res.exit_code}"
-    } else {
-      "moon build failed with exit code \{res.exit_code}: \{t}"
-    }
-  } else {
+  } else if combined_detail.is_empty() {
     "moon build failed with exit code \{res.exit_code}"
+  } else {
+    "moon build failed with exit code \{res.exit_code}\n\{combined_detail}"
   }
   {
     target: plan.target,
@@ -1544,5 +1570,8 @@ pub async fn execute_build(
     target_dir,
     artifact_path,
     error_msg,
+    stdout: out_txt,
+    stderr: err_txt,
+    elapsed_ms,
   }
 }

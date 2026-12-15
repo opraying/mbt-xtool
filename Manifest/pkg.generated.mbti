@@ -90,6 +90,7 @@ pub(all) struct AppleIosSection {
   entitlements : Map[String, TomlValue]
   info_plist : Map[String, TomlValue]
   info_plist_merge : String
+  mobileprovision : String
 }
 
 #derive(Eq, @debug.Debug)

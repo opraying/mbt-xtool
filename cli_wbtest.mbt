@@ -150,3 +150,51 @@ test "argparse CLI parses --variant, --notarize, and --win Authenticode options"
   assert_eq(m_flag(wsub, "win"), true)
   assert_eq(m_opts(wsub, "tsa"), ["http://tsa1", "http://tsa2"])
 }
+
+///|
+test "CLI formatter helpers and new sdk/sign subcommands work cleanly" {
+  assert_eq(format_duration_ms(84L), "84ms")
+  assert_eq(format_duration_ms(1420L), "1.42s")
+  assert_eq(format_duration_ms(78_000L), "1m 18s")
+  assert_eq(format_bytes(512L), "512 B")
+  assert_eq(format_bytes(2048L), "2.0 KB")
+  assert_eq(format_bytes(3L * 1024L * 1024L), "3.0 MB")
+  assert_eq(short_sha256("abcdef0123456789"), "abcdef012345…")
+  assert_eq(
+    unwrap_error_envelope("XtoolError(Build failed\nline 2)"),
+    "Build failed\nline 2",
+  )
+  assert_eq(
+    count_compiler_warnings(
+      "foo.c:1: warning: unused\nbar.c:2: Warning: cast\n2 warnings generated.\n",
+    ),
+    2,
+  )
+
+  let cmd = build_cli_command()
+  guard cmd.parse_outcome(argv=[
+      "sdk", "install", "appimage-runtime", "--arch", "aarch64",
+    ])
+    is Parsed(am) else {
+    fail("expected parsed sdk install appimage-runtime")
+  }
+  guard am.subcommand is Some(("sdk", ssub)) else { fail("expected sdk") }
+  guard ssub.subcommand is Some(("install", isub)) else {
+    fail("expected install")
+  }
+  guard isub.subcommand is Some(("appimage-runtime", rsub)) else {
+    fail("expected appimage-runtime")
+  }
+  assert_eq(m_opt(rsub, "arch"), "aarch64")
+
+  guard cmd.parse_outcome(argv=[
+      "sign", "pkg.deb", "--gpg", "--gpg-key", "DEADBEEF", "--detached",
+    ])
+    is Parsed(gm) else {
+    fail("expected parsed sign --gpg")
+  }
+  guard gm.subcommand is Some(("sign", gsub)) else { fail("expected sign") }
+  assert_eq(m_flag(gsub, "gpg"), true)
+  assert_eq(m_flag(gsub, "detached"), true)
+  assert_eq(m_opt(gsub, "gpg-key"), "DEADBEEF")
+}

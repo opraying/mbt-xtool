@@ -178,3 +178,21 @@ test "sign_apple and sign_android_apk reject missing inputs with SignError" {
   }
   assert_true(apk_err)
 }
+
+///|
+test "sign_linux_package validates missing artifact and LinuxSignSpec defaults" {
+  let spec = @Sign.LinuxSignSpec::new(
+    "scratchpad/missing.deb",
+    gpg_key=Some("0x1234ABCD"),
+    detached=true,
+  )
+  assert_eq(spec.gpg_key, Some("0x1234ABCD"))
+  assert_eq(spec.detached, true)
+  let err_hit = try {
+    let _ = @Sign.sign_linux_package(spec)
+    false
+  } catch {
+    @Sign.SignError(_) => true
+  }
+  assert_true(err_hit)
+}

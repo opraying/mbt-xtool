@@ -288,7 +288,7 @@ async fn cmd_check(
   if log.json {
     println(report.to_json())
   } else {
-    log.print_report(report.to_text())
+    log.print_check_card(report, project_dir)
   }
   if report.error_count() > 0 || (strict && report.warn_count() > 0) {
     c_exit(1)
@@ -342,7 +342,7 @@ fn cmd_inspect(m : @argparse.Matches, log : CliLogger) -> Unit {
   if log.json {
     println(report.to_json())
   } else {
-    log.print_report(report.to_text())
+    log.print_inspect_card(report)
   }
 }
 
@@ -475,23 +475,41 @@ async fn cmd_build(
     err => log.fail("Load context failed: \{err}", code=2)
   }
   let targets = parse_targets_csv(targets_raw, log)
+  let mode_label = if opt_size {
+    "size"
+  } else if release {
+    "release"
+  } else {
+    "debug"
+  }
+  log.banner(
+    "build",
+    "\{ctx.manifest.app.name} v\{ctx.manifest.app.version}",
+    meta="\{mode_label} · \{targets.length()} target(s)",
+  )
+  let total_steps = targets.length()
   let results : Array[@Build.BuildResult] = []
-  for target in targets {
-    log.info("build", "compiling \{@Shim.target_id(target)}...")
-    let res = ctx.build(
-      target,
-      release~,
-      opt_size~,
-      stub_libs~,
-      quiet=log.json || log.quiet,
-    ) catch {
+  for idx, target in targets {
+    let tid = @Shim.target_id(target)
+    log.step_live(
+      idx + 1,
+      total_steps,
+      "Compiling",
+      "\{tid} (\{mode_label})…",
+    )
+    let res = ctx.build(target, release~, opt_size~, stub_libs~, quiet=true) catch {
       err => log.fail("\{err}")
     }
     results.push(res)
-    log.ok(
-      "built",
-      "\{@Shim.target_id(target)} -> \{res.artifact_path} (target-dir: \{res.target_dir})",
-    )
+    log.step_done(idx + 1, total_steps, "Compiled", tid, res.elapsed_ms)
+    let sz = dir_size_bytes(res.artifact_path, 0)
+    let sz_tag = if sz >= 0L {
+      "  \{log.dim("(\{format_bytes(sz)})")}"
+    } else {
+      ""
+    }
+    log.kv("binary", "\{res.artifact_path}\{sz_tag}")
+    log.emit_build_diagnostics(res.stdout, res.stderr)
   }
   if log.json {
     println(@Xtool.format_build_results_json(results))
@@ -547,30 +565,62 @@ async fn cmd_pack(
   let summaries : Array[@Xtool.PackSummary] = []
   let outputs : Array[(String, String, String, String)] = []
 
+  let mode_label = if opt_size {
+    "size"
+  } else if release {
+    "release"
+  } else {
+    "debug"
+  }
+  let fmt_tag = if format_override.is_empty() {
+    "default"
+  } else {
+    format_override
+  }
+
   if targets_raw.trim().to_owned().to_lower() == "macos-universal" {
-    log.info("pack", "packaging macos-universal (arm64 + x86_64)...")
+    log.banner(
+      "pack",
+      "\{ctx.manifest.app.name} v\{ctx.manifest.app.version}",
+      meta="macos-universal · \{mode_label} · \{fmt_tag}",
+    )
+    let t0 = @CoreFfi.monotonic_ms()
+    let total_steps = if format_override == "dmg" || format_override == "pkg" {
+      5
+    } else {
+      4
+    }
     let summary = ctx.pack_macos_universal(
       format=format_override,
       release~,
       opt_size~,
       strip_symbols~,
       skip_codesign~,
-      quiet=log.json || log.quiet,
+      quiet=true,
+      on_phase=Some(fn(phase) {
+        match phase {
+          "build-arm64" =>
+            log.step_live(1, total_steps, "Building", "macos-arm64…")
+          "build-x86_64" =>
+            log.step_live(2, total_steps, "Building", "macos-x86_64…")
+          "merge" =>
+            log.step_live(3, total_steps, "Merging", "lipo universal binary…")
+          "sign" =>
+            log.step_live(4, total_steps, "Signing", "universal .app bundle…")
+          "dmg" =>
+            log.step_live(total_steps, total_steps, "Imaging", "LZFSE .dmg…")
+          "pkg" =>
+            log.step_live(
+              total_steps, total_steps, "Packaging", "installer .pkg…",
+            )
+          _ => ()
+        }
+      }),
     ) catch {
       err => log.fail("\{err}")
     }
     summaries.push(summary)
-    if summary.sha256.is_empty() {
-      log.ok(
-        "packed",
-        "\{summary.target} (\{summary.format}) -> \{summary.artifact_path}",
-      )
-    } else {
-      log.ok(
-        "packed",
-        "\{summary.target} (\{summary.format}) -> \{summary.artifact_path} (sha256=\{summary.sha256})",
-      )
-    }
+    log.print_pack_summary(summary, @CoreFfi.monotonic_ms() - t0)
     outputs.push(
       (summary.target, summary.artifact_path, summary.slug, summary.bundle_id),
     )
@@ -581,9 +631,20 @@ async fn cmd_pack(
   }
 
   let targets = parse_targets_csv(targets_raw, log)
+  log.banner(
+    "pack",
+    "\{ctx.manifest.app.name} v\{ctx.manifest.app.version}",
+    meta="\{mode_label} · \{targets.length()} target(s)",
+  )
 
   for target in targets {
-    log.info("pack", "packaging \{@Shim.target_id(target)}...")
+    let tid = @Shim.target_id(target)
+    let t0 = @CoreFfi.monotonic_ms()
+    let has_wrap = format_override == "dmg" ||
+      format_override == "macos-dmg" ||
+      format_override == "pkg" ||
+      format_override == "macos-pkg"
+    let total_steps = if has_wrap { 3 } else { 2 }
     let summary = ctx.pack(
       target,
       format=format_override,
@@ -592,22 +653,36 @@ async fn cmd_pack(
       strip_symbols~,
       skip_codesign~,
       stub_libs~,
-      quiet=log.json || log.quiet,
+      quiet=true,
+      on_phase=Some(fn(phase) {
+        match phase {
+          "build" =>
+            log.step_live(
+              1,
+              total_steps,
+              "Compiling",
+              "\{tid} (\{mode_label})…",
+            )
+          "strip" =>
+            log.step_live(2, total_steps, "Stripping", "debug symbols…")
+          "bundle" =>
+            log.step_live(2, total_steps, "Bundling", "\{tid} (\{fmt_tag})…")
+          "inject" =>
+            log.step_live(1, 1, "Injecting", "Holt guest into \{tid} shell…")
+          "dmg" =>
+            log.step_live(3, total_steps, "Imaging", "LZFSE .dmg disk image…")
+          "pkg" =>
+            log.step_live(
+              3, total_steps, "Packaging", "macOS .pkg installer…",
+            )
+          _ => ()
+        }
+      }),
     ) catch {
       err => log.fail("\{err}")
     }
     summaries.push(summary)
-    if summary.sha256.is_empty() {
-      log.ok(
-        "packed",
-        "\{summary.target} (\{summary.format}) -> \{summary.artifact_path}",
-      )
-    } else {
-      log.ok(
-        "packed",
-        "\{summary.target} (\{summary.format}) -> \{summary.artifact_path} (sha256=\{summary.sha256})",
-      )
-    }
+    log.print_pack_summary(summary, @CoreFfi.monotonic_ms() - t0)
     outputs.push(
       (summary.target, summary.artifact_path, summary.slug, summary.bundle_id),
     )
@@ -823,6 +898,63 @@ async fn cmd_run(
       } else {
         log.ok("run", "packaged bundle ready at \{artifact}")
       }
+    } else if tid == "ios-arm64" {
+      guard @async.platform is MacOS else {
+        log.fail(
+          "Deploying to a physical iOS device requires a macOS host with Xcode",
+          code=2,
+        )
+      }
+      let mut dev_udid = device_id
+      if dev_udid.is_empty() {
+        let devs = merge_usbmuxd_devices(@Devices.list_devices())
+        for dev in devs {
+          if dev.platform == "ios" &&
+            dev.kind == "device" &&
+            dev.state == "ready" {
+            dev_udid = dev.id
+            break
+          }
+        }
+      }
+      if dev_udid.is_empty() {
+        log.fail(
+          "No connected physical iOS device found",
+          hint="Connect an iPhone/iPad via USB/Wi-Fi, trust this Mac, or pass -d <udid> (check `mx devices`)",
+          code=2,
+        )
+      }
+      log.run_child_step(
+        1,
+        2,
+        "Installing",
+        "Installed",
+        "\{basename_str(artifact)} -> iOS device \{dev_udid}",
+        "xcrun",
+        [
+          "devicectl", "device", "install", "app", "--device", dev_udid, artifact,
+        ],
+        hint="Ensure the app is signed with a valid Apple Development certificate and [apple.ios].mobileprovision",
+      )
+      let launch_args : Array[String] = [
+        "devicectl", "device", "process", "launch", "--device", dev_udid, bundle_id,
+      ]
+      if !app_args.is_empty() {
+        launch_args.push("--")
+        for a in app_args {
+          launch_args.push(a)
+        }
+      }
+      log.run_child_step(
+        2,
+        2,
+        "Launching",
+        "Launched",
+        "\{bundle_id} on iOS device \{dev_udid}",
+        "xcrun",
+        launch_args,
+        hint="Unlock the iOS device and trust the developer profile in Settings -> General -> VPN & Device Management",
+      )
     } else if tid.has_prefix("ios-sim-") {
       guard @async.platform is MacOS else {
         log.fail(
@@ -849,42 +981,30 @@ async fn cmd_run(
           code=2,
         )
       }
-      let install_res = @process.run(
+      log.run_child_step(
+        1,
+        2,
+        "Installing",
+        "Installed",
+        "\{basename_str(artifact)} -> Simulator \{sim_udid}",
         "xcrun",
         ["simctl", "install", sim_udid, artifact],
-        stdin=Inherit,
-        stdout=Inherit,
-        stderr=Inherit,
-        accepted_exit_code=_ => true,
-      ) catch {
-        err => log.fail("simctl install failed: \{err}")
-      }
-      if install_res.exit_code != 0 {
-        log.fail(
-          "xcrun simctl install failed with exit \{install_res.exit_code}",
-          code=install_res.exit_code,
-        )
-      }
-      log.ok("run", "installed \{artifact} on Simulator \{sim_udid}")
+      )
       let sim_launch_args : Array[String] = [
         "simctl", "launch", sim_udid, bundle_id,
       ]
       for a in app_args {
         sim_launch_args.push(a)
       }
-      let launch_res = @process.run(
+      log.run_child_step(
+        2,
+        2,
+        "Launching",
+        "Launched",
+        "\{bundle_id} on Simulator \{sim_udid}",
         "xcrun",
-        sim_launch_args[:],
-        stdin=Inherit,
-        stdout=Inherit,
-        stderr=Inherit,
-        accepted_exit_code=_ => true,
-      ) catch {
-        err => log.fail("simctl launch failed: \{err}")
-      }
-      if launch_res.exit_code != 0 {
-        c_exit(launch_res.exit_code)
-      }
+        sim_launch_args,
+      )
     } else if tid.has_prefix("android-") {
       let mut dev_id = device_id
       if dev_id.is_empty() {
@@ -904,38 +1024,28 @@ async fn cmd_run(
         )
       }
       let adb_bin = discover_adb_bin()
-      let res = @process.run(
+      log.run_child_step(
+        1,
+        2,
+        "Installing",
+        "Installed",
+        "\{basename_str(artifact)} -> Android \{dev_id}",
         adb_bin,
         ["-s", dev_id, "install", "-r", artifact],
-        stdin=Inherit,
-        stdout=Inherit,
-        stderr=Inherit,
-        accepted_exit_code=_ => true,
-      ) catch {
-        err => log.fail("adb install failed: \{err}")
-      }
-      if res.exit_code != 0 {
-        c_exit(res.exit_code)
-      }
-      log.ok("run", "installed \{artifact} on Android device \{dev_id}")
+      )
       let pkg_id = sanitize_android_id(bundle_id)
-      let launch_res = @process.run(
+      log.run_child_step(
+        2,
+        2,
+        "Launching",
+        "Launched",
+        "\{pkg_id} on Android \{dev_id}",
         adb_bin,
         [
           "-s", dev_id, "shell", "monkey", "-p", pkg_id, "-c", "android.intent.category.LAUNCHER",
           "1",
         ],
-        stdin=Inherit,
-        stdout=Inherit,
-        stderr=Inherit,
-        accepted_exit_code=_ => true,
-      ) catch {
-        err => log.fail("adb launch failed: \{err}")
-      }
-      if launch_res.exit_code != 0 {
-        c_exit(launch_res.exit_code)
-      }
-      log.ok("run", "launched \{pkg_id} on Android device \{dev_id}")
+      )
     } else if tid.has_prefix("windows-") && @async.platform is Windows {
       if artifact.has_suffix(".exe") {
         let res = @process.run(
@@ -1070,7 +1180,7 @@ async fn cmd_devices(log : CliLogger) -> Unit {
   if log.json {
     println(@Devices.format_devices_json(devs))
   } else {
-    log.print_report(@Devices.format_devices_text(devs))
+    log.print_devices_table(devs)
   }
 }
 
@@ -1153,6 +1263,13 @@ async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
           let out_dir = m_opt_some(sub, "out")
           let source_path = m_opt_some(sub, "source")
           let accept_license = m_flag(sub, "accept-ms-license")
+          let t0 = @CoreFfi.monotonic_ms()
+          log.step_live(
+            1,
+            1,
+            "Installing",
+            "Windows App SDK \{version} (\{arch})…",
+          )
           let out = @Sdk.install_windows_winappsdk(
             version~,
             arch~,
@@ -1162,12 +1279,54 @@ async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
           ) catch {
             err => log.fail("sdk install winappsdk failed: \{err}", code=2)
           }
+          log.step_done(
+            1,
+            1,
+            "Installed",
+            "Windows App SDK \{version} (\{arch})",
+            @CoreFfi.monotonic_ms() - t0,
+          )
           println(out)
+        }
+        Some(("appimage-runtime", sub)) => {
+          let arch = match m_opt_some(sub, "arch") {
+            Some(v) => v
+            None => "x86_64"
+          }
+          let out_dir = m_opt_some(sub, "out")
+          let url = m_opt_some(sub, "url")
+          let t0 = @CoreFfi.monotonic_ms()
+          log.step_live(
+            1,
+            1,
+            "Downloading",
+            "AppImage type2-runtime (\{arch})…",
+          )
+          let dst = @Sdk.install_appimage_runtime(arch~, out_dir~, url~) catch {
+            err =>
+              log.fail("sdk install appimage-runtime failed: \{err}", code=2)
+          }
+          log.step_done(
+            1,
+            1,
+            "Installed",
+            "AppImage runtime (\{arch}) -> \{dst}",
+            @CoreFfi.monotonic_ms() - t0,
+          )
+          if log.json {
+            println(
+              Json::object({
+                "ok": Json::boolean(true),
+                "arch": Json::string(arch),
+                "path": Json::string(dst),
+              }).stringify(indent=2),
+            )
+          }
         }
         _ =>
           log.fail(
             "Missing sdk install target",
-            hint="Use: mx sdk install <linux-stubs|windows|winappsdk>",
+            hint="Use: mx sdk install <linux-stubs|appimage-runtime|windows|winappsdk>",
             code=2,
           )
       }
@@ -1178,9 +1337,44 @@ async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
 ///|
 fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
   let target_path = m_opt(m, "artifact")
+  let low_path = target_path.to_lower()
+  if m_flag(m, "gpg") ||
+    low_path.has_suffix(".deb") ||
+    low_path.has_suffix(".rpm") ||
+    low_path.has_suffix(".appimage") {
+    let t0 = @CoreFfi.monotonic_ms()
+    log.step_live(1, 1, "Signing", "\{basename_str(target_path)} (GPG)…")
+    let spec = @Sign.LinuxSignSpec::new(
+      target_path,
+      gpg_key=m_opt_some(m, "gpg-key"),
+      detached=m_flag(m, "detached"),
+    )
+    let signed = @Sign.sign_linux_package(spec) catch {
+      err => log.fail("Linux GPG signing failed: \{err}")
+    }
+    log.step_done(1, 1, "Signed", signed, @CoreFfi.monotonic_ms() - t0)
+    if log.json {
+      println(
+        Json::object({
+          "ok": Json::boolean(true),
+          "platform": Json::string("linux"),
+          "path": Json::string(signed),
+        }).stringify(indent=2),
+      )
+    }
+    return
+  }
   if m_flag(m, "win") ||
-    target_path.to_lower().has_suffix(".exe") ||
-    target_path.to_lower().has_suffix(".msix") {
+    low_path.has_suffix(".exe") ||
+    low_path.has_suffix(".dll") ||
+    low_path.has_suffix(".msix") {
+    let t0 = @CoreFfi.monotonic_ms()
+    log.step_live(
+      1,
+      1,
+      "Signing",
+      "\{basename_str(target_path)} (Windows Authenticode)…",
+    )
     let spec = @Sign.WindowsSignSpec::new(
       target_path,
       pfx_path=m_opt_some(m, "p12"),
@@ -1191,6 +1385,7 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
     let signed = @Sign.sign_windows(spec) catch {
       err => log.fail("Windows signing failed: \{err}")
     }
+    log.step_done(1, 1, "Signed", signed, @CoreFfi.monotonic_ms() - t0)
     if log.json {
       println(
         Json::object({
@@ -1199,8 +1394,6 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
           "path": Json::string(signed),
         }).stringify(indent=2),
       )
-    } else {
-      log.ok("signed-win", signed)
     }
     return
   }
@@ -1388,7 +1581,19 @@ async fn main {
       let json_req = cli_args.contains("--json")
       let no_color = cli_args.contains("--no-color")
       let fallback_log : CliLogger = {
-        color: detect_color_enabled(no_color, json_req, env_vars),
+        color: detect_color_enabled(
+          no_color,
+          json_req,
+          env_vars,
+          is_tty=@CoreFfi.stderr_is_tty(),
+        ),
+        stdout_color: detect_color_enabled(
+          no_color,
+          json_req,
+          env_vars,
+          is_tty=@CoreFfi.stdout_is_tty(),
+        ),
+        is_tty: @CoreFfi.stderr_is_tty(),
         quiet: false,
         verbose: 0,
         json: json_req,
@@ -1396,7 +1601,7 @@ async fn main {
       if json_req {
         fallback_log.fail("\{err}", code=2)
       } else {
-        eprintln("\{err}")
+        fallback_log.error("\{err}")
         c_exit(2)
       }
     }
@@ -1404,7 +1609,20 @@ async fn main {
       let log = CliLogger::from_matches(root_matches, env_vars)
       match root_matches.subcommand {
         Some(("version", _)) =>
-          println("mx \{@Xtool.version()} (core: \{@CoreFfi.core_version()})")
+          if log.json {
+            println(
+              Json::object({
+                "version": Json::string(@Xtool.version()),
+                "core": Json::string(@CoreFfi.core_version()),
+              }).stringify(indent=2),
+            )
+          } else if log.stdout_color {
+            println(
+              "\{log.ostyle("1;36", "mx")} \{log.ostyle("1", @Xtool.version())} \{log.ostyle("2", "(core: \{@CoreFfi.core_version()})")}",
+            )
+          } else {
+            println("mx \{@Xtool.version()} (core: \{@CoreFfi.core_version()})")
+          }
         Some(("doctor", sub)) => cmd_doctor(sub, log)
         Some(("check", sub)) => cmd_check(sub, self_exe, log)
         Some(("inspect", sub)) => cmd_inspect(sub, log)

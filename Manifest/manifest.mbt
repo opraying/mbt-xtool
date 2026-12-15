@@ -63,6 +63,7 @@ pub(all) struct AppleIosSection {
   entitlements : Map[String, TomlValue]
   info_plist : Map[String, TomlValue]
   info_plist_merge : String
+  mobileprovision : String
 }
 
 ///|
@@ -540,7 +541,7 @@ fn parse_apple_ios_section(
 ) -> AppleIosSection raise ManifestError {
   check_allowed_keys("apple.ios", tbl, [
     "min_os", "devices", "orientations", "scene_delegate", "multiple_scenes", "entitlements",
-    "info_plist", "info_plist_merge",
+    "info_plist", "info_plist_merge", "mobileprovision",
   ])
   let entitlements = get_opt_table(
     "apple.ios.entitlements", tbl, "entitlements",
@@ -576,6 +577,7 @@ fn parse_apple_ios_section(
     entitlements,
     info_plist,
     info_plist_merge: get_opt_str("apple.ios", tbl, "info_plist_merge", ""),
+    mobileprovision: get_opt_str("apple.ios", tbl, "mobileprovision", ""),
   }
 }
 

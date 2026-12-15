@@ -407,6 +407,71 @@ fn parse_linux_frame(raw_line : String, auto_index : Int32) -> ParsedFrame? {
 }
 
 ///|
+
+///|
+fn parse_windows_frame(raw_line : String, auto_index : Int32) -> ParsedFrame? {
+  let trimmed = raw_line.trim().to_owned()
+  if trimmed.is_empty() {
+    return None
+  }
+  // Format 1: `<mod>.exe+0x<off>` or `... <mod>.dll+0x<off>` or WinDbg `00 ... <mod>+0x<off>`
+  let tokens : Array[String] = []
+  for part in trimmed.split(" ") {
+    let t = part.trim().to_owned()
+    if !t.is_empty() {
+      tokens.push(t)
+    }
+  }
+  if tokens.is_empty() {
+    return None
+  }
+  // Look for `module+0xOFFSET` or `module!0xOFFSET`
+  for tok in tokens {
+    let clean_tok = tok.trim(chars="()[],;").to_owned()
+    let split_pos : Int32? = match clean_tok.find("+0x") {
+      Some(i) => Some(i)
+      None =>
+        match clean_tok.find("+0X") {
+          Some(i) => Some(i)
+          None =>
+            match clean_tok.find("!0x") {
+              Some(i) => Some(i)
+              None => clean_tok.find("!0X")
+            }
+        }
+    }
+    if split_pos is Some(pos) && pos > 0 {
+      let mod_name = slice_str(clean_tok, 0, pos)
+      let off_raw = slice_str(clean_tok, pos + 1, clean_tok.length())
+      let mod_low = mod_name.to_lower()
+      let looks_win_mod = mod_low.has_suffix(".exe") ||
+        mod_low.has_suffix(".dll") ||
+        mod_low.has_suffix(".pdb") ||
+        tokens.length() >= 3
+      if looks_win_mod && normalize_hex_addr(off_raw) is Some(addr) {
+        let idx = if tokens.length() >= 2 {
+          parse_uint_decimal(tokens[0]).unwrap_or(auto_index)
+        } else {
+          auto_index
+        }
+        return Some({
+          frame: {
+            raw_line,
+            index: idx,
+            address: addr,
+            module_name: mod_name,
+            resolved_symbol: "",
+            resolved_location: "",
+          },
+          load_addr: None,
+        })
+      }
+    }
+  }
+  None
+}
+
+///|
 fn parse_crash_frames_internal(log_text : String) -> Array[ParsedFrame] {
   let out : Array[ParsedFrame] = []
   let mut auto_index : Int32 = 0
@@ -417,7 +482,11 @@ fn parse_crash_frames_internal(log_text : String) -> Array[ParsedFrame] {
       None =>
         match parse_apple_frame(raw_line) {
           Some(p) => Some(p)
-          None => parse_linux_frame(raw_line, auto_index)
+          None =>
+            match parse_linux_frame(raw_line, auto_index) {
+              Some(p) => Some(p)
+              None => parse_windows_frame(raw_line, auto_index)
+            }
         }
     }
     if parsed is Some(p) {
@@ -429,7 +498,7 @@ fn parse_crash_frames_internal(log_text : String) -> Array[ParsedFrame] {
 }
 
 ///|
-/// Parses Android bionic/tombstone, Linux backtrace, and Apple crash log frames.
+/// Parses Android bionic/tombstone, Linux backtrace, Apple crash log, and Windows PE/PDB frames.
 pub fn parse_crash_frames(log_text : String) -> Array[CrashFrame] {
   let parsed = parse_crash_frames_internal(log_text)
   let out : Array[CrashFrame] = []
@@ -900,15 +969,44 @@ fn uniform_load_address(parsed : Array[ParsedFrame]) -> String? {
 }
 
 ///|
+async fn resolve_pe_or_pdb_obj(binary_path : String) -> (String, String?) {
+  let low = binary_path.to_lower()
+  let norm = binary_path.replace_all(old="\\", new="/")
+  let parent : String? = match norm.rev_find("/") {
+    Some(i) if i > 0 => Some(slice_str(norm, 0, i))
+    _ => None
+  }
+  if low.has_suffix(".pdb") {
+    let stem = slice_str(binary_path, 0, binary_path.length() - 4)
+    for ext in [".exe", ".dll"] {
+      let cand = stem + ext
+      if (@fs.exists(cand) catch { _ => false }) {
+        return (cand, parent)
+      }
+    }
+    return (binary_path, parent)
+  }
+  if low.has_suffix(".exe") || low.has_suffix(".dll") {
+    return (binary_path, parent)
+  }
+  (binary_path, None)
+}
+
+///|
 async fn resolve_batch_with_llvm(
   tool_path : String,
   binary_path : String,
   addrs : Array[String],
 ) -> Map[String, (String, String)] {
+  let (obj_path, fallback_dir) = resolve_pe_or_pdb_obj(binary_path)
   let json_args : Array[String] = [
-    "--obj=\{binary_path}",
+    "--obj=\{obj_path}",
+    "--demangle",
     "--output-style=JSON",
   ]
+  if fallback_dir is Some(dir) {
+    json_args.push("--fallback-debug-path=\{dir}")
+  }
   for a in addrs {
     json_args.push(a)
   }
@@ -918,7 +1016,10 @@ async fn resolve_batch_with_llvm(
       return resolved
     }
   }
-  let text_args : Array[String] = ["--obj=\{binary_path}"]
+  let text_args : Array[String] = ["--obj=\{obj_path}", "--demangle"]
+  if fallback_dir is Some(dir) {
+    text_args.push("--fallback-debug-path=\{dir}")
+  }
   for a in addrs {
     text_args.push(a)
   }

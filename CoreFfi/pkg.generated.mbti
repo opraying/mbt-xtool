@@ -18,6 +18,8 @@ pub fn deb_pack(String) -> String raise CoreError
 
 pub fn exec(String, Array[String], cwd? : String, env? : Map[String, String]) -> ExecOutput raise CoreError
 
+pub fn file_size(String) -> Int64
+
 pub fn fs_chmod(String, Int32) -> Unit raise CoreError
 
 pub fn fs_copy_file(String, String, mode? : Int32) -> Unit raise CoreError
@@ -54,6 +56,8 @@ pub fn inspect_elf(String) -> ElfInspectInfo raise CoreError
 
 pub fn ios_devices() -> String raise CoreError
 
+pub fn monotonic_ms() -> Int64
+
 pub fn msix_pack(String) -> String raise CoreError
 
 pub fn pe_embed_manifest(String) -> String raise CoreError
@@ -63,6 +67,8 @@ pub fn rpm_pack(String) -> String raise CoreError
 pub fn sha256_file(String) -> String raise CoreError
 
 pub fn stderr_is_tty() -> Bool
+
+pub fn stdout_is_tty() -> Bool
 
 pub fn targz_pack(String) -> String raise CoreError
 

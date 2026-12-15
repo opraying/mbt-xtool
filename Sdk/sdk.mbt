@@ -756,6 +756,38 @@ async fn probe_linux_and_windows_sdks(home : String) -> Array[SdkEntry] {
     install_hint: "Run `mx sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license`",
   })
 
+  // Linux AppImage type2-runtime cache
+  let ai_x64 = discover_appimage_runtime(arch="x86_64")
+  let ai_arm = discover_appimage_runtime(arch="aarch64")
+  let (ai_ok, ai_path) = match (ai_x64, ai_arm) {
+    (Some(p), _) => (true, p)
+    (None, Some(p)) => (true, p)
+    (None, None) =>
+      (
+        false,
+        resolve_out_dir_with_default(None, "appimage/runtime-x86_64") catch {
+          _ => ""
+        },
+      )
+  }
+  entries.push({
+    id: "linux-appimage-runtime",
+    target: "linux-x86_64,linux-arm64",
+    installed: ai_ok,
+    path: ai_path,
+    version: if ai_ok {
+      "type2-runtime"
+    } else {
+      ""
+    },
+    detail: if ai_ok {
+      "AppImage ELF type2-runtime cached for self-executing AppImages"
+    } else {
+      "optional AppImage ELF runtime not cached (AppImages will be SquashFS-only until installed)"
+    },
+    install_hint: "Run `mx sdk install appimage-runtime --arch x86_64` (or `--arch aarch64`)",
+  })
+
   entries
 }
 
@@ -1228,4 +1260,94 @@ pub fn install_linux_stubs(
   ) catch {
     @Pack.PackError(msg) => raise SdkError("linux stubs failed: \{msg}")
   }
+}
+
+///|
+fn normalize_appimage_arch(arch : String) -> String {
+  match arch.trim().to_owned().to_lower() {
+    "arm64" | "aarch64" => "aarch64"
+    _ => "x86_64"
+  }
+}
+
+///|
+/// Discovers a cached AppImage `type2-runtime` ELF binary for `arch` (`x86_64` or `aarch64`),
+/// checking `MX_APPIMAGE_RUNTIME` first, then `~/.cache/mbt/sdk/appimage/runtime-<arch>`.
+pub fn discover_appimage_runtime(arch~ : String = "x86_64") -> String? {
+  if @env.get_env_var("MX_APPIMAGE_RUNTIME") is Some(v) && !v.trim().is_empty() {
+    let p = v.trim().to_owned()
+    if (@CoreFfi.fs_is_file(p) catch { _ => false }) {
+      return Some(p)
+    }
+  }
+  let clean_arch = normalize_appimage_arch(arch)
+  let base_dir = resolve_out_dir_with_default(None, "appimage") catch {
+    _ => return None
+  }
+  let cand = join_path(base_dir, "runtime-\{clean_arch}")
+  if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+    Some(cand)
+  } else {
+    None
+  }
+}
+
+///|
+/// Downloads and verifies the official AppImage `type2-runtime` ELF binary for `arch`
+/// into `out_dir` (default `~/.cache/mbt/sdk/appimage/runtime-<arch>`).
+pub fn install_appimage_runtime(
+  arch~ : String = "x86_64",
+  out_dir~ : String? = None,
+  url~ : String? = None,
+) -> String raise SdkError {
+  let clean_arch = normalize_appimage_arch(arch)
+  let target_dir = resolve_out_dir_with_default(out_dir, "appimage")
+  @CoreFfi.fs_mkdir_all(target_dir) catch {
+    err => raise SdkError("mkdir '\{target_dir}': \{err}")
+  }
+  let dst = join_path(target_dir, "runtime-\{clean_arch}")
+  let tmp = "\{dst}.tmp"
+  let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
+  let download_url = match url {
+    Some(u) if !u.trim().is_empty() => u.trim().to_owned()
+    _ =>
+      "https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-\{clean_arch}"
+  }
+  let res = @CoreFfi.exec("curl", [
+    "-fSL", "--retry", "2", "-o", tmp, download_url,
+  ]) catch {
+    err => raise SdkError("curl download AppImage runtime failed: \{err}")
+  }
+  if res.exit_code != 0 {
+    let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
+    raise SdkError(
+      "failed to download AppImage runtime from '\{download_url}': \{(res.stderr + res.stdout).trim().to_owned()}",
+    )
+  }
+  let hdr = @CoreFfi.fs_read_bytes(tmp) catch {
+    err => {
+      let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
+      raise SdkError("read downloaded AppImage runtime: \{err}")
+    }
+  }
+  if hdr.length() < 16 ||
+    hdr[0] != b'\x7f' ||
+    hdr[1] != b'E' ||
+    hdr[2] != b'L' ||
+    hdr[3] != b'F' {
+    let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
+    raise SdkError(
+      "downloaded AppImage runtime from '\{download_url}' is not a valid ELF binary",
+    )
+  }
+  @CoreFfi.fs_chmod(tmp, 493) catch {
+    _ => ()
+  }
+  @CoreFfi.fs_rename(tmp, dst) catch {
+    err => {
+      let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
+      raise SdkError("install AppImage runtime '\{dst}': \{err}")
+    }
+  }
+  dst
 }

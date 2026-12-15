@@ -122,7 +122,7 @@ fn build_cli_command() -> @argparse.Command {
       ),
       @argparse.Command(
         "inspect",
-        about="Inspect .app/.apk/.plist/.desktop/.xml/AXML/ELF/Mach-O or convert XML <-> bplist00",
+        about="Inspect .app/.apk/.aab/.mobileprovision/.plist/.desktop/.xml/AXML/ELF/Mach-O or convert XML <-> bplist00",
         options=[
           @argparse.OptionArg(
             "to-xml",
@@ -186,7 +186,7 @@ fn build_cli_command() -> @argparse.Command {
           ),
           @argparse.Command(
             "install",
-            about="Install Linux ELF stubs, Windows MSVC SDK (xwin), or Windows App SDK",
+            about="Install Linux ELF stubs, AppImage runtime, Windows MSVC SDK (xwin), or Windows App SDK",
             arg_required_else_help=true,
             subcommand_required=true,
             subcommands=[
@@ -262,6 +262,26 @@ fn build_cli_command() -> @argparse.Command {
                   @argparse.OptionArg(
                     "source",
                     about="Custom NuGet/MSIX source URL override",
+                  ),
+                ],
+              ),
+              @argparse.Command(
+                "appimage-runtime",
+                about="Download official AppImage ELF type2-runtime for self-executing Linux AppImages",
+                options=[
+                  @argparse.OptionArg(
+                    "arch",
+                    about="Target architecture (x86_64 or aarch64)",
+                    default_values=["x86_64"],
+                  ),
+                  @argparse.OptionArg(
+                    "out",
+                    short='o',
+                    about="Destination cache directory",
+                  ),
+                  @argparse.OptionArg(
+                    "url",
+                    about="Custom runtime binary download URL override",
                   ),
                 ],
               ),
@@ -506,7 +526,7 @@ fn build_cli_command() -> @argparse.Command {
       ),
       @argparse.Command(
         "sign",
-        about="Cross-platform Apple signing/notarization and Windows Authenticode signing",
+        about="Cross-platform Apple signing/notarization, Windows Authenticode & Linux GPG signing",
         flags=[
           @argparse.FlagArg(
             "verify",
@@ -527,6 +547,14 @@ fn build_cli_command() -> @argparse.Command {
           @argparse.FlagArg(
             "win",
             about="Sign a Windows .exe/.dll/.msix using Authenticode (signtool/osslsigncode/HSM)",
+          ),
+          @argparse.FlagArg(
+            "gpg",
+            about="Sign a Linux .deb/.rpm/.tar.gz/.AppImage package with GPG",
+          ),
+          @argparse.FlagArg(
+            "detached",
+            about="Always produce a detached ASCII-armored .asc GPG signature",
           ),
         ],
         options=[
@@ -571,18 +599,22 @@ fn build_cli_command() -> @argparse.Command {
             action=Append,
             about="RFC 3161 timestamp authority URL (repeatable; defaults to DigiCert/Sectigo/GlobalSign failover)",
           ),
+          @argparse.OptionArg(
+            "gpg-key",
+            about="GPG key ID / fingerprint for Linux package signing (or MX_GPG_KEY)",
+          ),
         ],
         positionals=[
           @argparse.PositionArg(
             "artifact",
-            about="Mach-O/.app/.dmg/.pkg or Windows .exe/.dll/.msix to sign/notarize",
+            about="Apple .app/.dmg/.pkg, Windows .exe/.dll/.msix, or Linux .deb/.rpm/.AppImage",
             num_args=@argparse.ValueRange::single(),
           ),
         ],
       ),
       @argparse.Command(
         "run",
-        about="Build, pack, and launch on desktop / iOS Simulator / Android",
+        about="Build, pack, and launch on desktop / iOS Simulator & Device / Android",
         flags=[
           @argparse.FlagArg("release", about="Build and run in release mode"),
           @argparse.FlagArg(

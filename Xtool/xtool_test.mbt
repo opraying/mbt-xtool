@@ -74,6 +74,9 @@ test "format_build_results_json and format_pack_summaries_json emit valid JSON" 
       target_dir: "build/macos-arm64",
       artifact_path: "build/macos-arm64/app.exe",
       error_msg: "",
+      stdout: "",
+      stderr: "",
+      elapsed_ms: 0L,
     },
     {
       target: @Shim.TargetTriple::LinuxX86_64,
@@ -82,6 +85,9 @@ test "format_build_results_json and format_pack_summaries_json emit valid JSON" 
       target_dir: "build/linux-x86_64",
       artifact_path: "",
       error_msg: "missing zig",
+      stdout: "",
+      stderr: "",
+      elapsed_ms: 0L,
     },
   ]
   let bjson = @Xtool.format_build_results_json(build_results)
@@ -115,6 +121,10 @@ test "format_build_results_json and format_pack_summaries_json emit valid JSON" 
     sha256: "abc123",
     slug: "demo",
     bundle_id: "com.opraying.demo",
+    build_stdout: "",
+    build_stderr: "",
+    build_ms: 0L,
+    pack_ms: 0L,
   }
   assert_true(@json.valid(summary.to_json()))
 

@@ -2,10 +2,14 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
+#include <windows.h>
 #else
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -272,4 +276,61 @@ MOONBIT_FFI_EXPORT int32_t mbt_xtool_stderr_is_tty(void) {
 #else
   return isatty(2) ? 1 : 0;
 #endif
+}
+
+MOONBIT_FFI_EXPORT int32_t mbt_xtool_stdout_is_tty(void) {
+#ifdef _WIN32
+  return _isatty(1) ? 1 : 0;
+#else
+  return isatty(1) ? 1 : 0;
+#endif
+}
+
+MOONBIT_FFI_EXPORT int64_t mbt_xtool_monotonic_ms(void) {
+#ifdef _WIN32
+  return (int64_t)GetTickCount64();
+#else
+  struct timespec ts;
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) {
+    return 0;
+  }
+  return (int64_t)ts.tv_sec * 1000LL + (int64_t)(ts.tv_nsec / 1000000L);
+#endif
+}
+
+MOONBIT_FFI_EXPORT int64_t mbt_xtool_file_size(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  const uint8_t *ptr = NULL;
+  size_t slice_len = 0;
+  if (!validate_slice(buf, off, len, &ptr, &slice_len) || slice_len == 0) {
+    return -1;
+  }
+  char stack_buf[1024];
+  char *path_c = stack_buf;
+  if (slice_len + 1 > sizeof(stack_buf)) {
+    path_c = (char *)malloc(slice_len + 1);
+    if (path_c == NULL) {
+      return -1;
+    }
+  }
+  memcpy(path_c, ptr, slice_len);
+  path_c[slice_len] = '\0';
+  int64_t out = -1;
+#ifdef _WIN32
+  struct _stat64 st;
+  if (_stat64(path_c, &st) == 0 && (st.st_mode & _S_IFREG) != 0) {
+    out = (int64_t)st.st_size;
+  }
+#else
+  struct stat st;
+  if (stat(path_c, &st) == 0 && S_ISREG(st.st_mode)) {
+    out = (int64_t)st.st_size;
+  }
+#endif
+  if (path_c != stack_buf) {
+    free(path_c);
+  }
+  return out;
 }

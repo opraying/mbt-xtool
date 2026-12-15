@@ -31,6 +31,10 @@ pub(all) struct PackSummary {
   sha256 : String
   slug : String
   bundle_id : String
+  build_stdout : String
+  build_stderr : String
+  build_ms : Int64
+  pack_ms : Int64
 }
 
 ///|
@@ -865,7 +869,9 @@ pub async fn XtoolContext::pack(
   skip_codesign~ : Bool = false,
   stub_libs~ : Array[String] = [],
   quiet~ : Bool = false,
+  on_phase~ : ((String) -> Unit)? = None,
 ) -> PackSummary raise XtoolError {
+  let emit_phase = fn(phase : String) { if on_phase is Some(cb) { cb(phase) } }
   let effective_release = release || opt_size
   let should_strip = strip_symbols.unwrap_or(effective_release)
   let caps = @Manifest.map_capabilities(
@@ -995,6 +1001,8 @@ pub async fn XtoolContext::pack(
       winappsdk_profile~,
       windows_min_os=self.manifest.windows.min_os,
     )
+    let h_t0 = @CoreFfi.monotonic_ms()
+    emit_phase("inject")
     let hres = @Holt.inject_shell(inject_spec) catch {
       err => raise XtoolError("Pack holt-guest failed: \{err}")
     }
@@ -1006,6 +1014,10 @@ pub async fn XtoolContext::pack(
       sha256: hres.sha256,
       slug: self.manifest.app.slug,
       bundle_id: self.manifest.app.id,
+      build_stdout: "",
+      build_stderr: "",
+      build_ms: 0L,
+      pack_ms: @CoreFfi.monotonic_ms() - h_t0,
     }
   }
 
@@ -1065,6 +1077,7 @@ pub async fn XtoolContext::pack(
       effective_stub_libs = combined
     }
   }
+  emit_phase("build")
   let bres = self.build(
     target,
     release=effective_release,
@@ -1075,6 +1088,10 @@ pub async fn XtoolContext::pack(
   @CoreFfi.fs_remove_all(win_res_stage) catch {
     _ => ()
   }
+  let pack_t0 = @CoreFfi.monotonic_ms()
+  if should_strip {
+    emit_phase("strip")
+  }
   let (pack_bin_path, staged_bin_cleanup) = prepare_pack_binary(
     bres.artifact_path,
     target,
@@ -1082,6 +1099,7 @@ pub async fn XtoolContext::pack(
     self.out_dir,
     should_strip,
   )
+  emit_phase("bundle")
 
   let pout : @Pack.PackOutput = match target {
     MacosArm64 | MacosX86_64 => {
@@ -1155,6 +1173,7 @@ pub async fn XtoolContext::pack(
       }
       if format.trim().to_lower() == "dmg" ||
         format.trim().to_lower() == "macos-dmg" {
+        emit_phase("dmg")
         @Pack.pack_macos_dmg(
           res.artifact_path,
           join_path(self.out_dir, tid),
@@ -1165,6 +1184,7 @@ pub async fn XtoolContext::pack(
         }
       } else if format.trim().to_lower() == "pkg" ||
         format.trim().to_lower() == "macos-pkg" {
+        emit_phase("pkg")
         @Pack.pack_macos_pkg(
           res.artifact_path,
           join_path(self.out_dir, tid),
@@ -1212,6 +1232,18 @@ pub async fn XtoolContext::pack(
         self.manifest.apple.ios.info_plist_merge,
         self.manifest.apple.ios.info_plist,
       )
+      let mobileprovision_path : String? = if target == IosArm64 &&
+        !self.manifest.apple.ios.mobileprovision.trim().is_empty() {
+        let mp_raw = self.manifest.apple.ios.mobileprovision.trim().to_owned()
+        let abs = if is_abs_path(mp_raw) {
+          mp_raw
+        } else {
+          join_path(self.project_dir, mp_raw)
+        }
+        Some(abs)
+      } else {
+        None
+      }
       let spec = @Pack.IosPackSpec::new(
         app_name=self.manifest.app.name,
         exec_name=self.manifest.app.slug,
@@ -1230,6 +1262,7 @@ pub async fn XtoolContext::pack(
         plist_overrides~,
         icon_png~,
         prebuilt_assets_car=assets_car,
+        mobileprovision_path~,
         entitlements_plist=ent_path,
         skip_codesign~,
         assets=manifest_assets,
@@ -1357,6 +1390,9 @@ pub async fn XtoolContext::pack(
         pack_bin_path,
         self.manifest.linux.depends,
       )
+      let appimage_runtime_path = @Sdk.discover_appimage_runtime(
+        arch=if target == LinuxArm64 { "aarch64" } else { "x86_64" },
+      )
       let spec = @Pack.LinuxPackSpec::new(
         package_name=self.manifest.app.slug,
         app_name=self.manifest.app.name,
@@ -1371,6 +1407,7 @@ pub async fn XtoolContext::pack(
         startup_wm_class=self.manifest.linux.startup_wm_class,
         icon_png~,
         assets=manifest_assets,
+        appimage_runtime_path~,
       )
       let fmt = if fmt_override.is_empty() {
         if self.manifest.linux.formats.length() > 0 {
@@ -1521,6 +1558,10 @@ pub async fn XtoolContext::pack(
     sha256: pout.sha256,
     slug: self.manifest.app.slug,
     bundle_id: self.manifest.app.id,
+    build_stdout: bres.stdout,
+    build_stderr: bres.stderr,
+    build_ms: bres.elapsed_ms,
+    pack_ms: @CoreFfi.monotonic_ms() - pack_t0,
   }
 }
 
@@ -1633,7 +1674,10 @@ pub async fn XtoolContext::pack_macos_universal(
   strip_symbols~ : Bool? = None,
   skip_codesign~ : Bool = false,
   quiet~ : Bool = false,
+  on_phase~ : ((String) -> Unit)? = None,
 ) -> PackSummary raise XtoolError {
+  let emit_phase = fn(phase : String) { if on_phase is Some(cb) { cb(phase) } }
+  emit_phase("build-arm64")
   let arm = self.pack(
     MacosArm64,
     format="app",
@@ -1643,6 +1687,7 @@ pub async fn XtoolContext::pack_macos_universal(
     skip_codesign=true,
     quiet~,
   )
+  emit_phase("build-x86_64")
   let x64 = self.pack(
     MacosX86_64,
     format="app",
@@ -1652,6 +1697,8 @@ pub async fn XtoolContext::pack_macos_universal(
     skip_codesign=true,
     quiet~,
   )
+  let merge_t0 = @CoreFfi.monotonic_ms()
+  emit_phase("merge")
   let uni_dir = join_path(self.out_dir, "macos-universal")
   @CoreFfi.fs_mkdir_all(uni_dir) catch {
     err => raise XtoolError("mkdir '\{uni_dir}': \{err}")
@@ -1666,6 +1713,7 @@ pub async fn XtoolContext::pack_macos_universal(
     err => raise XtoolError("merge macos-universal failed: \{err}")
   }
   if !skip_codesign {
+    emit_phase("sign")
     let spec = @Sign.AppleSignSpec::new(
       merged,
       identity="adhoc",
@@ -1678,6 +1726,7 @@ pub async fn XtoolContext::pack_macos_universal(
   }
   let fmt = format.trim().to_owned().to_lower()
   let pout : @Pack.PackOutput = if fmt == "dmg" || fmt == "macos-dmg" {
+    emit_phase("dmg")
     @Pack.pack_macos_dmg(
       merged,
       uni_dir,
@@ -1687,6 +1736,7 @@ pub async fn XtoolContext::pack_macos_universal(
       err => raise XtoolError("pack macos-universal dmg failed: \{err}")
     }
   } else if fmt == "pkg" || fmt == "macos-pkg" {
+    emit_phase("pkg")
     @Pack.pack_macos_pkg(
       merged,
       uni_dir,
@@ -1715,6 +1765,20 @@ pub async fn XtoolContext::pack_macos_universal(
     sha256: pout.sha256,
     slug: self.manifest.app.slug,
     bundle_id: self.manifest.app.id,
+    build_stdout: arm.build_stdout + "\n" + x64.build_stdout,
+    build_stderr: arm.build_stderr + "\n" + x64.build_stderr,
+    build_ms: arm.build_ms + x64.build_ms,
+    pack_ms: arm.pack_ms + x64.pack_ms + (@CoreFfi.monotonic_ms() - merge_t0),
+  }
+}
+
+///|
+/// Signs a Linux package (`.deb`, `.rpm`, `.tar.gz`, `.AppImage`) via GPG.
+pub fn XtoolContext::sign_linux(
+  spec : @Sign.LinuxSignSpec,
+) -> String raise XtoolError {
+  @Sign.sign_linux_package(spec) catch {
+    err => raise XtoolError("Linux GPG signing failed: \{err}")
   }
 }
 

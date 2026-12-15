@@ -28,6 +28,7 @@ mx inspect <path> [--to-xml <out> | --to-binary <out>] [--json]
 # Inspect or install cross-platform SDKs/sysroots
 mx sdk list [--json]
 mx sdk install linux-stubs --mbt-linux <dir> [--arch x86_64|aarch64]
+mx sdk install appimage-runtime [--arch x86_64|aarch64]
 mx sdk install windows --accept-ms-license [--arch x86_64]
 mx sdk install winappsdk [--version 1.8] [--arch x64|arm64] --accept-ms-license
 mx sdk extract-xcode <Xcode.xip> [--slim|--full]
@@ -43,7 +44,8 @@ mx pack -t macos-universal [-f app|dmg|pkg] [--release] [--json]
 # Sign, notarize (Apple), Authenticode-sign (Windows), inject Holt shell, watch, run, symbolize & cap-gen
 mx sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
 mx sign <artifact> --notarize [--keychain-profile <p> | --apple-id <id> --team-id <t>]
-mx sign <artifact> --win [--win-pfx <file> | --win-sha1 <hash>]
+mx sign <artifact> --win [--p12 <cert.pfx>] [--tsa <url>]
+mx sign <artifact> --gpg [--gpg-key <id>] [--detached]
 mx inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--winappsdk-dir <dir>] [--winappsdk-mode self-contained|framework|framework-bootstrap] [--winappsdk-profile ui|full] [--json]
 mx dev -t <target> [--poll-ms <ms>] [--once]
 mx run -t <target> [-d <device_id>] [--variant <name>] [--release] [-- <app-args...>]

@@ -6,6 +6,8 @@ import {
 }
 
 // Values
+pub fn discover_appimage_runtime(arch? : String) -> String?
+
 pub fn discover_winappsdk_dir(version? : String, arch? : String) -> String?
 
 pub fn extract_xcode_xip(String, out_dir? : String?, slim? : Bool) -> String raise SdkError
@@ -13,6 +15,8 @@ pub fn extract_xcode_xip(String, out_dir? : String?, slim? : Bool) -> String rai
 pub fn format_sdks_json(Array[SdkEntry]) -> String
 
 pub fn format_sdks_text(Array[SdkEntry]) -> String
+
+pub fn install_appimage_runtime(arch? : String, out_dir? : String?, url? : String?) -> String raise SdkError
 
 pub fn install_linux_stubs(String, arch? : String, out_dir? : String?, llvm_ifs_bin? : String?) -> Array[String] raise SdkError
 

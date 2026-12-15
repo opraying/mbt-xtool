@@ -280,3 +280,19 @@ test "extract_atos_target_context selects target module load_addr from multi-mod
   assert_eq(load_addr, Some("0x100000000"))
   assert_eq(addrs, ["0x100004abc", "0x100008def"])
 }
+
+///|
+test "parse_crash_frames parses Windows PE/PDB and WinDbg frames" {
+  let win_log =
+    #|00 000000a112340000 00007ff712345678 demo.exe+0x1a40
+    #|01 000000a112340040 00007ff712346789 host.dll!0x2b80
+    #|
+  let frames = @Symbolize.parse_crash_frames(win_log)
+  assert_eq(frames.length(), 2)
+  assert_eq(frames[0].index, 0)
+  assert_eq(frames[0].module_name, "demo.exe")
+  assert_eq(frames[0].address, "0x1a40")
+  assert_eq(frames[1].index, 1)
+  assert_eq(frames[1].module_name, "host.dll")
+  assert_eq(frames[1].address, "0x2b80")
+}
