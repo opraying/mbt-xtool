@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0] - 2026-12-15
+
+_Changes since `056906f24ffdd6bc487c89921db1cf06f84f004c`_
+
+### Features
+
+- feat!: add Apple notarize/dmg/universal/inside-out signing, Windows Authenticode, build variants, store compliance, and full repro flags (`9bcc908`)
+
 ## [0.3.4] - 2026-12-15
 
 _Changes since `bd8342b888129e95c90fdf15911b6a47e264024d`_
@@ -63,6 +71,7 @@ _Milestone xtool-v010: unpublished._
 - Zero-Docker packagers for Apple (`.app`/`.ipa` + cross-platform `apple-codesign`), Android (16 KiB page-aligned `.apk`), Linux (`.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs), Windows (`.zip`/Deflate `.msix`, pure-Rust PE `.rsrc` manifest merge, WinUI 3 `self-contained`/`framework`/`framework-bootstrap` via `sdk install winappsdk`), and `web`.
 - Holt `HOLTHBC1` shell injector (`xtool inject`), watch-classify dev loop (`xtool dev`), crash symbolizer, capability codegen (`xtool cap-gen`), device discovery, and host toolchain diagnostics.
 - Pure-MoonBit `scripts/prebuild.mbtx` resolving prebuilt `xtool_core` static archives (`core-v0.1.0`) with SHA-256 verification so registry consumers do not require Rust.
+
 
 
 
