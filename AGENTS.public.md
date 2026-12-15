@@ -29,9 +29,11 @@ Consumers do **not** need a Rust toolchain. `scripts/prebuild.mbtx` is pure Moon
 ## Usage Example
 
 ```moonbit
-let ctx = @Xtool.XtoolContext::load(".")
-let built = ctx.build(target="macos-arm64", release=true)
-let packed = ctx.pack(target="macos-arm64", format="app", release=true, binary_path=built.binary_path)
+let ctx = @Xtool.XtoolContext::load(project_dir=".")
+let target = @Shim.TargetTriple::parse("macos-arm64")
+let built = ctx.build(target, release=true)
+let packed = ctx.pack(target, format="app", release=true)
+println(built.binary_path)
 println(packed.artifact_path)
 ```
 

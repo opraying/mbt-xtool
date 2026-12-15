@@ -5,27 +5,27 @@
     "macos-arm64": {
       "archive": "xtool_core-macos-arm64.tar.gz",
       "file": "libxtool_core.a",
-      "sha256": "118d1095eefbc2373575db23d963bc51e8fc4bbb1984aec8ce5ccec185b80224"
+      "sha256": "d7b89489a0c7ff3d1ddfea4e62eca0f65e92910efb1976e81f1d33d4af2040e5"
     },
     "macos-x86_64": {
       "archive": "xtool_core-macos-x86_64.tar.gz",
       "file": "libxtool_core.a",
-      "sha256": "b72160ed14ea9fc32275bf5e0b34712140b334f01ea6d02e86ec3697f3da0cae"
+      "sha256": "8530b4a3629f9ebbe19b46eca49a15d83d37b1c02d58c22c6cd599fad9163e28"
     },
     "linux-x86_64": {
       "archive": "xtool_core-linux-x86_64.tar.gz",
       "file": "libxtool_core.a",
-      "sha256": "8ebbaa123147e83d062df8ae817db30c35636edddb04e13da5122a28fca159db"
+      "sha256": "fa09e95e135d57d1880edc0b6fba245338cab0dad2b1fd1f85e3d6620a6cdab7"
     },
     "linux-arm64": {
       "archive": "xtool_core-linux-arm64.tar.gz",
       "file": "libxtool_core.a",
-      "sha256": "dadbae674ab567bd67cccbab96fb5fb51a524d20cf6c7cc4aad6cd1ba365d8c3"
+      "sha256": "7dc9725de85bae372ea1ca2cce24f4fe4110ef99502574fa96796583746c64ed"
     },
     "windows-x86_64": {
       "archive": "xtool_core-windows-x86_64.tar.gz",
       "file": "xtool_core.lib",
-      "sha256": "2b6e66430d4ed5c7889e291ab3b655eec1ff8c08cc8dd6b77e0154ca011e5d6e"
+      "sha256": "09536fb69c12c8bbaef2d2c9fd854ce78b3c05ab688cfa93eab155d05ff18840"
     }
   }
 }
