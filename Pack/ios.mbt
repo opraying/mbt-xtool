@@ -207,19 +207,20 @@ pub fn build_ios_info_plist_dict(
     ])
   }
   let sd = spec.scene_delegate.trim().to_owned()
+  let scene_manifest : Map[String, @Plist.PlistValue] = {
+    "UIApplicationSupportsMultipleScenes": PBool(spec.multiple_scenes),
+  }
   if !sd.is_empty() {
-    base["UIApplicationSceneManifest"] = PDict({
-      "UIApplicationSupportsMultipleScenes": PBool(spec.multiple_scenes),
-      "UISceneConfigurations": PDict({
-        "UIWindowSceneSessionRoleApplication": PArray([
-          PDict({
-            "UISceneConfigurationName": PString("Default Configuration"),
-            "UISceneDelegateClassName": PString(sd),
-          }),
-        ]),
-      }),
+    scene_manifest["UISceneConfigurations"] = PDict({
+      "UIWindowSceneSessionRoleApplication": PArray([
+        PDict({
+          "UISceneConfigurationName": PString("Default Configuration"),
+          "UISceneDelegateClassName": PString(sd),
+        }),
+      ]),
     })
   }
+  base["UIApplicationSceneManifest"] = PDict(scene_manifest)
   if !icon_files.is_empty() {
     let icon_names : Array[@Plist.PlistValue] = []
     for f in icon_files {

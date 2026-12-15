@@ -696,6 +696,9 @@ test "render_ios_info_plist, pack_ios_app, and pack_ios_ipa" {
 
   let plist = @Pack.render_ios_info_plist(spec, ["AppIcon-60x60@2x.png"])
   assert_true(plist.contains("<key>UILaunchScreen</key>"))
+  assert_true(plist.contains("<key>UIApplicationSceneManifest</key>"))
+  assert_true(plist.contains("<key>UIApplicationSupportsMultipleScenes</key>"))
+  assert_false(plist.contains("<key>UISceneDelegateClassName</key>"))
   assert_true(plist.contains("<key>UIDeviceFamily</key>"))
   assert_true(plist.contains("<integer>1</integer>"))
   assert_true(plist.contains("<integer>2</integer>"))

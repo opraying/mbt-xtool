@@ -504,10 +504,10 @@ pub fn XtoolContext::check(
       })
     } else {
       findings.push({
-        severity: "warn",
+        severity: "ok",
         category: "ios",
-        message: "No [apple.ios].scene_delegate configured for iOS entry '\{ios_pkg}'",
-        hint: "If your UIKit app uses UISceneDelegate, set [apple.ios].scene_delegate so UIApplicationSceneManifest is generated",
+        message: "iOS entry '\{ios_pkg}' uses zero-config dynamic UIScene lifecycle (UIApplicationSceneManifest generated automatically)",
+        hint: "",
       })
     }
     let mp = self.manifest.apple.ios.info_plist_merge.trim().to_owned()
