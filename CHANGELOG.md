@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.1] - 2026-12-15
+
+_Changes since `be9a6859b2996a4d6bdbc13d0dd9f4ba8c8a2f89`_
+
+### Bug Fixes
+
+- fix: harden signing, universal lipo/codesign, AAB 16KB config, concurrency, symbolizer, and CLI JSON (`0d940e3`)
+
 ## [0.6.0] - 2026-12-15
 
 _Changes since `0875eb900cf7b341e12fd454ed6a456922362ee2`_
@@ -95,6 +103,7 @@ _Milestone xtool-v010: unpublished._
 - Zero-Docker packagers for Apple (`.app`/`.ipa` + cross-platform `apple-codesign`), Android (16 KiB page-aligned `.apk`), Linux (`.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs), Windows (`.zip`/Deflate `.msix`, pure-Rust PE `.rsrc` manifest merge, WinUI 3 `self-contained`/`framework`/`framework-bootstrap` via `sdk install winappsdk`), and `web`.
 - Holt `HOLTHBC1` shell injector (`xtool inject`), watch-classify dev loop (`xtool dev`), crash symbolizer, capability codegen (`xtool cap-gen`), device discovery, and host toolchain diagnostics.
 - Pure-MoonBit `scripts/prebuild.mbtx` resolving prebuilt `xtool_core` static archives (`core-v0.1.0`) with SHA-256 verification so registry consumers do not require Rust.
+
 
 
 
