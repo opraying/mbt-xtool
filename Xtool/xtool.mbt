@@ -970,6 +970,26 @@ fn discover_android_jar_path(target_sdk : Int32) -> String? {
 }
 
 ///|
+fn read_custom_android_manifest(
+  project_dir : String,
+  entry_pkg : String,
+) -> String? {
+  let manifest_file = join_path(
+    join_path(project_dir, entry_pkg),
+    "AndroidManifest.xml",
+  )
+  if !(@CoreFfi.fs_is_file(manifest_file) catch { _ => false }) {
+    return None
+  }
+  let raw = @CoreFfi.fs_read_text(manifest_file) catch { _ => "" }
+  if raw.trim().is_empty() {
+    None
+  } else {
+    Some(raw)
+  }
+}
+
+///|
 /// Detects `mbt.runtime.MbtActivity` in `<entry_pkg>/AndroidManifest.xml` and compiles
 /// `MbtActivity.class`, JNI stubs, and `mbt/runtime/*.java` for `Pack.pack_android_apk`.
 async fn prepare_android_mbt_activity(
@@ -1661,9 +1681,13 @@ pub async fn XtoolContext::pack(
         key_alias~,
         key_pass~,
       )
+      let custom_manifest_xml = read_custom_android_manifest(
+        self.project_dir,
+        entry_pkg,
+      )
       let is_aab = fmt_override == "aab" || fmt_override == "android-aab"
       let res = if is_aab {
-        @Pack.pack_android_aab(spec) catch {
+        @Pack.pack_android_aab_with_options(spec, custom_manifest_xml~) catch {
           err => {
             @CoreFfi.fs_remove_all(android_host_stage) catch {
               _ => ()
@@ -1672,7 +1696,7 @@ pub async fn XtoolContext::pack(
           }
         }
       } else {
-        @Pack.pack_android_apk(spec) catch {
+        @Pack.pack_android_apk_with_options(spec, custom_manifest_xml~) catch {
           err => {
             @CoreFfi.fs_remove_all(android_host_stage) catch {
               _ => ()
@@ -2203,6 +2227,267 @@ pub async fn XtoolContext::pack_macos_universal(
     build_stderr: combined_err,
     build_ms: par_ms,
     pack_ms: @CoreFfi.monotonic_ms() - merge_t0,
+    stage_timings,
+    build_log_path,
+  }
+}
+
+///|
+/// Builds both `android-arm64` (`arm64-v8a`) and `android-x86_64` (`x86_64`) in
+/// parallel and packages them into a single multi-ABI `.aab` (default) or Fat `.apk`.
+pub async fn XtoolContext::pack_android_universal(
+  self : XtoolContext,
+  format~ : String = "aab",
+  release~ : Bool = true,
+  opt_size~ : Bool = false,
+  strip_symbols~ : Bool? = None,
+  quiet~ : Bool = false,
+  on_phase~ : ((String) -> Unit)? = None,
+  on_stage_done~ : ((String, Int64) -> Unit)? = None,
+) -> PackSummary raise XtoolError {
+  let fmt_override = format.trim().to_owned().to_lower()
+  let is_aab = match fmt_override {
+    "" | "aab" | "android-aab" => true
+    "apk" | "android-apk" => false
+    _ =>
+      raise XtoolError(
+        "Unsupported android-universal format '\{format}' (expected 'aab' or 'apk')",
+      )
+  }
+  let stage_timings : Array[(String, Int64)] = []
+  let emit_phase = fn(phase : String) { if on_phase is Some(cb) { cb(phase) } }
+  let record_stage = fn(name : String, ms : Int64) {
+    stage_timings.push((name, ms))
+    if on_stage_done is Some(cb) {
+      cb(name, ms)
+    }
+  }
+  let effective_release = release || opt_size
+  let should_strip = strip_symbols.unwrap_or(effective_release)
+
+  let par_t0 = @CoreFfi.monotonic_ms()
+  emit_phase("build-universal")
+  let mut arm_res : Result[@Build.BuildResult, XtoolError]? = None
+  let mut x64_res : Result[@Build.BuildResult, XtoolError]? = None
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      arm_res = Some(
+        Ok(
+          self.build(AndroidArm64, release=effective_release, opt_size~, quiet~),
+        ) catch {
+          err => Err(err)
+        },
+      )
+    })
+    group.spawn_bg(() => {
+      x64_res = Some(
+        Ok(
+          self.build(
+            AndroidX86_64,
+            release=effective_release,
+            opt_size~,
+            quiet~,
+          ),
+        ) catch {
+          err => Err(err)
+        },
+      )
+    })
+  }) catch {
+    err => raise XtoolError("android-universal parallel build failed: \{err}")
+  }
+  let arm_b = match arm_res {
+    Some(Ok(v)) => v
+    Some(Err(e)) => raise e
+    None => raise XtoolError("android-arm64 build task did not complete")
+  }
+  let x64_b = match x64_res {
+    Some(Ok(v)) => v
+    Some(Err(e)) => raise e
+    None => raise XtoolError("android-x86_64 build task did not complete")
+  }
+  let par_ms = @CoreFfi.monotonic_ms() - par_t0
+  record_stage("build-universal", par_ms)
+
+  let pack_t0 = @CoreFfi.monotonic_ms()
+  let strip_t0 = @CoreFfi.monotonic_ms()
+  if should_strip {
+    emit_phase("strip")
+  }
+  let (arm_bin, arm_cleanup, _) = prepare_pack_binary(
+    arm_b.artifact_path,
+    AndroidArm64,
+    self.manifest.app.slug,
+    self.out_dir,
+    should_strip,
+  )
+  let (x64_bin, x64_cleanup, _) = prepare_pack_binary(
+    x64_b.artifact_path,
+    AndroidX86_64,
+    self.manifest.app.slug,
+    self.out_dir,
+    should_strip,
+  )
+  if should_strip {
+    record_stage("strip", @CoreFfi.monotonic_ms() - strip_t0)
+  }
+
+  let bundle_t0 = @CoreFfi.monotonic_ms()
+  emit_phase("bundle")
+  let caps = @Manifest.map_capabilities(
+    self.manifest.capabilities.allow,
+    self.manifest.capabilities.reasons,
+  ) catch {
+    err => raise XtoolError("Capability mapping error: \{err}")
+  }
+  let icon_png : String? = if self.manifest.app.icon.is_empty() {
+    None
+  } else {
+    let abs_icon = join_path(self.project_dir, self.manifest.app.icon)
+    if (@fs.exists(abs_icon) catch { _ => false }) {
+      Some(abs_icon)
+    } else {
+      None
+    }
+  }
+  let manifest_assets = resolve_manifest_assets(
+    self.project_dir,
+    self.manifest.app.assets,
+  )
+  let pkg_id = if self.manifest.android.application_id.is_empty() {
+    sanitize_android_id(self.manifest.app.id)
+  } else {
+    sanitize_android_id(self.manifest.android.application_id)
+  }
+  let uni_dir = join_path(self.out_dir, "android-universal")
+  let android_assets_stage = join_path(
+    self.out_dir,
+    ".android_assets_android-universal",
+  )
+  let assets_dir : String? = if manifest_assets.is_empty() {
+    None
+  } else {
+    @CoreFfi.fs_remove_all(android_assets_stage) catch {
+      _ => ()
+    }
+    @CoreFfi.fs_mkdir_all(android_assets_stage) catch {
+      err => raise XtoolError("mkdir android assets stage: \{err}")
+    }
+    for pair in manifest_assets {
+      let (src, rel) = pair
+      copy_tree_for_stage(src, join_path(android_assets_stage, rel))
+    }
+    Some(android_assets_stage)
+  }
+  let lib_slug = self.manifest.app.slug.replace_all(old="-", new="_")
+  let entry_pkg = @Manifest.resolve_entry_pkg(self.manifest, "android").unwrap_or(
+    ".",
+  )
+  let android_host_stage = join_path(
+    self.out_dir,
+    ".android_host_android-universal",
+  )
+  let (activity_name, java_inputs) = prepare_android_mbt_activity(
+    self.project_dir,
+    entry_pkg,
+    lib_slug,
+    self.manifest.android.target_sdk,
+    android_host_stage,
+  )
+  let custom_manifest_xml = read_custom_android_manifest(
+    self.project_dir,
+    entry_pkg,
+  )
+  let (keystore_path, keystore_pass, key_alias, key_pass) = resolve_android_keystore_from_env()
+  let spec = @Pack.AndroidPackSpec::new(
+    app_name=self.manifest.app.name,
+    package_id=pkg_id,
+    lib_slug~,
+    native_lib_path=arm_bin,
+    out_dir=uni_dir,
+    version_code=self.manifest.app.build_number,
+    version_name=self.manifest.app.version,
+    min_sdk=self.manifest.android.min_sdk,
+    target_sdk=self.manifest.android.target_sdk,
+    abi="arm64-v8a",
+    permissions=caps.android_permissions,
+    optional_features=caps.android_optional_features,
+    activity_name~,
+    java_inputs~,
+    icon_png~,
+    assets_dir~,
+    keystore_path~,
+    keystore_pass~,
+    key_alias~,
+    key_pass~,
+  )
+  let x64_slice = @Pack.AndroidAbiSlice::new(
+    abi="x86_64",
+    native_lib_path=x64_bin,
+  )
+  let cleanup = fn() {
+    @CoreFfi.fs_remove_all(android_host_stage) catch {
+      _ => ()
+    }
+    if assets_dir is Some(ad) {
+      @CoreFfi.fs_remove_all(ad) catch {
+        _ => ()
+      }
+    }
+    if arm_cleanup is Some(p) {
+      @CoreFfi.fs_remove_all(p) catch {
+        _ => ()
+      }
+    }
+    if x64_cleanup is Some(p) {
+      @CoreFfi.fs_remove_all(p) catch {
+        _ => ()
+      }
+    }
+  }
+  let pout = if is_aab {
+    @Pack.pack_android_aab_with_options(
+      spec,
+      extra_abi_slices=[x64_slice],
+      custom_manifest_xml~,
+    ) catch {
+      err => {
+        cleanup()
+        raise XtoolError("Pack android-universal AAB failed: \{err}")
+      }
+    }
+  } else {
+    @Pack.pack_android_apk_with_options(
+      spec,
+      extra_abi_slices=[x64_slice],
+      custom_manifest_xml~,
+    ) catch {
+      err => {
+        cleanup()
+        raise XtoolError("Pack android-universal APK failed: \{err}")
+      }
+    }
+  }
+  cleanup()
+  record_stage("bundle", @CoreFfi.monotonic_ms() - bundle_t0)
+
+  let combined_out = arm_b.stdout + "\n" + x64_b.stdout
+  let combined_err = arm_b.stderr + "\n" + x64_b.stderr
+  let build_log_path = write_sidecar_build_log(
+    uni_dir, combined_out, combined_err,
+  )
+  {
+    target: "android-universal",
+    format: pout.format,
+    artifact_path: pout.artifact_path,
+    target_dir: uni_dir,
+    sha256: pout.sha256,
+    slug: self.manifest.app.slug,
+    bundle_id: pkg_id,
+    build_stdout: combined_out,
+    build_stderr: combined_err,
+    build_ms: par_ms,
+    pack_ms: @CoreFfi.monotonic_ms() - pack_t0,
     stage_timings,
     build_log_path,
   }

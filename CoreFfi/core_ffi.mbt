@@ -54,6 +54,13 @@ extern "C" fn c_xtool_is_macho_file(
 ) -> Int32 = "mbt_xtool_is_macho_file"
 
 ///|
+#borrow(buf)
+extern "C" fn c_xtool_spawn_bg(buf : Bytes, off : Int32, len : Int32) -> Int64 = "mbt_xtool_spawn_bg"
+
+///|
+extern "C" fn c_xtool_kill_pid(pid : Int64) -> Int32 = "mbt_xtool_kill_pid"
+
+///|
 /// Writes UTF-8 text directly to `stderr` (keeping `stdout` pipe-clean).
 pub fn write_stderr(text : String) -> Unit {
   let bytes = @utf8.encode(text[:])
@@ -98,6 +105,63 @@ pub fn unique_token() -> String {
 pub fn is_macho_file(path : String) -> Bool {
   let bytes = @utf8.encode(path[:])
   c_xtool_is_macho_file(bytes, 0, bytes.length()) != 0
+}
+
+///|
+fn push_u32_le(buf : Array[Byte], v : Int32) -> Unit {
+  buf.push((v & 0xff).to_byte())
+  buf.push(((v >> 8) & 0xff).to_byte())
+  buf.push(((v >> 16) & 0xff).to_byte())
+  buf.push(((v >> 24) & 0xff).to_byte())
+}
+
+///|
+/// Spawns a background child process inheriting stdio in its own process group
+/// and returns its OS PID (used by `mx dev` live restart).
+pub fn spawn_bg(
+  program : String,
+  args : Array[String],
+  cwd? : String,
+) -> Int64 raise CoreError {
+  if program.is_empty() {
+    raise CoreError("spawn_bg: program must not be empty")
+  }
+  let all_args : Array[String] = [program]
+  for a in args {
+    all_args.push(a)
+  }
+  let buf : Array[Byte] = []
+  push_u32_le(buf, all_args.length())
+  let cwd_bytes = match cwd {
+    Some(c) if !c.is_empty() => @utf8.encode(c[:])
+    _ => b""
+  }
+  push_u32_le(buf, cwd_bytes.length())
+  for b in cwd_bytes {
+    buf.push(b)
+  }
+  for a in all_args {
+    let ab = @utf8.encode(a[:])
+    push_u32_le(buf, ab.length())
+    for b in ab {
+      buf.push(b)
+    }
+  }
+  let packed = Bytes::from_array(buf[:])
+  let pid = c_xtool_spawn_bg(packed, 0, packed.length())
+  if pid <= 0L {
+    raise CoreError("spawn_bg failed for '\{program}'")
+  }
+  pid
+}
+
+///|
+/// Cleanly terminates and reaps a background process spawned via `spawn_bg`.
+pub fn kill_pid(pid : Int64) -> Bool {
+  if pid <= 0L {
+    return false
+  }
+  c_xtool_kill_pid(pid) != 0
 }
 
 ///|

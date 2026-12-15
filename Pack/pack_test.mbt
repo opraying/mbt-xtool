@@ -181,6 +181,90 @@ test "render_android_manifest emits extractNativeLibs=false and permissions" {
 }
 
 ///|
+test "merge_android_manifest_xml preserves custom service, queries, deep link, and deduplicates permissions" {
+  let custom =
+    #|<?xml version="1.0" encoding="utf-8"?>
+    #|<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.placeholder.old">
+    #|    <uses-permission android:name="android.permission.INTERNET" />
+    #|    <queries>
+    #|        <intent>
+    #|            <action android:name="android.intent.action.VIEW" />
+    #|        </intent>
+    #|    </queries>
+    #|    <application android:allowBackup="false" android:supportsRtl="true">
+    #|        <service android:name=".SyncService" android:exported="false" />
+    #|        <provider android:name=".FileProvider" android:authorities="dev.opraying.merged.files" android:exported="false" />
+    #|        <activity android:name="mbt.runtime.MbtActivity" android:exported="true">
+    #|            <intent-filter>
+    #|                <action android:name="android.intent.action.MAIN" />
+    #|                <category android:name="android.intent.category.LAUNCHER" />
+    #|            </intent-filter>
+    #|            <intent-filter>
+    #|                <action android:name="android.intent.action.VIEW" />
+    #|                <category android:name="android.intent.category.DEFAULT" />
+    #|                <category android:name="android.intent.category.BROWSABLE" />
+    #|                <data android:scheme="myapp" android:host="open" />
+    #|            </intent-filter>
+    #|        </activity>
+    #|    </application>
+    #|</manifest>
+  let spec = @Pack.AndroidPackSpec::new(
+    app_name="MergedApp",
+    package_id="dev.opraying.merged",
+    lib_slug="merged_app",
+    native_lib_path="scratchpad/libmerged.so",
+    out_dir="scratchpad/out",
+    version_code=7,
+    version_name="2.1.0",
+    min_sdk=26,
+    target_sdk=35,
+    activity_name="mbt.runtime.MbtActivity",
+    permissions=["android.permission.INTERNET", "android.permission.CAMERA"],
+    optional_features=["android.hardware.camera"],
+  )
+  let merged = @Pack.merge_android_manifest_xml(custom, spec)
+  let doc = @Xml.parse_xml(merged)
+  assert_eq(doc.root.attr("package"), Some("dev.opraying.merged"))
+  assert_eq(doc.root.attr("android:versionCode"), Some("7"))
+  assert_eq(doc.root.attr("android:versionName"), Some("2.1.0"))
+  let sdk = doc.root.first_child("uses-sdk").unwrap()
+  assert_eq(sdk.attr("android:minSdkVersion"), Some("26"))
+  assert_eq(sdk.attr("android:targetSdkVersion"), Some("35"))
+  let mut internet_count = 0
+  let mut has_camera_perm = false
+  let mut has_camera_feat = false
+  let mut has_queries = false
+  for el in doc.root.child_elements() {
+    if el.name == "uses-permission" {
+      if el.attr("android:name") == Some("android.permission.INTERNET") {
+        internet_count += 1
+      } else if el.attr("android:name") == Some("android.permission.CAMERA") {
+        has_camera_perm = true
+      }
+    } else if el.name == "uses-feature" &&
+      el.attr("android:name") == Some("android.hardware.camera") {
+      has_camera_feat = el.attr("android:required") == Some("false")
+    } else if el.name == "queries" {
+      has_queries = true
+    }
+  }
+  assert_eq(internet_count, 1)
+  assert_true(has_camera_perm)
+  assert_true(has_camera_feat)
+  assert_true(has_queries)
+  let app = doc.root.first_child("application").unwrap()
+  assert_eq(app.attr("android:label"), Some("MergedApp"))
+  assert_eq(app.attr("android:allowBackup"), Some("false"))
+  assert_eq(app.attr("android:extractNativeLibs"), Some("false"))
+  assert_eq(app.attr("android:hasCode"), Some("true"))
+  assert_true(app.first_child("service") is Some(_))
+  assert_true(app.first_child("provider") is Some(_))
+  assert_true(merged.contains("android:scheme=\"myapp\""))
+  assert_true(merged.contains("android:name=\"android.app.lib_name\""))
+  assert_true(merged.contains("android:value=\"merged_app\""))
+}
+
+///|
 test "pack_android_apk builds 16KB aligned signed APK when Android SDK is present" {
   let base = "scratchpad/pack_android_test"
   @CoreFfi.fs_remove_all(base)

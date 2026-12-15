@@ -137,7 +137,22 @@ fn discover_jarsigner_bin(keytool_path : String) -> String {
 /// Packs and JAR-signs a Google Play-ready Android App Bundle (`.aab`)
 /// without Gradle or `bundletool`.
 pub fn pack_android_aab(spec : AndroidPackSpec) -> PackOutput raise PackError {
-  let (lib_slug, abi) = validate_android_pack_inputs(spec)
+  pack_android_aab_with_options(spec)
+}
+
+///|
+/// Packs and JAR-signs a single-ABI or multi-ABI Google Play Android App Bundle
+/// (`.aab`) with optional custom `AndroidManifest.xml` XML AST merging.
+pub fn pack_android_aab_with_options(
+  spec : AndroidPackSpec,
+  extra_abi_slices~ : Array[AndroidAbiSlice] = [],
+  custom_manifest_xml~ : String? = None,
+) -> PackOutput raise PackError {
+  let (lib_slug, slices) = validate_android_pack_slices(spec, extra_abi_slices)
+  let all_abis : Array[String] = []
+  for s in slices {
+    all_abis.push(s.abi)
+  }
   let tools = discover_android_tools(spec)
   let aab_name = if spec.apk_name.trim().is_empty() {
     "\{lib_slug}.aab"
@@ -178,12 +193,13 @@ pub fn pack_android_aab(spec : AndroidPackSpec) -> PackOutput raise PackError {
   }
   let effective_spec : AndroidPackSpec = { ..spec, res_dir: resolved_res_dir, }
 
+  let manifest_xml = match custom_manifest_xml {
+    Some(raw) if !raw.trim().is_empty() =>
+      merge_android_manifest_xml(raw, effective_spec)
+    _ => render_android_manifest(effective_spec)
+  }
   let manifest_path = join_path(stage_dir, "AndroidManifest.xml")
-  @CoreFfi.fs_write_text(
-    manifest_path,
-    render_android_manifest(effective_spec),
-    mode=420,
-  ) catch {
+  @CoreFfi.fs_write_text(manifest_path, manifest_xml, mode=420) catch {
     err => raise PackError("write AndroidManifest.xml: \{err}")
   }
 
@@ -238,7 +254,7 @@ pub fn pack_android_aab(spec : AndroidPackSpec) -> PackOutput raise PackError {
   )
 
   let native_pb_path = join_path(stage_dir, "native.pb")
-  @CoreFfi.fs_write_bytes(native_pb_path, encode_native_pb([abi])) catch {
+  @CoreFfi.fs_write_bytes(native_pb_path, encode_native_pb(all_abis)) catch {
     err => raise PackError("write native.pb: \{err}")
   }
   zip_entries.push(
@@ -329,28 +345,30 @@ pub fn pack_android_aab(spec : AndroidPackSpec) -> PackOutput raise PackError {
     )
   }
 
-  // 4. Native shared libraries under base/lib/<abi>/
-  zip_entries.push(
-    Json::object({
-      "archive_path": Json::string("base/lib/\{abi}/lib\{lib_slug}.so"),
-      "src_path": Json::string(spec.native_lib_path),
-      "mode": Json::number(493.0),
-      "store": Json::boolean(false),
-      "align": Json::number(0.0),
-    }),
-  )
-  for extra_lib in spec.extra_native_libs {
-    let (src, raw_name) = extra_lib
-    let lib_name = validate_rel_path(raw_name)
+  // 4. Native shared libraries under base/lib/<abi>/ (all ABI slices)
+  for slice in slices {
     zip_entries.push(
       Json::object({
-        "archive_path": Json::string("base/lib/\{abi}/\{lib_name}"),
-        "src_path": Json::string(src),
+        "archive_path": Json::string("base/lib/\{slice.abi}/lib\{lib_slug}.so"),
+        "src_path": Json::string(slice.native_lib_path),
         "mode": Json::number(493.0),
         "store": Json::boolean(false),
         "align": Json::number(0.0),
       }),
     )
+    for extra_lib in slice.extra_native_libs {
+      let (src, raw_name) = extra_lib
+      let lib_name = validate_rel_path(raw_name)
+      zip_entries.push(
+        Json::object({
+          "archive_path": Json::string("base/lib/\{slice.abi}/\{lib_name}"),
+          "src_path": Json::string(src),
+          "mode": Json::number(493.0),
+          "store": Json::boolean(false),
+          "align": Json::number(0.0),
+        }),
+      )
+    }
   }
 
   let final_aab = join_path(spec.out_dir, aab_name)

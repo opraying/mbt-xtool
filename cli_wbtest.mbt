@@ -213,12 +213,16 @@ test "CLI formatter helpers and new sdk/sign subcommands work cleanly" {
   assert_eq(strip_trailing_path_seps("dist/MyApp.app///"), "dist/MyApp.app")
   assert_eq(strip_trailing_path_seps("/"), "/")
 
-  // Verify `mx dev --variant beta` parses cleanly
-  guard cmd.parse_outcome(argv=["dev", "--variant", "beta", "--once"])
+  // Verify `mx dev --variant beta --no-run -d emulator-5554` parses cleanly
+  guard cmd.parse_outcome(argv=[
+      "dev", "--variant", "beta", "--once", "--no-run", "-d", "emulator-5554",
+    ])
     is Parsed(dm) else {
-    fail("expected parsed dev --variant")
+    fail("expected parsed dev --variant --no-run -d")
   }
   guard dm.subcommand is Some(("dev", dsub)) else { fail("expected dev sub") }
   assert_eq(m_opt(dsub, "variant"), "beta")
   assert_eq(m_flag(dsub, "once"), true)
+  assert_eq(m_flag(dsub, "no-run"), true)
+  assert_eq(m_opt(dsub, "device"), "emulator-5554")
 }

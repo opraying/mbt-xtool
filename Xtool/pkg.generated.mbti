@@ -101,6 +101,7 @@ pub fn XtoolContext::generate_cap_scope(Self) -> String raise XtoolError
 pub async fn XtoolContext::load(project_dir~ : String, manifest_path? : String, out_dir? : String, xtool_exe? : String, use_ccache? : Bool, variant? : String) -> Self raise XtoolError
 pub fn XtoolContext::notarize_apple(@Sign.AppleNotarizeSpec) -> @Sign.AppleNotarizeReport raise XtoolError
 pub async fn XtoolContext::pack(Self, @Shim.TargetTriple, format? : String, release? : Bool, opt_size? : Bool, strip_symbols? : Bool?, skip_codesign? : Bool, stub_libs? : Array[String], quiet? : Bool, on_phase? : ((String) -> Unit)?, on_stage_done? : ((String, Int64) -> Unit)?) -> PackSummary raise XtoolError
+pub async fn XtoolContext::pack_android_universal(Self, format? : String, release? : Bool, opt_size? : Bool, strip_symbols? : Bool?, quiet? : Bool, on_phase? : ((String) -> Unit)?, on_stage_done? : ((String, Int64) -> Unit)?) -> PackSummary raise XtoolError
 pub async fn XtoolContext::pack_macos_universal(Self, format? : String, release? : Bool, opt_size? : Bool, strip_symbols? : Bool?, skip_codesign? : Bool, quiet? : Bool, on_phase? : ((String) -> Unit)?, on_stage_done? : ((String, Int64) -> Unit)?) -> PackSummary raise XtoolError
 pub async fn XtoolContext::sdks() -> Array[@Sdk.SdkEntry]
 pub fn XtoolContext::sign_apple(String, identifier? : String?, hardened_runtime? : Bool) -> @Sign.AppleVerifyReport raise XtoolError

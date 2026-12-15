@@ -384,7 +384,7 @@ fn build_cli_command() -> @argparse.Command {
           @argparse.OptionArg(
             "target",
             short='t',
-            about="Comma-separated target triples (default: host target)",
+            about="Comma-separated target triples, macos-universal, or android-universal (default: host target)",
           ),
           @argparse.OptionArg(
             "format",
@@ -499,6 +499,10 @@ fn build_cli_command() -> @argparse.Command {
             "once",
             about="Perform a single build/pack pass and exit",
           ),
+          @argparse.FlagArg(
+            "no-run",
+            about="Rebuild and repack on change without launching/restarting the app",
+          ),
           @argparse.FlagArg("release", about="Run dev loop in release mode"),
         ],
         options=[
@@ -506,6 +510,11 @@ fn build_cli_command() -> @argparse.Command {
             "target",
             short='t',
             about="Target triple to watch (default: host target)",
+          ),
+          @argparse.OptionArg(
+            "device",
+            short='d',
+            about="Target simulator/emulator/device ID for live restart",
           ),
           @argparse.OptionArg(
             "project",

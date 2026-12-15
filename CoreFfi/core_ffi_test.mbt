@@ -13,7 +13,7 @@ fn read_u32_le(bytes : Bytes, off : Int32) -> Int32 {
 
 ///|
 test "core_version returns expected crate version" {
-  assert_eq(@CoreFfi.core_version(), "xtool_core/0.1.0")
+  assert_eq(@CoreFfi.core_version(), "xtool_core/0.2.0")
 }
 
 ///|
@@ -548,4 +548,11 @@ test "xwin_install rejects unaccepted license and ios_devices returns valid JSON
   assert_eq(@CoreFfi.fs_read_link(link_p), "thin.bin")
   assert_false(@CoreFfi.is_macho_file(link_p))
   @CoreFfi.fs_remove_all(sym_base)
+
+  // Verify spawn_bg + kill_pid cleanly launches, terminates, and reaps a child
+  if @CoreFfi.fs_is_file("/bin/sleep") {
+    let pid = @CoreFfi.spawn_bg("/bin/sleep", ["30"])
+    assert_true(pid > 0L)
+    assert_true(@CoreFfi.kill_pid(pid))
+  }
 }

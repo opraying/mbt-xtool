@@ -44,6 +44,13 @@ jobs:
           cp _build/native/release/build/xtool.exe "$stage_arm/mx"
           strip -x "$stage_arm/mx"
           chmod +x "$stage_arm/mx"
+          ver_out="$("$stage_arm/mx" version)"
+          echo "macos-arm64 smoke: $ver_out"
+          case "$ver_out" in
+            *"${TAG#v}"*) ;;
+            *) echo "::error::mx version '$ver_out' does not match tag '$TAG'"; exit 1 ;;
+          esac
+          "$stage_arm/mx" doctor --json >/dev/null
           cp LICENSE NOTICE README.md CHANGELOG.md "$stage_arm/"
           tar -C dist-cli -czf "dist-cli/mx-${TAG}-macos-arm64.tar.gz" "mx-${TAG}-macos-arm64"
 
@@ -123,6 +130,13 @@ jobs:
           cp _build/native/release/build/xtool.exe "$stage/${{ matrix.bin }}"
           strip --strip-unneeded "$stage/${{ matrix.bin }}" || true
           chmod +x "$stage/${{ matrix.bin }}"
+          ver_out="$("$stage/${{ matrix.bin }}" version)"
+          echo "${{ matrix.triple }} smoke: $ver_out"
+          case "$ver_out" in
+            *"${TAG#v}"*) ;;
+            *) echo "::error::mx version '$ver_out' does not match tag '$TAG'"; exit 1 ;;
+          esac
+          "$stage/${{ matrix.bin }}" doctor --json >/dev/null
           cp LICENSE NOTICE README.md CHANGELOG.md "$stage/"
           tar -C dist-cli -czf "dist-cli/mx-${TAG}-${{ matrix.triple }}.tar.gz" "mx-${TAG}-${{ matrix.triple }}"
 
@@ -137,6 +151,13 @@ jobs:
           $stage = "dist-cli/mx-$env:TAG-${{ matrix.triple }}"
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item "_build/native/release/build/xtool.exe" "$stage/${{ matrix.bin }}"
+          $verOut = & "$stage/${{ matrix.bin }}" version
+          Write-Host "windows-x86_64 smoke: $verOut"
+          $expectedVer = $env:TAG.TrimStart('v')
+          if ($verOut -notlike "*$expectedVer*") {
+            throw "mx version '$verOut' does not match tag '$env:TAG'"
+          }
+          & "$stage/${{ matrix.bin }}" doctor --json | Out-Null
           Copy-Item "LICENSE", "NOTICE", "README.md", "CHANGELOG.md" "$stage/"
           Compress-Archive -Path "$stage/*" -DestinationPath "dist-cli/mx-$env:TAG-${{ matrix.triple }}.zip" -Force
 

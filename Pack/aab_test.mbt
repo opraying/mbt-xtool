@@ -200,6 +200,95 @@ test "pack_android_aab builds and JAR-signs valid AAB when Android SDK + jarsign
 }
 
 ///|
+test "pack_android_aab_with_options builds multi-ABI AAB with custom manifest merge" {
+  let base = "scratchpad/pack_aab_multi_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let arm64_so = "\{base}/libdemo_arm64.so"
+  let x64_so = "\{base}/libdemo_x64.so"
+  @CoreFfi.fs_write_bytes(arm64_so, build_minimal_android_elf64_so(183))
+  @CoreFfi.fs_write_bytes(x64_so, build_minimal_android_elf64_so(62))
+  let out_dir = "\{base}/dist"
+  let ks_cache = "\{base}/ks_cache"
+
+  let spec = @Pack.AndroidPackSpec::new(
+    app_name="MultiBundle",
+    package_id="dev.opraying.multibundle",
+    lib_slug="demo",
+    native_lib_path=arm64_so,
+    out_dir~,
+    abi="arm64-v8a",
+    permissions=["android.permission.INTERNET"],
+    keystore_cache_dir=Some(ks_cache),
+  )
+
+  let dup_err = Ok(
+    @Pack.pack_android_aab_with_options(spec, extra_abi_slices=[
+      @Pack.AndroidAbiSlice::new(abi="arm64-v8a", native_lib_path=arm64_so),
+    ]),
+  ) catch {
+    e => Err(e)
+  }
+  assert_true(dup_err is Err(_))
+
+  let _ = @Pack.discover_android_tools(spec) catch {
+    _ => {
+      @CoreFfi.fs_remove_all(base)
+      return
+    }
+  }
+  let js_probe = @CoreFfi.exec("jarsigner", ["-help"]) catch {
+    _ => {
+      @CoreFfi.fs_remove_all(base)
+      return
+    }
+  }
+  if js_probe.exit_code != 0 {
+    @CoreFfi.fs_remove_all(base)
+    return
+  }
+
+  let custom_xml =
+    #|<?xml version="1.0" encoding="utf-8"?>
+    #|<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.old.placeholder">
+    #|    <application android:allowBackup="false">
+    #|        <service android:name=".BgWorker" android:exported="false" />
+    #|        <activity android:name="android.app.NativeActivity" android:exported="true">
+    #|            <intent-filter>
+    #|                <action android:name="android.intent.action.MAIN" />
+    #|                <category android:name="android.intent.category.LAUNCHER" />
+    #|            </intent-filter>
+    #|        </activity>
+    #|    </application>
+    #|</manifest>
+
+  let out = @Pack.pack_android_aab_with_options(
+    spec,
+    extra_abi_slices=[
+      @Pack.AndroidAbiSlice::new(abi="x86_64", native_lib_path=x64_so),
+    ],
+    custom_manifest_xml=Some(custom_xml),
+  )
+  assert_eq(out.format, "android-aab")
+  assert_true(@CoreFfi.fs_is_file(out.artifact_path))
+
+  let extract_dir = "\{base}/extracted"
+  @CoreFfi.fs_extract_zip(out.artifact_path, extract_dir)
+  assert_true(
+    @CoreFfi.fs_is_file("\{extract_dir}/base/lib/arm64-v8a/libdemo.so"),
+  )
+  assert_true(@CoreFfi.fs_is_file("\{extract_dir}/base/lib/x86_64/libdemo.so"))
+  let native_pb = @CoreFfi.fs_read_bytes("\{extract_dir}/base/native.pb")
+  let expected_pb = @Pack.encode_native_pb(["arm64-v8a", "x86_64"])
+  assert_eq(native_pb, expected_pb)
+
+  let verify = @CoreFfi.exec("jarsigner", ["-verify", out.artifact_path])
+  assert_eq(verify.exit_code, 0)
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
 test "pack_macos_pkg builds signed-ready component installer when productbuild exists" {
   if !@CoreFfi.fs_is_file("/usr/bin/productbuild") ||
     !@CoreFfi.fs_is_file("/usr/bin/codesign") {

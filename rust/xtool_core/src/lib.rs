@@ -121,7 +121,7 @@ fn ffi_guard_bin<F: FnOnce() -> *mut u8>(out_len: *mut usize, f: F) -> *mut u8 {
 /// Returns a null-terminated static C string identifying the crate version.
 #[no_mangle]
 pub extern "C" fn xtool_core_version() -> *const c_char {
-    c"xtool_core/0.1.0".as_ptr()
+    concat!("xtool_core/", env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *const c_char
 }
 
 /// Frees a buffer previously returned by any `xtool_*` function.

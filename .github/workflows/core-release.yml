@@ -69,6 +69,12 @@ jobs:
           echo "$GITHUB_WORKSPACE/.zig-venv/bin" >> "$GITHUB_PATH"
           cargo install --locked cargo-zigbuild
 
+      - name: Run Rust unit tests (native hosts)
+        if: matrix.triple == 'macos-arm64' || matrix.triple == 'linux-x86_64' || matrix.triple == 'windows-x86_64'
+        shell: bash
+        working-directory: rust/xtool_core
+        run: cargo test --locked
+
       - name: Build xtool_core (macOS)
         if: matrix.method == 'cargo'
         shell: bash
@@ -116,21 +122,59 @@ jobs:
           path: dist-all
           merge-multiple: true
 
-      - name: Generate SHA256SUMS and upload GitHub Release
+      - name: Generate SHA256SUMS, core-manifest.json, and upload GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           cd dist-all
           sha256sum xtool_core-*.tar.gz > SHA256SUMS.txt
           cat SHA256SUMS.txt
-          if ! gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release create "$TAG" SHA256SUMS.txt \
-              --repo "${{ github.repository }}" \
+          python3 - "$TAG" "$REPO" <<'PY'
+          import json, os, sys
+          tag, repo = sys.argv[1], sys.argv[2]
+          hashes = {}
+          with open("SHA256SUMS.txt", "r", encoding="utf-8") as fh:
+              for line in fh:
+                  parts = line.strip().split()
+                  if len(parts) == 2:
+                      hashes[parts[1]] = parts[0]
+          targets_order = [
+              ("macos-arm64", "xtool_core-macos-arm64.tar.gz", "libxtool_core.a"),
+              ("macos-x86_64", "xtool_core-macos-x86_64.tar.gz", "libxtool_core.a"),
+              ("linux-x86_64", "xtool_core-linux-x86_64.tar.gz", "libxtool_core.a"),
+              ("linux-arm64", "xtool_core-linux-arm64.tar.gz", "libxtool_core.a"),
+              ("windows-x86_64", "xtool_core-windows-x86_64.tar.gz", "xtool_core.lib"),
+          ]
+          targets = {}
+          for triple, archive, libfile in targets_order:
+              sha = hashes.get(archive, "")
+              if len(sha) != 64:
+                  sys.exit(f"missing or invalid sha256 for {archive}: {sha!r}")
+              targets[triple] = {"archive": archive, "file": libfile, "sha256": sha}
+          manifest = {
+              "core_tag": tag,
+              "base_url": f"https://github.com/{repo}/releases/download/{tag}",
+              "targets": targets,
+          }
+          with open("core-manifest.json", "w", encoding="utf-8") as out:
+              json.dump(manifest, out, indent=2)
+              out.write("\n")
+          PY
+          cat core-manifest.json
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            for f in xtool_core-*.tar.gz core-manifest.json SHA256SUMS.txt; do
+              gh release upload "$TAG" "$f" --repo "$REPO" --clobber
+            done
+          else
+            gh release create "$TAG" --draft \
+              --repo "$REPO" \
               --title "xtool_core $TAG" \
-              --notes "Prebuilt xtool_core static archives (.tar.gz) for $TAG."
+              --notes "Prebuilt xtool_core static archives (.tar.gz) and core-manifest.json for $TAG."
+            for f in xtool_core-*.tar.gz core-manifest.json SHA256SUMS.txt; do
+              gh release upload "$TAG" "$f" --repo "$REPO" --clobber
+            done
+            gh release edit "$TAG" --draft=false --repo "$REPO"
           fi
-          for f in xtool_core-*.tar.gz SHA256SUMS.txt; do
-            gh release upload "$TAG" "$f" --repo "${{ github.repository }}" --clobber
-          done

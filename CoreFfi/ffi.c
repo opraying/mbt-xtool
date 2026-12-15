@@ -10,6 +10,9 @@
 #include <process.h>
 #include <windows.h>
 #else
+#include <errno.h>
+#include <signal.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #endif
@@ -495,4 +498,263 @@ MOONBIT_FFI_EXPORT int32_t mbt_xtool_is_macho_file(
   }
 #endif
   return check_macho_header(hdr, nread);
+}
+
+static int read_u32_le_checked(
+    const uint8_t *ptr,
+    size_t total,
+    size_t *pos,
+    uint32_t *out) {
+  if (*pos + 4 > total) {
+    return 0;
+  }
+  const uint8_t *p = ptr + *pos;
+  *out = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+         ((uint32_t)p[3] << 24);
+  *pos += 4;
+  return 1;
+}
+
+static char *read_cstr_checked(
+    const uint8_t *ptr,
+    size_t total,
+    size_t *pos,
+    uint32_t slen) {
+  if ((size_t)slen > total - *pos) {
+    return NULL;
+  }
+  const uint8_t *p = ptr + *pos;
+  if (slen > 0 && memchr(p, '\0', (size_t)slen) != NULL) {
+    return NULL;
+  }
+  char *s = (char *)malloc((size_t)slen + 1);
+  if (s == NULL) {
+    return NULL;
+  }
+  if (slen > 0) {
+    memcpy(s, p, (size_t)slen);
+  }
+  s[slen] = '\0';
+  *pos += (size_t)slen;
+  return s;
+}
+
+#ifdef _WIN32
+static wchar_t *utf8_to_wide_alloc(const char *s) {
+  if (s == NULL) {
+    return NULL;
+  }
+  int wlen = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, NULL, 0);
+  if (wlen <= 0) {
+    return NULL;
+  }
+  wchar_t *w = (wchar_t *)malloc((size_t)wlen * sizeof(wchar_t));
+  if (w == NULL) {
+    return NULL;
+  }
+  if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, s, -1, w, wlen) <= 0) {
+    free(w);
+    return NULL;
+  }
+  return w;
+}
+
+static int append_win_quoted(
+    wchar_t **buf,
+    size_t *len,
+    size_t *cap,
+    const wchar_t *arg) {
+  size_t need_extra = wcslen(arg) * 2 + 8;
+  if (*len + need_extra > *cap) {
+    size_t ncap = (*cap == 0 ? 256 : *cap * 2) + need_extra;
+    wchar_t *nb = (wchar_t *)realloc(*buf, ncap * sizeof(wchar_t));
+    if (nb == NULL) {
+      return 0;
+    }
+    *buf = nb;
+    *cap = ncap;
+  }
+  if (*len > 0) {
+    (*buf)[(*len)++] = L' ';
+  }
+  int needs_quotes = (*arg == L'\0');
+  for (const wchar_t *p = arg; *p != L'\0'; ++p) {
+    if (*p == L' ' || *p == L'\t' || *p == L'"') {
+      needs_quotes = 1;
+      break;
+    }
+  }
+  if (!needs_quotes) {
+    size_t alen = wcslen(arg);
+    memcpy(*buf + *len, arg, alen * sizeof(wchar_t));
+    *len += alen;
+    (*buf)[*len] = L'\0';
+    return 1;
+  }
+  (*buf)[(*len)++] = L'"';
+  size_t bs = 0;
+  for (const wchar_t *p = arg; *p != L'\0'; ++p) {
+    if (*p == L'\\') {
+      bs++;
+    } else if (*p == L'"') {
+      for (size_t k = 0; k < bs * 2 + 1; ++k) {
+        (*buf)[(*len)++] = L'\\';
+      }
+      (*buf)[(*len)++] = L'"';
+      bs = 0;
+    } else {
+      for (size_t k = 0; k < bs; ++k) {
+        (*buf)[(*len)++] = L'\\';
+      }
+      bs = 0;
+      (*buf)[(*len)++] = *p;
+    }
+  }
+  for (size_t k = 0; k < bs * 2; ++k) {
+    (*buf)[(*len)++] = L'\\';
+  }
+  (*buf)[(*len)++] = L'"';
+  (*buf)[*len] = L'\0';
+  return 1;
+}
+#endif
+
+MOONBIT_FFI_EXPORT int64_t mbt_xtool_spawn_bg(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  const uint8_t *ptr = NULL;
+  size_t total = 0;
+  if (!validate_slice(buf, off, len, &ptr, &total)) {
+    return -1;
+  }
+  size_t pos = 0;
+  uint32_t n_args = 0;
+  uint32_t cwd_len = 0;
+  if (!read_u32_le_checked(ptr, total, &pos, &n_args) || n_args == 0 ||
+      n_args > 1024) {
+    return -1;
+  }
+  if (!read_u32_le_checked(ptr, total, &pos, &cwd_len)) {
+    return -1;
+  }
+  char *cwd = NULL;
+  if (cwd_len > 0) {
+    cwd = read_cstr_checked(ptr, total, &pos, cwd_len);
+    if (cwd == NULL) {
+      return -1;
+    }
+  }
+  char **argv = (char **)calloc((size_t)n_args + 1, sizeof(char *));
+  if (argv == NULL) {
+    free(cwd);
+    return -1;
+  }
+  for (uint32_t i = 0; i < n_args; ++i) {
+    uint32_t alen = 0;
+    if (!read_u32_le_checked(ptr, total, &pos, &alen)) {
+      for (uint32_t j = 0; j < i; ++j) free(argv[j]);
+      free(argv);
+      free(cwd);
+      return -1;
+    }
+    argv[i] = read_cstr_checked(ptr, total, &pos, alen);
+    if (argv[i] == NULL) {
+      for (uint32_t j = 0; j < i; ++j) free(argv[j]);
+      free(argv);
+      free(cwd);
+      return -1;
+    }
+  }
+  argv[n_args] = NULL;
+
+  int64_t out_pid = -1;
+#ifdef _WIN32
+  wchar_t *cmdline = NULL;
+  size_t cmd_len = 0;
+  size_t cmd_cap = 0;
+  int ok = 1;
+  for (uint32_t i = 0; i < n_args; ++i) {
+    wchar_t *wa = utf8_to_wide_alloc(argv[i]);
+    if (wa == NULL || !append_win_quoted(&cmdline, &cmd_len, &cmd_cap, wa)) {
+      free(wa);
+      ok = 0;
+      break;
+    }
+    free(wa);
+  }
+  wchar_t *wcwd = cwd != NULL ? utf8_to_wide_alloc(cwd) : NULL;
+  if (ok && (cwd == NULL || wcwd != NULL) && cmdline != NULL) {
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    ZeroMemory(&si, sizeof(si));
+    ZeroMemory(&pi, sizeof(pi));
+    si.cb = sizeof(si);
+    if (CreateProcessW(
+            NULL, cmdline, NULL, NULL, TRUE, CREATE_NEW_PROCESS_GROUP, NULL,
+            wcwd, &si, &pi)) {
+      out_pid = (int64_t)pi.dwProcessId;
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+    }
+  }
+  free(wcwd);
+  free(cmdline);
+#else
+  pid_t pid = fork();
+  if (pid == 0) {
+    (void)setsid();
+    if (cwd != NULL && chdir(cwd) != 0) {
+      _exit(127);
+    }
+    execvp(argv[0], argv);
+    _exit(127);
+  } else if (pid > 0) {
+    out_pid = (int64_t)pid;
+  }
+#endif
+
+  for (uint32_t i = 0; i < n_args; ++i) {
+    free(argv[i]);
+  }
+  free(argv);
+  free(cwd);
+  return out_pid;
+}
+
+MOONBIT_FFI_EXPORT int32_t mbt_xtool_kill_pid(int64_t pid) {
+  if (pid <= 0) {
+    return 0;
+  }
+#ifdef _WIN32
+  HANDLE h = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid);
+  if (h == NULL) {
+    return 0;
+  }
+  int32_t ok = TerminateProcess(h, 0) ? 1 : 0;
+  (void)WaitForSingleObject(h, 500);
+  CloseHandle(h);
+  return ok;
+#else
+  pid_t p = (pid_t)pid;
+  int st = 0;
+  pid_t r = waitpid(p, &st, WNOHANG);
+  if (r == p) {
+    return 1;
+  }
+  if (kill(-p, SIGTERM) != 0 && errno == ESRCH) {
+    (void)kill(p, SIGTERM);
+  }
+  for (int i = 0; i < 20; ++i) {
+    r = waitpid(p, &st, WNOHANG);
+    if (r == p || (r < 0 && errno == ECHILD)) {
+      return 1;
+    }
+    usleep(15000);
+  }
+  (void)kill(-p, SIGKILL);
+  (void)kill(p, SIGKILL);
+  (void)waitpid(p, &st, 0);
+  return 1;
+#endif
 }

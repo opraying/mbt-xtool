@@ -38,6 +38,23 @@ pub(all) struct AndroidPackSpec {
 
 ///|
 #derive(Debug)
+pub(all) struct AndroidAbiSlice {
+  abi : String
+  native_lib_path : String
+  extra_native_libs : Array[(String, String)]
+}
+
+///|
+pub fn AndroidAbiSlice::new(
+  abi~ : String,
+  native_lib_path~ : String,
+  extra_native_libs~ : Array[(String, String)] = [],
+) -> AndroidAbiSlice {
+  { abi, native_lib_path, extra_native_libs, }
+}
+
+///|
+#derive(Debug)
 pub(all) struct AndroidToolchain {
   aapt2 : String
   d8 : String?
@@ -340,51 +357,10 @@ pub fn discover_android_tools(
 }
 
 ///|
-pub fn render_android_manifest(spec : AndroidPackSpec) -> String {
-  let activity = if spec.activity_name.is_empty() {
-    "android.app.NativeActivity"
-  } else {
-    spec.activity_name
-  }
-  let has_code = !spec.java_inputs.is_empty() ||
-    !spec.dex_paths.is_empty() ||
-    activity != "android.app.NativeActivity"
-  let has_code_str = if has_code { "true" } else { "false" }
-  let manifest_children : Array[@Xml.XmlNode] = [
-    @Xml.XmlNode::Element(
-      @Xml.XmlElement::new("uses-sdk", attrs=[
-        ("android:minSdkVersion", "\{spec.min_sdk}"),
-        ("android:targetSdkVersion", "\{spec.target_sdk}"),
-      ]),
-    ),
-  ]
-  for perm in spec.permissions {
-    manifest_children.push(
-      @Xml.XmlNode::Element(
-        @Xml.XmlElement::new("uses-permission", attrs=[("android:name", perm)]),
-      ),
-    )
-  }
-  for feat in spec.optional_features {
-    manifest_children.push(
-      @Xml.XmlNode::Element(
-        @Xml.XmlElement::new("uses-feature", attrs=[
-          ("android:name", feat),
-          ("android:required", "false"),
-        ]),
-      ),
-    )
-  }
-  let has_icon_res = (spec.res_dir is Some(rd) && !rd.is_empty()) ||
-    (spec.icon_png is Some(ip) && !ip.is_empty())
-  let app_attrs : Array[(String, String)] = [("android:label", spec.app_name)]
-  if has_icon_res {
-    app_attrs.push(("android:icon", "@mipmap/ic_launcher"))
-  }
-  app_attrs.push(("android:hasCode", has_code_str))
-  app_attrs.push(("android:extractNativeLibs", "false"))
-  app_attrs.push(("android:supportsRtl", "true"))
-
+fn build_default_android_activity(
+  spec : AndroidPackSpec,
+  activity : String,
+) -> @Xml.XmlElement {
   let act_attrs : Array[(String, String)] = [
     ("android:name", activity),
     ("android:exported", "true"),
@@ -424,17 +400,327 @@ pub fn render_android_manifest(spec : AndroidPackSpec) -> String {
       ]),
     ),
   )
+  @Xml.XmlElement::new("activity", attrs=act_attrs, children=act_children)
+}
+
+///|
+fn build_default_android_application(
+  spec : AndroidPackSpec,
+  activity : String,
+  has_code : Bool,
+) -> @Xml.XmlElement {
+  let has_code_str = if has_code { "true" } else { "false" }
+  let has_icon_res = (spec.res_dir is Some(rd) && !rd.is_empty()) ||
+    (spec.icon_png is Some(ip) && !ip.is_empty())
+  let app_attrs : Array[(String, String)] = [("android:label", spec.app_name)]
+  if has_icon_res {
+    app_attrs.push(("android:icon", "@mipmap/ic_launcher"))
+  }
+  app_attrs.push(("android:hasCode", has_code_str))
+  app_attrs.push(("android:extractNativeLibs", "false"))
+  app_attrs.push(("android:supportsRtl", "true"))
+  @Xml.XmlElement::new("application", attrs=app_attrs, children=[
+    @Xml.XmlNode::Element(build_default_android_activity(spec, activity)),
+  ])
+}
+
+///|
+fn activity_has_main_launcher(act : @Xml.XmlElement) -> Bool {
+  for child in act.child_elements() {
+    if child.name != "intent-filter" {
+      continue
+    }
+    let mut has_main = false
+    let mut has_launcher = false
+    for sub in child.child_elements() {
+      if sub.name == "action" &&
+        sub.attr("android:name") == Some("android.intent.action.MAIN") {
+        has_main = true
+      } else if sub.name == "category" &&
+        sub.attr("android:name") == Some("android.intent.category.LAUNCHER") {
+        has_launcher = true
+      }
+    }
+    if has_main && has_launcher {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn ensure_activity_lib_name(
+  act : @Xml.XmlElement,
+  lib_slug : String,
+) -> @Xml.XmlElement {
+  if lib_slug.is_empty() {
+    return act
+  }
+  let name = act.attr("android:name").unwrap_or("")
+  let is_native_host = name == "android.app.NativeActivity" ||
+    name == "mbt.runtime.MbtActivity" ||
+    activity_has_main_launcher(act)
+  if !is_native_host {
+    return act
+  }
+  let new_children : Array[@Xml.XmlNode] = []
+  let mut found = false
+  for node in act.children {
+    match node {
+      @Xml.XmlNode::Element(el) if el.name == "meta-data" &&
+        el.attr("android:name") == Some("android.app.lib_name") => {
+        found = true
+        new_children.push(
+          @Xml.XmlNode::Element(el.set_attr("android:value", lib_slug)),
+        )
+      }
+      _ => new_children.push(node)
+    }
+  }
+  if !found {
+    new_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::new("meta-data", attrs=[
+          ("android:name", "android.app.lib_name"),
+          ("android:value", lib_slug),
+        ]),
+      ),
+    )
+  }
+  { ..act, children: new_children, }
+}
+
+///|
+/// Merges a user-provided `AndroidManifest.xml` AST with `spec`, preserving
+/// custom `<service>`, `<provider>`, `<receiver>`, `<queries>`, `<meta-data>`,
+/// and `<intent-filter>` (Deep Link) declarations while reconciling package ID,
+/// version, SDK levels, capabilities, icon/label, and 16KB native lib settings.
+pub fn merge_android_manifest_xml(
+  custom_xml : String,
+  spec : AndroidPackSpec,
+) -> String raise PackError {
+  let doc = @Xml.parse_xml(custom_xml) catch {
+    err => raise PackError("Invalid custom AndroidManifest.xml: \{err}")
+  }
+  if doc.root.name != "manifest" {
+    raise PackError(
+      "Custom AndroidManifest.xml root element must be <manifest>, got <\{doc.root.name}>",
+    )
+  }
+  let activity = if spec.activity_name.is_empty() {
+    "android.app.NativeActivity"
+  } else {
+    spec.activity_name
+  }
+  let base_has_code = !spec.java_inputs.is_empty() ||
+    !spec.dex_paths.is_empty() ||
+    activity != "android.app.NativeActivity"
+  let has_icon_res = (spec.res_dir is Some(rd) && !rd.is_empty()) ||
+    (spec.icon_png is Some(ip) && !ip.is_empty())
+
+  let mut root = doc.root
+  if root.attr("xmlns:android") is None {
+    root = root.set_attr(
+      "xmlns:android", "http://schemas.android.com/apk/res/android",
+    )
+  }
+  root = root
+    .set_attr("package", spec.package_id)
+    .set_attr("android:versionCode", "\{spec.version_code}")
+    .set_attr("android:versionName", spec.version_name)
+
+  let existing_perms : Array[String] = []
+  let existing_feats : Array[String] = []
+  let pre_app_nodes : Array[@Xml.XmlNode] = []
+  let post_app_nodes : Array[@Xml.XmlNode] = []
+  let mut merged_app : @Xml.XmlElement? = None
+  let mut saw_uses_sdk = false
+
+  for node in root.children {
+    match node {
+      @Xml.XmlNode::Element(el) if el.name == "uses-sdk" => {
+        saw_uses_sdk = true
+        let updated_sdk = el
+          .set_attr("android:minSdkVersion", "\{spec.min_sdk}")
+          .set_attr("android:targetSdkVersion", "\{spec.target_sdk}")
+        if merged_app is None {
+          pre_app_nodes.push(@Xml.XmlNode::Element(updated_sdk))
+        } else {
+          post_app_nodes.push(@Xml.XmlNode::Element(updated_sdk))
+        }
+      }
+      @Xml.XmlNode::Element(el) if el.name == "uses-permission" => {
+        if el.attr("android:name") is Some(pname) && !pname.is_empty() {
+          existing_perms.push(pname)
+        }
+        if merged_app is None {
+          pre_app_nodes.push(node)
+        } else {
+          post_app_nodes.push(node)
+        }
+      }
+      @Xml.XmlNode::Element(el) if el.name == "uses-feature" => {
+        if el.attr("android:name") is Some(fname) && !fname.is_empty() {
+          existing_feats.push(fname)
+        }
+        if merged_app is None {
+          pre_app_nodes.push(node)
+        } else {
+          post_app_nodes.push(node)
+        }
+      }
+      @Xml.XmlNode::Element(el) if el.name == "application" &&
+        merged_app is None => {
+        let mut app = el
+        match app.attr("android:label") {
+          Some(lbl) if !lbl.trim().is_empty() => ()
+          _ => app = app.set_attr("android:label", spec.app_name)
+        }
+        if has_icon_res {
+          match app.attr("android:icon") {
+            Some(ic) if !ic.trim().is_empty() => ()
+            _ => app = app.set_attr("android:icon", "@mipmap/ic_launcher")
+          }
+        }
+        let effective_has_code = base_has_code ||
+          app.attr("android:hasCode") == Some("true")
+        app = app
+          .set_attr(
+            "android:hasCode",
+            if effective_has_code {
+              "true"
+            } else {
+              "false"
+            },
+          )
+          .set_attr("android:extractNativeLibs", "false")
+        let mut has_any_activity = false
+        let updated_app_children : Array[@Xml.XmlNode] = []
+        for app_child in app.children {
+          match app_child {
+            @Xml.XmlNode::Element(act_el) if act_el.name == "activity" => {
+              has_any_activity = true
+              updated_app_children.push(
+                @Xml.XmlNode::Element(
+                  ensure_activity_lib_name(act_el, spec.lib_slug),
+                ),
+              )
+            }
+            _ => updated_app_children.push(app_child)
+          }
+        }
+        if !has_any_activity {
+          updated_app_children.push(
+            @Xml.XmlNode::Element(
+              build_default_android_activity(spec, activity),
+            ),
+          )
+        }
+        merged_app = Some({ ..app, children: updated_app_children, })
+      }
+      _ =>
+        if merged_app is None {
+          pre_app_nodes.push(node)
+        } else {
+          post_app_nodes.push(node)
+        }
+    }
+  }
+
+  let final_children : Array[@Xml.XmlNode] = []
+  if !saw_uses_sdk {
+    final_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::new("uses-sdk", attrs=[
+          ("android:minSdkVersion", "\{spec.min_sdk}"),
+          ("android:targetSdkVersion", "\{spec.target_sdk}"),
+        ]),
+      ),
+    )
+  }
+  for n in pre_app_nodes {
+    final_children.push(n)
+  }
+  for perm in spec.permissions {
+    if !existing_perms.contains(perm) {
+      existing_perms.push(perm)
+      final_children.push(
+        @Xml.XmlNode::Element(
+          @Xml.XmlElement::new("uses-permission", attrs=[("android:name", perm)]),
+        ),
+      )
+    }
+  }
+  for feat in spec.optional_features {
+    if !existing_feats.contains(feat) {
+      existing_feats.push(feat)
+      final_children.push(
+        @Xml.XmlNode::Element(
+          @Xml.XmlElement::new("uses-feature", attrs=[
+            ("android:name", feat),
+            ("android:required", "false"),
+          ]),
+        ),
+      )
+    }
+  }
+  match merged_app {
+    Some(app) => final_children.push(@Xml.XmlNode::Element(app))
+    None =>
+      final_children.push(
+        @Xml.XmlNode::Element(
+          build_default_android_application(spec, activity, base_has_code),
+        ),
+      )
+  }
+  for n in post_app_nodes {
+    final_children.push(n)
+  }
+
+  @Xml.render_xml(
+    @Xml.XmlDoc::new({ ..root, children: final_children, }),
+    indent="    ",
+  )
+}
+
+///|
+pub fn render_android_manifest(spec : AndroidPackSpec) -> String {
+  let activity = if spec.activity_name.is_empty() {
+    "android.app.NativeActivity"
+  } else {
+    spec.activity_name
+  }
+  let has_code = !spec.java_inputs.is_empty() ||
+    !spec.dex_paths.is_empty() ||
+    activity != "android.app.NativeActivity"
+  let manifest_children : Array[@Xml.XmlNode] = [
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::new("uses-sdk", attrs=[
+        ("android:minSdkVersion", "\{spec.min_sdk}"),
+        ("android:targetSdkVersion", "\{spec.target_sdk}"),
+      ]),
+    ),
+  ]
+  for perm in spec.permissions {
+    manifest_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::new("uses-permission", attrs=[("android:name", perm)]),
+      ),
+    )
+  }
+  for feat in spec.optional_features {
+    manifest_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::new("uses-feature", attrs=[
+          ("android:name", feat),
+          ("android:required", "false"),
+        ]),
+      ),
+    )
+  }
   manifest_children.push(
     @Xml.XmlNode::Element(
-      @Xml.XmlElement::new("application", attrs=app_attrs, children=[
-        @Xml.XmlNode::Element(
-          @Xml.XmlElement::new(
-            "activity",
-            attrs=act_attrs,
-            children=act_children,
-          ),
-        ),
-      ]),
+      build_default_android_application(spec, activity, has_code),
     ),
   )
   let root = @Xml.XmlElement::new(
@@ -574,26 +860,23 @@ fn parse_dex_order(name : String) -> Int32 {
 }
 
 ///|
-fn validate_android_pack_inputs(
-  spec : AndroidPackSpec,
-) -> (String, String) raise PackError {
-  if spec.package_id.is_empty() {
-    raise PackError("Android package_id must not be empty")
-  }
-  let lib_slug = validate_filename_segment(spec.lib_slug, "Android lib_slug")
+fn validate_android_abi_slice(
+  abi_raw : String,
+  native_lib_path : String,
+  extra_native_libs : Array[(String, String)],
+  activity_name : String,
+) -> String raise PackError {
   let abi = validate_filename_segment(
-    if spec.abi.trim().is_empty() {
+    if abi_raw.trim().is_empty() {
       "arm64-v8a"
     } else {
-      spec.abi
+      abi_raw
     },
     "Android abi",
   )
-  let so_exists = @CoreFfi.fs_is_file(spec.native_lib_path) catch { _ => false }
+  let so_exists = @CoreFfi.fs_is_file(native_lib_path) catch { _ => false }
   if !so_exists {
-    raise PackError(
-      "Android native library not found: '\{spec.native_lib_path}'",
-    )
+    raise PackError("Android native library not found: '\{native_lib_path}'")
   }
   let expected_machine = if abi == "arm64-v8a" {
     183
@@ -602,18 +885,17 @@ fn validate_android_pack_inputs(
   } else {
     0
   }
-  let elf_info = @CoreFfi.inspect_elf(spec.native_lib_path) catch {
-    err =>
-      raise PackError("inspect Android ELF '\{spec.native_lib_path}': \{err}")
+  let elf_info = @CoreFfi.inspect_elf(native_lib_path) catch {
+    err => raise PackError("inspect Android ELF '\{native_lib_path}': \{err}")
   }
   if !elf_info.is_elf {
     raise PackError(
-      "Android native library '\{spec.native_lib_path}' is not a valid ELF binary",
+      "Android native library '\{native_lib_path}' is not a valid ELF binary",
     )
   }
   if !elf_info.is_shared {
     raise PackError(
-      "Android native library '\{spec.native_lib_path}' must be an ELF shared object (-shared, ET_DYN), not an executable binary",
+      "Android native library '\{native_lib_path}' must be an ELF shared object (-shared, ET_DYN), not an executable binary",
     )
   }
   if expected_machine != 0 && elf_info.machine != expected_machine {
@@ -621,13 +903,13 @@ fn validate_android_pack_inputs(
       "Android native library ELF arch mismatch for abi '\{abi}': expected e_machine=\{expected_machine}, got \{elf_info.machine}",
     )
   }
-  if spec.activity_name == "android.app.NativeActivity" &&
+  if activity_name == "android.app.NativeActivity" &&
     !elf_info.has_native_activity_on_create {
     raise PackError(
-      "Android NativeActivity requires '\{spec.native_lib_path}' to export ANativeActivity_onCreate",
+      "Android NativeActivity requires '\{native_lib_path}' to export ANativeActivity_onCreate",
     )
   }
-  for extra_lib in spec.extra_native_libs {
+  for extra_lib in extra_native_libs {
     let (src, raw_name) = extra_lib
     let _ = validate_rel_path(raw_name)
     if !(@CoreFfi.fs_is_file(src) catch { _ => false }) {
@@ -647,12 +929,68 @@ fn validate_android_pack_inputs(
       )
     }
   }
-  (lib_slug, abi)
+  abi
+}
+
+///|
+fn validate_android_pack_slices(
+  spec : AndroidPackSpec,
+  extra_abi_slices : Array[AndroidAbiSlice],
+) -> (String, Array[AndroidAbiSlice]) raise PackError {
+  if spec.package_id.is_empty() {
+    raise PackError("Android package_id must not be empty")
+  }
+  let lib_slug = validate_filename_segment(spec.lib_slug, "Android lib_slug")
+  let primary_abi = validate_android_abi_slice(
+    spec.abi,
+    spec.native_lib_path,
+    spec.extra_native_libs,
+    spec.activity_name,
+  )
+  let slices : Array[AndroidAbiSlice] = [
+    {
+      abi: primary_abi,
+      native_lib_path: spec.native_lib_path,
+      extra_native_libs: spec.extra_native_libs,
+    },
+  ]
+  let seen_abis : Array[String] = [primary_abi]
+  for extra in extra_abi_slices {
+    let extra_abi = validate_android_abi_slice(
+      extra.abi,
+      extra.native_lib_path,
+      extra.extra_native_libs,
+      spec.activity_name,
+    )
+    if seen_abis.contains(extra_abi) {
+      raise PackError(
+        "Duplicate Android ABI slice '\{extra_abi}' in multi-ABI pack",
+      )
+    }
+    seen_abis.push(extra_abi)
+    slices.push({
+      abi: extra_abi,
+      native_lib_path: extra.native_lib_path,
+      extra_native_libs: extra.extra_native_libs,
+    })
+  }
+  (lib_slug, slices)
 }
 
 ///|
 pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
-  let (lib_slug, abi) = validate_android_pack_inputs(spec)
+  pack_android_apk_with_options(spec)
+}
+
+///|
+/// Packs and signs a single-ABI or multi-ABI (Fat) Android `.apk` with optional
+/// custom `AndroidManifest.xml` XML AST merging.
+pub fn pack_android_apk_with_options(
+  spec : AndroidPackSpec,
+  extra_abi_slices~ : Array[AndroidAbiSlice] = [],
+  custom_manifest_xml~ : String? = None,
+) -> PackOutput raise PackError {
+  let (lib_slug, slices) = validate_android_pack_slices(spec, extra_abi_slices)
   let apk_name = validate_filename_segment(spec.apk_name, "Android apk_name")
 
   let tools = discover_android_tools(spec)
@@ -684,12 +1022,13 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
   }
   let effective_spec : AndroidPackSpec = { ..spec, res_dir: resolved_res_dir, }
 
+  let manifest_xml = match custom_manifest_xml {
+    Some(raw) if !raw.trim().is_empty() =>
+      merge_android_manifest_xml(raw, effective_spec)
+    _ => render_android_manifest(effective_spec)
+  }
   let manifest_path = join_path(stage_dir, "AndroidManifest.xml")
-  @CoreFfi.fs_write_text(
-    manifest_path,
-    render_android_manifest(effective_spec),
-    mode=420,
-  ) catch {
+  @CoreFfi.fs_write_text(manifest_path, manifest_xml, mode=420) catch {
     err => raise PackError("write AndroidManifest.xml: \{err}")
   }
 
@@ -779,29 +1118,30 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
     )
   }
 
-  let main_so_name = "lib/\{abi}/lib\{lib_slug}.so"
-  zip_entries.push(
-    Json::object({
-      "archive_path": Json::string(main_so_name),
-      "src_path": Json::string(spec.native_lib_path),
-      "mode": Json::number(493.0),
-      "store": Json::boolean(true),
-      "align": Json::number(16384.0),
-    }),
-  )
-
-  for extra_lib in spec.extra_native_libs {
-    let (src, raw_name) = extra_lib
-    let lib_name = validate_rel_path(raw_name)
+  for slice in slices {
+    let main_so_name = "lib/\{slice.abi}/lib\{lib_slug}.so"
     zip_entries.push(
       Json::object({
-        "archive_path": Json::string("lib/\{abi}/\{lib_name}"),
-        "src_path": Json::string(src),
+        "archive_path": Json::string(main_so_name),
+        "src_path": Json::string(slice.native_lib_path),
         "mode": Json::number(493.0),
         "store": Json::boolean(true),
         "align": Json::number(16384.0),
       }),
     )
+    for extra_lib in slice.extra_native_libs {
+      let (src, raw_name) = extra_lib
+      let lib_name = validate_rel_path(raw_name)
+      zip_entries.push(
+        Json::object({
+          "archive_path": Json::string("lib/\{slice.abi}/\{lib_name}"),
+          "src_path": Json::string(src),
+          "mode": Json::number(493.0),
+          "store": Json::boolean(true),
+          "align": Json::number(16384.0),
+        }),
+      )
+    }
   }
 
   let aligned_apk = join_path(stage_dir, "aligned.apk")

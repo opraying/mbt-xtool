@@ -36,10 +36,11 @@ mx sdk extract-xcode <Xcode.xip> [--slim|--full]
 # Scaffold a new cross-platform MoonBit app with mbt-app.toml
 mx new <dir> [--name <Name>] [--id <com.example.app>]
 
-# Cross-compile, pack (.app/.dmg/.pkg/macos-universal, .ipa, .apk/.aab, .deb/.rpm/.AppImage/.tar.gz, .zip/.msix, web)
+# Cross-compile, pack (.app/.dmg/.pkg/macos-universal, .ipa, .apk/.aab/android-universal, .deb/.rpm/.AppImage/.tar.gz, .zip/.msix, web)
 mx build -t <target[,target...]> [--variant <name>] [--release] [--size] [--json]
 mx pack -t <target[,target...]> [-f <fmt>] [--variant <name>] [--release] [--size] [--json]
 mx pack -t macos-universal [-f app|dmg|pkg] [--release] [--json]
+mx pack -t android-universal [-f aab|apk] [--release] [--json]
 
 # Sign, notarize (Apple), Authenticode-sign (Windows), GPG-sign (Linux), inject Holt shell, watch, run, symbolize & cap-gen
 mx sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
@@ -47,7 +48,7 @@ mx sign <artifact> --notarize [--keychain-profile <p> | --notary-key-id <id> --n
 mx sign <artifact> --win [--p12 <cert.pfx> | --cert-sha1 <thumbprint>] [--tsa <url>]
 mx sign <artifact> --gpg [--gpg-key <id>] [--detached]
 mx inject --shell <bin> --target <macos|ios|linux-arm64|windows-arm64|android-arm64|...> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--winappsdk-dir <dir>] [--winappsdk-mode self-contained|framework|framework-bootstrap] [--winappsdk-profile ui|full] [--json]
-mx dev -t <target> [--variant <name>] [--poll-ms <ms>] [--once]
+mx dev -t <target> [-d <device_id>] [--variant <name>] [--poll-ms <ms>] [--no-run] [--once]
 mx run -t <target> [-d <device_id>] [--variant <name>] [--release] [-- <app-args...>]
 mx symbolize <crash.log> --binary <path> [--json]
 mx cap-gen [--manifest <mbt-app.toml>] [--variant <name>] [--out <caps_gen.mbt>]

@@ -62,6 +62,8 @@ pub fn ios_devices() -> String raise CoreError
 
 pub fn is_macho_file(String) -> Bool
 
+pub fn kill_pid(Int64) -> Bool
+
 pub fn monotonic_ms() -> Int64
 
 pub fn msix_pack(String) -> String raise CoreError
@@ -71,6 +73,8 @@ pub fn pe_embed_manifest(String) -> String raise CoreError
 pub fn rpm_pack(String) -> String raise CoreError
 
 pub fn sha256_file(String) -> String raise CoreError
+
+pub fn spawn_bg(String, Array[String], cwd? : String) -> Int64 raise CoreError
 
 pub fn stderr_is_tty() -> Bool
 

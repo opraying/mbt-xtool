@@ -35,13 +35,19 @@ pub fn inspect_elf_needed_libs(String) -> Array[String]
 
 pub fn map_soname_to_deb_pkg(String) -> String?
 
+pub fn merge_android_manifest_xml(String, AndroidPackSpec) -> String raise PackError
+
 pub fn merge_macos_universal(String, String, String, String) -> String raise PackError
 
 pub fn normalize_win32_dpi_awareness(String) -> String
 
 pub fn pack_android_aab(AndroidPackSpec) -> PackOutput raise PackError
 
+pub fn pack_android_aab_with_options(AndroidPackSpec, extra_abi_slices? : Array[AndroidAbiSlice], custom_manifest_xml? : String?) -> PackOutput raise PackError
+
 pub fn pack_android_apk(AndroidPackSpec) -> PackOutput raise PackError
+
+pub fn pack_android_apk_with_options(AndroidPackSpec, extra_abi_slices? : Array[AndroidAbiSlice], custom_manifest_xml? : String?) -> PackOutput raise PackError
 
 pub fn pack_ios_app(IosPackSpec) -> PackOutput raise PackError
 
@@ -99,6 +105,14 @@ pub(all) suberror PackError {
 pub impl Show for PackError
 
 // Types and methods
+#derive(@debug.Debug)
+pub(all) struct AndroidAbiSlice {
+  abi : String
+  native_lib_path : String
+  extra_native_libs : Array[(String, String)]
+}
+pub fn AndroidAbiSlice::new(abi~ : String, native_lib_path~ : String, extra_native_libs? : Array[(String, String)]) -> Self
+
 #derive(@debug.Debug)
 pub(all) struct AndroidPackSpec {
   app_name : String

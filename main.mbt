@@ -708,6 +708,78 @@ async fn cmd_pack(
     return outputs
   }
 
+  if targets_raw.trim().to_owned().to_lower() == "android-universal" {
+    let eff_fmt = if format_override.is_empty() {
+      "aab"
+    } else {
+      format_override
+    }
+    log.banner(
+      "pack",
+      "\{ctx.manifest.app.name} v\{ctx.manifest.app.version}",
+      meta="android-universal · \{mode_label} · \{eff_fmt}",
+    )
+    let t0 = @CoreFfi.monotonic_ms()
+    let effective_release = release || opt_size
+    let will_strip = strip_symbols.unwrap_or(effective_release)
+    let total_steps = if will_strip { 3 } else { 2 }
+    let summary = ctx.pack_android_universal(
+      format=eff_fmt,
+      release~,
+      opt_size~,
+      strip_symbols~,
+      quiet=true,
+      on_phase=Some(fn(phase) {
+        match phase {
+          "build-universal" =>
+            log.step_live(
+              1, total_steps, "Building", "android-arm64 + android-x86_64 in parallel…",
+            )
+          "strip" =>
+            log.step_live(2, total_steps, "Stripping", "native .so slices…")
+          "bundle" =>
+            log.step_live(
+              total_steps,
+              total_steps,
+              "Packaging",
+              "multi-ABI \{eff_fmt}…",
+            )
+          _ => ()
+        }
+      }),
+      on_stage_done=Some(fn(stage, ms) {
+        match stage {
+          "build-universal" =>
+            log.step_done(
+              1, total_steps, "Built", "android-arm64 + android-x86_64", ms,
+            )
+          "strip" =>
+            log.step_done(2, total_steps, "Stripped", "native .so slices", ms)
+          "bundle" =>
+            log.step_done(
+              total_steps,
+              total_steps,
+              "Packaged",
+              "multi-ABI \{eff_fmt}",
+              ms,
+            )
+          _ => ()
+        }
+      }),
+    ) catch {
+      err => log.fail("\{err}")
+    }
+    summaries.push(summary)
+    log.print_pack_summary(summary, @CoreFfi.monotonic_ms() - t0)
+    outputs.push(
+      (summary.target, summary.artifact_path, summary.slug, summary.bundle_id),
+    )
+    if log.json {
+      println(@Xtool.format_pack_summaries_json(summaries))
+    }
+    return outputs
+  }
+
   let targets = parse_targets_csv(targets_raw, log)
   log.banner(
     "pack",
@@ -945,6 +1017,317 @@ fn cmd_inject(m : @argparse.Matches, log : CliLogger) -> Unit {
 }
 
 ///|
+priv struct DevProcessState {
+  mut desktop_pid : Int64
+  mut warned_non_runnable : Bool
+}
+
+///|
+fn stop_dev_app(state : DevProcessState) -> Unit {
+  if state.desktop_pid > 0L {
+    let _ = @CoreFfi.kill_pid(state.desktop_pid)
+    state.desktop_pid = 0L
+  }
+}
+
+///|
+fn find_linux_runnable_exe(dir : String) -> String? {
+  let entries = @CoreFfi.fs_list_dir(dir) catch { _ => return None }
+  entries.sort()
+  for name in entries {
+    let full = join_path(dir, name)
+    if (@CoreFfi.fs_is_dir(full) catch { _ => false }) {
+      if find_linux_runnable_exe(full) is Some(found) {
+        return Some(found)
+      }
+    } else if name.has_suffix(".exe") &&
+      (@CoreFfi.fs_is_file(full) catch { _ => false }) {
+      return Some(full)
+    }
+  }
+  None
+}
+
+///|
+async fn restart_dev_app(
+  state : DevProcessState,
+  target : @Shim.TargetTriple,
+  summary : @Xtool.PackSummary,
+  device_id : String,
+  log : CliLogger,
+) -> Unit {
+  match target {
+    MacosArm64 | MacosX86_64 => {
+      if !(@async.platform is MacOS) {
+        if !state.warned_non_runnable {
+          state.warned_non_runnable = true
+          log.warn(
+            "dev: live restart for \{summary.target} requires a macOS host (continuing watch-repack only)",
+          )
+        }
+        return
+      }
+      stop_dev_app(state)
+      let inner_bin = join_path(
+        join_path(summary.artifact_path, "Contents/MacOS"),
+        summary.slug,
+      )
+      if (@CoreFfi.fs_is_file(inner_bin) catch { _ => false }) {
+        let pid = @CoreFfi.spawn_bg(inner_bin, []) catch {
+          err => {
+            log.error("dev launch failed for '\{inner_bin}': \{err}")
+            return
+          }
+        }
+        state.desktop_pid = pid
+        log.ok("dev", "running pid=\{pid} (\{basename_str(inner_bin)})")
+      } else {
+        log.warn("dev: bundle executable not found at '\{inner_bin}'")
+      }
+    }
+    LinuxX86_64 | LinuxArm64 => {
+      if !(@async.platform is Linux) {
+        if !state.warned_non_runnable {
+          state.warned_non_runnable = true
+          log.warn(
+            "dev: live restart for \{summary.target} requires a Linux host (continuing watch-repack only)",
+          )
+        }
+        return
+      }
+      stop_dev_app(state)
+      let run_bin : String? = if summary.artifact_path.has_suffix(".AppImage") {
+        Some(summary.artifact_path)
+      } else if !summary.target_dir.is_empty() {
+        find_linux_runnable_exe(summary.target_dir)
+      } else {
+        None
+      }
+      match run_bin {
+        Some(bin) => {
+          let pid = @CoreFfi.spawn_bg(bin, []) catch {
+            err => {
+              log.error("dev launch failed for '\{bin}': \{err}")
+              return
+            }
+          }
+          state.desktop_pid = pid
+          log.ok("dev", "running pid=\{pid} (\{basename_str(bin)})")
+        }
+        None =>
+          if !state.warned_non_runnable {
+            state.warned_non_runnable = true
+            log.warn(
+              "dev: no directly runnable Linux binary found for '\{summary.artifact_path}' (continuing watch-repack only)",
+            )
+          }
+      }
+    }
+    WindowsX86_64 | WindowsArm64 => {
+      if !(@async.platform is Windows) {
+        if !state.warned_non_runnable {
+          state.warned_non_runnable = true
+          log.warn(
+            "dev: live restart for \{summary.target} requires a Windows host (continuing watch-repack only)",
+          )
+        }
+        return
+      }
+      stop_dev_app(state)
+      if summary.artifact_path.has_suffix(".exe") {
+        let pid = @CoreFfi.spawn_bg(summary.artifact_path, []) catch {
+          err => {
+            log.error(
+              "dev launch failed for '\{summary.artifact_path}': \{err}",
+            )
+            return
+          }
+        }
+        state.desktop_pid = pid
+        log.ok(
+          "dev",
+          "running pid=\{pid} (\{basename_str(summary.artifact_path)})",
+        )
+      } else if summary.artifact_path.has_suffix(".zip") {
+        let run_stage = join_path(
+          parent_dir(summary.artifact_path),
+          ".dev_run_stage_\{summary.slug}",
+        )
+        let _ = @CoreFfi.fs_remove_all(run_stage) catch { _ => () }
+        @CoreFfi.fs_extract_zip(summary.artifact_path, run_stage) catch {
+          err => {
+            log.error(
+              "dev extract failed for '\{summary.artifact_path}': \{err}",
+            )
+            return
+          }
+        }
+        let exe_path = join_path(run_stage, "\{summary.slug}.exe")
+        let pid = @CoreFfi.spawn_bg(exe_path, [], cwd=run_stage) catch {
+          err => {
+            log.error("dev launch failed for '\{exe_path}': \{err}")
+            return
+          }
+        }
+        state.desktop_pid = pid
+        log.ok("dev", "running pid=\{pid} (\{summary.slug}.exe)")
+      }
+    }
+    IosSimArm64 => {
+      if !(@async.platform is MacOS) {
+        if !state.warned_non_runnable {
+          state.warned_non_runnable = true
+          log.warn(
+            "dev: iOS Simulator restart requires a macOS host with Xcode (continuing watch-repack only)",
+          )
+        }
+        return
+      }
+      let mut sim_udid = device_id
+      if sim_udid.is_empty() {
+        let devs = @Devices.list_devices()
+        for dev in devs {
+          if dev.platform == "ios" &&
+            dev.kind == "simulator" &&
+            (dev.state == "ready" || dev.state == "booted") {
+            sim_udid = dev.id
+            break
+          }
+        }
+      }
+      if sim_udid.is_empty() {
+        log.warn(
+          "dev: no booted iOS Simulator found (boot one or pass -d <udid>; will retry on next change)",
+        )
+        return
+      }
+      let _ = @CoreFfi.exec("xcrun", [
+        "simctl",
+        "terminate",
+        sim_udid,
+        summary.bundle_id,
+      ]) catch {
+        _ => { exit_code: 0, stdout: "", stderr: "", }
+      }
+      let inst = @CoreFfi.exec("xcrun", [
+        "simctl",
+        "install",
+        sim_udid,
+        summary.artifact_path,
+      ]) catch {
+        err => {
+          log.error("dev simctl install error: \{err}")
+          return
+        }
+      }
+      if inst.exit_code != 0 {
+        log.error(
+          "dev simctl install failed (exit \{inst.exit_code}): \{inst.stderr.trim()}",
+        )
+        return
+      }
+      let launch = @CoreFfi.exec("xcrun", [
+        "simctl",
+        "launch",
+        sim_udid,
+        summary.bundle_id,
+      ]) catch {
+        err => {
+          log.error("dev simctl launch error: \{err}")
+          return
+        }
+      }
+      if launch.exit_code != 0 {
+        log.error(
+          "dev simctl launch failed (exit \{launch.exit_code}): \{launch.stderr.trim()}",
+        )
+        return
+      }
+      log.ok(
+        "dev",
+        "restarted \{summary.bundle_id} on iOS Simulator \{sim_udid}",
+      )
+    }
+    AndroidArm64 | AndroidX86_64 => {
+      if summary.artifact_path.to_lower().has_suffix(".aab") {
+        if !state.warned_non_runnable {
+          state.warned_non_runnable = true
+          log.warn(
+            "dev: .aab cannot be installed directly via adb (continuing watch-repack only)",
+          )
+        }
+        return
+      }
+      let mut dev_id = device_id
+      if dev_id.is_empty() {
+        let devs = @Devices.list_devices()
+        for dev in devs {
+          if dev.platform == "android" && dev.state == "ready" {
+            dev_id = dev.id
+            break
+          }
+        }
+      }
+      if dev_id.is_empty() {
+        log.warn(
+          "dev: no ready Android device/emulator found (start an AVD or pass -d <serial>; will retry on next change)",
+        )
+        return
+      }
+      let adb_bin = discover_adb_bin()
+      let pkg_id = sanitize_android_id(summary.bundle_id)
+      let _ = @CoreFfi.exec(adb_bin, [
+        "-s", dev_id, "shell", "am", "force-stop", pkg_id,
+      ]) catch {
+        _ => { exit_code: 0, stdout: "", stderr: "", }
+      }
+      let inst = @CoreFfi.exec(adb_bin, [
+        "-s",
+        dev_id,
+        "install",
+        "-r",
+        summary.artifact_path,
+      ]) catch {
+        err => {
+          log.error("dev adb install error: \{err}")
+          return
+        }
+      }
+      if inst.exit_code != 0 {
+        log.error(
+          "dev adb install failed (exit \{inst.exit_code}): \{inst.stderr.trim()}",
+        )
+        return
+      }
+      let launch = @CoreFfi.exec(adb_bin, [
+        "-s", dev_id, "shell", "monkey", "-p", pkg_id, "-c", "android.intent.category.LAUNCHER",
+        "1",
+      ]) catch {
+        err => {
+          log.error("dev adb launch error: \{err}")
+          return
+        }
+      }
+      if launch.exit_code != 0 {
+        log.error(
+          "dev adb launch failed (exit \{launch.exit_code}): \{launch.stderr.trim()}",
+        )
+        return
+      }
+      log.ok("dev", "restarted \{pkg_id} on Android \{dev_id}")
+    }
+    IosArm64 | Web =>
+      if !state.warned_non_runnable {
+        state.warned_non_runnable = true
+        log.info(
+          "dev",
+          "watch-repack mode active for \{summary.target} (pass `mx run` to deploy)",
+        )
+      }
+  }
+}
+
+///|
 async fn cmd_dev(
   m : @argparse.Matches,
   self_exe : String,
@@ -957,6 +1340,7 @@ async fn cmd_dev(
   let project_arg = m_opt(m, "project")
   let manifest_arg = m_opt(m, "manifest")
   let variant_arg = m_opt(m, "variant")
+  let device_id = m_opt(m, "device")
   let poll_ms = parse_positive_int32(
     match m_opt_some(m, "poll-ms") {
       Some(v) => v
@@ -966,6 +1350,7 @@ async fn cmd_dev(
     log,
   )
   let once = m_flag(m, "once")
+  let no_run = m_flag(m, "no-run")
   let release = m_flag(m, "release")
 
   let target = match @Shim.parse_target(target_raw) {
@@ -995,6 +1380,15 @@ async fn cmd_dev(
     return
   }
 
+  let dev_state : DevProcessState = {
+    desktop_pid: 0L,
+    warned_non_runnable: false,
+  }
+  defer stop_dev_app(dev_state)
+  if !no_run {
+    restart_dev_app(dev_state, target, initial, device_id, log)
+  }
+
   log.info("dev", "watching \{ctx.project_dir} (poll=\{poll_ms}ms)...")
   @Dev.run_dev_loop(ctx.project_dir, poll_ms~, max_cycles=0, async fn(
     changed,
@@ -1015,6 +1409,9 @@ async fn cmd_dev(
             }
           }
           log.ok("dev", "updated \{updated.target} -> \{updated.artifact_path}")
+          if !no_run {
+            restart_dev_app(dev_state, target, updated, device_id, log)
+          }
         } else {
           log.debug(
             "dev",
@@ -1044,6 +1441,9 @@ async fn cmd_dev(
           }
         }
         log.ok("dev", "updated \{updated.target} -> \{updated.artifact_path}")
+        if !no_run {
+          restart_dev_app(dev_state, target, updated, device_id, log)
+        }
       }
     }
   })

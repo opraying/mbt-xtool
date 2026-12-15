@@ -668,7 +668,7 @@ pub fn XtoolContext::check(
       })
     }
     let lib_slug = self.manifest.app.slug.replace_all(old="-", new="_")
-    for tid in ["android-arm64", "android-x86_64"] {
+    for tid in ["android-arm64", "android-x86_64", "android-universal"] {
       let unstripped = join_path(
         join_path(join_path(self.out_dir, tid), "symbols"),
         "lib\{lib_slug}.unstripped.so",
@@ -699,7 +699,7 @@ pub fn XtoolContext::check(
           if f.has_suffix(".aab") {
             let aab_path = join_path(tid_dir, f)
             match (Ok(inspect_artifact(aab_path)) catch { e => Err(e) }) {
-              Ok(rep) =>
+              Ok(rep) => {
                 if rep.ok && rep.warnings.is_empty() {
                   findings.push({
                     severity: "ok",
@@ -720,6 +720,33 @@ pub fn XtoolContext::check(
                     hint: "Re-run `mx pack -t \{tid} -f aab`",
                   })
                 }
+                if tid == "android-universal" {
+                  let mut abis_str = ""
+                  for kv in rep.fields {
+                    if kv.0 == "native_abis" {
+                      abis_str = kv.1
+                      break
+                    }
+                  }
+                  let has_arm64 = abis_str.contains("arm64-v8a")
+                  let has_x64 = abis_str.contains("x86_64")
+                  if has_arm64 && has_x64 {
+                    findings.push({
+                      severity: "ok",
+                      category: "android",
+                      message: "Universal AAB '\{f}' contains both arm64-v8a and x86_64 native slices",
+                      hint: "",
+                    })
+                  } else {
+                    findings.push({
+                      severity: "error",
+                      category: "android",
+                      message: "Universal AAB '\{f}' is missing expected ABI slices (found: '\{abis_str}')",
+                      hint: "Re-run `mx pack -t android-universal -f aab`",
+                    })
+                  }
+                }
+              }
               Err(e) =>
                 findings.push({
                   severity: "error",
@@ -832,6 +859,33 @@ pub fn XtoolContext::check(
                     message: "APK '\{f}' binary AndroidManifest.xml (AXML) verified (pkg=\{sum.package_id}, minSdk=\{min_s}, targetSdk=\{tgt_s}, perms=\{sum.permissions.length()}, launcher=\{sum.has_main_launcher})",
                     hint: "",
                   })
+                  if tid == "android-universal" {
+                    let has_arm64 = @CoreFfi.fs_is_dir(
+                      join_path(tmp_dir, "lib/arm64-v8a"),
+                    ) catch {
+                      _ => false
+                    }
+                    let has_x64 = @CoreFfi.fs_is_dir(
+                      join_path(tmp_dir, "lib/x86_64"),
+                    ) catch {
+                      _ => false
+                    }
+                    if has_arm64 && has_x64 {
+                      findings.push({
+                        severity: "ok",
+                        category: "android",
+                        message: "Universal APK '\{f}' contains both arm64-v8a and x86_64 native slices",
+                        hint: "",
+                      })
+                    } else {
+                      findings.push({
+                        severity: "error",
+                        category: "android",
+                        message: "Universal APK '\{f}' is missing expected ABI slices (arm64-v8a=\{has_arm64}, x86_64=\{has_x64})",
+                        hint: "Re-run `mx pack -t android-universal -f apk`",
+                      })
+                    }
+                  }
                 }
                 Err(e) =>
                   findings.push({
