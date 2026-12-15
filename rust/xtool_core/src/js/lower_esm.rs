@@ -116,6 +116,23 @@ pub fn edits(source: &str) -> Result<(Vec<Edit>, bool), String> {
     Ok((edits, !is_wrapped_script(&program.body)))
 }
 
+/// Lowers ESM syntax (`export`, `import.meta.env`, `import.meta.hot`) in `source`
+/// without wrapping in an outer IIFE, so top-level splitters (e.g. Hermes lazy chunks)
+/// can inspect declarations before emitting IIFE scripts.
+pub fn lower_body(source: &str) -> Result<String, String> {
+    let (edits, _wrap) = edits(source)?;
+    let mut text = MagicString::new(source);
+    for edit in &edits {
+        if edit.text.is_empty() {
+            text.remove(edit.start, edit.end)
+        } else {
+            text.update(edit.start, edit.end, edit.text.clone())
+        }
+        .map_err(|error| format!("esm lower: {error}"))?;
+    }
+    Ok(text.to_string())
+}
+
 /// Lowers `source` to a script and emits a source map back to `source`.
 pub fn lower(source: &str, file: &str) -> Result<(String, rolldown_sourcemap::SourceMap), String> {
     let (edits, wrap) = edits(source)?;
@@ -389,6 +406,7 @@ fn is_default_arrow(node: &Expression<'_>) -> bool {
 }
 
 /// Rolldown plugin that lowers entry chunks to Hermes-ready single-scope scripts.
+#[allow(dead_code)]
 #[derive(Debug)]
 pub struct LowerEsmPlugin;
 

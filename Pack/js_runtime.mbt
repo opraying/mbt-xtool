@@ -470,7 +470,7 @@ pub fn pack_node(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
   let out_js = join_path(spec.out_dir, "\{spec.slug}.\{ext}")
   let map_path = "\{out_js}.map"
   let opts = { ..spec.js_opts, format: effective_fmt, }
-  let _ = run_js_pipeline(
+  let (_, emitted_chunks) = run_js_pipeline_full(
     spec.entry_path,
     spec.project_dir,
     out_js,
@@ -481,6 +481,11 @@ pub fn pack_node(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
   let extra_files : Array[String] = []
   if opts.sourcemap && (@CoreFfi.fs_is_file(map_path) catch { _ => false }) {
     extra_files.push(map_path)
+  }
+  for ch in emitted_chunks {
+    if ch.output_path is Some(cp) {
+      extra_files.push(cp)
+    }
   }
   let pkg_type = if effective_fmt == "cjs" { "commonjs" } else { "module" }
   let pkg_json = Json::object({
@@ -524,7 +529,7 @@ pub fn pack_bun(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
       spec.js_opts.format
     },
   }
-  let _ = run_js_pipeline(
+  let (_, emitted_chunks) = run_js_pipeline_full(
     spec.entry_path,
     spec.project_dir,
     out_js,
@@ -535,6 +540,11 @@ pub fn pack_bun(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
   let extra_files : Array[String] = []
   if opts.sourcemap && (@CoreFfi.fs_is_file(map_path) catch { _ => false }) {
     extra_files.push(map_path)
+  }
+  for ch in emitted_chunks {
+    if ch.output_path is Some(cp) {
+      extra_files.push(cp)
+    }
   }
   copy_runtime_assets(spec.out_dir, spec.assets, extra_files)
   let sha = @CoreFfi.sha256_file(out_js) catch {
@@ -556,7 +566,7 @@ pub fn pack_hermes(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
   let jsbundle_path = join_path(spec.out_dir, "\{spec.slug}.jsbundle")
   let map_path = "\{jsbundle_path}.map"
   let opts = { ..spec.js_opts, format: "script", }
-  let _ = run_js_pipeline(
+  let (_, emitted_chunks) = run_js_pipeline_full(
     spec.entry_path,
     spec.project_dir,
     jsbundle_path,
@@ -593,6 +603,67 @@ pub fn pack_hermes(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
         let sha = @CoreFfi.sha256_file(hbc_path) catch {
           err => raise PackError("sha256 '\{hbc_path}': \{err}")
         }
+        if !emitted_chunks.is_empty() {
+          let manifest_chunks : Array[Json] = []
+          for ch in emitted_chunks {
+            if ch.output_path is Some(chunk_js_path) {
+              extra_files.push(chunk_js_path)
+              let chunk_hbc_name = if ch.file_name.has_suffix(".jsbundle") {
+                ch.file_name[:ch.file_name.length() - 9].to_owned() + ".hbc"
+              } else {
+                ch.file_name + ".hbc"
+              }
+              let chunk_hbc_path = join_path(spec.out_dir, chunk_hbc_name)
+              let c_args : Array[String] = if spec.js_opts.release {
+                ["-O", "-emit-binary", "-out", chunk_hbc_path, chunk_js_path]
+              } else {
+                ["-emit-binary", "-out", chunk_hbc_path, chunk_js_path]
+              }
+              let c_res = @CoreFfi.exec(hermesc, c_args) catch {
+                err =>
+                  raise PackError(
+                    "exec hermesc chunk '\{chunk_js_path}': \{err}",
+                  )
+              }
+              if c_res.exit_code != 0 {
+                raise PackError(
+                  "hermesc chunk '\{ch.file_name}' failed (exit \{c_res.exit_code}): \{c_res.stderr.trim()}",
+                )
+              }
+              extra_files.push(chunk_hbc_path)
+              let c_sha = @CoreFfi.sha256_file(chunk_hbc_path) catch {
+                err => raise PackError("sha256 '\{chunk_hbc_path}': \{err}")
+              }
+              let c_bytes = (@CoreFfi.fs_read_bytes(chunk_hbc_path) catch {
+                _ => b""
+              }).length()
+              manifest_chunks.push(
+                Json::object({
+                  "file": Json::string(chunk_hbc_name),
+                  "is_lazy": Json::boolean(ch.is_lazy),
+                  "sha256": Json::string(c_sha),
+                  "bytes": Json::number(c_bytes.to_double()),
+                }),
+              )
+            }
+          }
+          let manifest_json = Json::object({
+            "version": Json::number(1.0),
+            "format": Json::string("hbc"),
+            "entry": Json::string("\{spec.slug}.hbc"),
+            "entry_sha256": Json::string(sha),
+            "chunks": Json::array(manifest_chunks),
+          })
+          let manifest_path = join_path(spec.out_dir, "chunks.manifest.json")
+          @CoreFfi.fs_write_text(
+            manifest_path,
+            manifest_json.stringify(indent=2) + "\n",
+            mode=420,
+          ) catch {
+            err => raise PackError("write chunks.manifest.json: \{err}")
+          }
+          extra_files.push(manifest_path)
+        }
         return {
           artifact_path: hbc_path,
           format: "hbc",
@@ -610,6 +681,41 @@ pub fn pack_hermes(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
   }
   let sha = @CoreFfi.sha256_file(jsbundle_path) catch {
     err => raise PackError("sha256 '\{jsbundle_path}': \{err}")
+  }
+  if !emitted_chunks.is_empty() {
+    let manifest_chunks : Array[Json] = []
+    for ch in emitted_chunks {
+      if ch.output_path is Some(chunk_js_path) {
+        extra_files.push(chunk_js_path)
+        let c_sha = @CoreFfi.sha256_file(chunk_js_path) catch {
+          err => raise PackError("sha256 '\{chunk_js_path}': \{err}")
+        }
+        manifest_chunks.push(
+          Json::object({
+            "file": Json::string(ch.file_name),
+            "is_lazy": Json::boolean(ch.is_lazy),
+            "sha256": Json::string(c_sha),
+            "bytes": Json::number(ch.bytes.to_double()),
+          }),
+        )
+      }
+    }
+    let manifest_json = Json::object({
+      "version": Json::number(1.0),
+      "format": Json::string("jsbundle"),
+      "entry": Json::string("\{spec.slug}.jsbundle"),
+      "entry_sha256": Json::string(sha),
+      "chunks": Json::array(manifest_chunks),
+    })
+    let manifest_path = join_path(spec.out_dir, "chunks.manifest.json")
+    @CoreFfi.fs_write_text(
+      manifest_path,
+      manifest_json.stringify(indent=2) + "\n",
+      mode=420,
+    ) catch {
+      err => raise PackError("write chunks.manifest.json: \{err}")
+    }
+    extra_files.push(manifest_path)
   }
   {
     artifact_path: jsbundle_path,

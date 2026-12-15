@@ -23,7 +23,7 @@
 //!    Hermes (`hermesc`).
 //! 7. `minify`: Runs `oxc_minifier` + `oxc_codegen` after all MoonBit-JS passes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use oxc_allocator::Allocator;
@@ -48,6 +48,7 @@ use super::inline_fns;
 use super::loop_canon;
 use super::lower_esm::{self, Edit};
 use super::private_props;
+use super::str_match;
 
 /// Target JS runtime profile controlling default post-processing passes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -320,6 +321,8 @@ pub struct OptimizeStats {
     pub builtins_aliased: usize,
     pub bigint_loops_lowered: usize,
     pub string_range_eq_rewritten: usize,
+    pub charcode_chains_collapsed: usize,
+    pub stringview_consts_unwrapped: usize,
     pub bigint_consts_hoisted: usize,
     pub esm_lowered: bool,
     pub minified: bool,
@@ -346,6 +349,8 @@ impl OptimizeStats {
         self.builtins_aliased += other.builtins_aliased;
         self.bigint_loops_lowered += other.bigint_loops_lowered;
         self.string_range_eq_rewritten += other.string_range_eq_rewritten;
+        self.charcode_chains_collapsed += other.charcode_chains_collapsed;
+        self.stringview_consts_unwrapped += other.stringview_consts_unwrapped;
         self.bigint_consts_hoisted += other.bigint_consts_hoisted;
         self.esm_lowered = self.esm_lowered || other.esm_lowered;
         self.minified = self.minified || other.minified;
@@ -550,9 +555,69 @@ fn is_dead_bigint_divzero_if(stmt: &IfStatement<'_>, source: &str) -> bool {
     }
 }
 
+fn expr_is_guaranteed_string(expr: &Expression<'_>) -> bool {
+    match expr.without_parentheses() {
+        Expression::StringLiteral(_) | Expression::TemplateLiteral(_) => true,
+        Expression::CallExpression(call) => {
+            if let Expression::Identifier(id) = call.callee.without_parentheses() {
+                let n = id.name.as_str();
+                return n == "String"
+                    || n.contains("to__owned")
+                    || n.contains("to__string")
+                    || n.ends_with("__to__string__js");
+            }
+            if let Some(m) = call.callee.without_parentheses().as_member_expression() {
+                if let Some(prop) = m.static_property_name().and_then(|p| p.as_str()) {
+                    return matches!(
+                        prop,
+                        "substring" | "slice" | "toString" | "fromCodePoint" | "fromCharCode"
+                    );
+                }
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
+fn collect_unshadowed_string_vars(program: &oxc_ast::ast::Program<'_>) -> HashSet<String> {
+    struct Collector {
+        counts: HashMap<String, usize>,
+        string_init: HashSet<String>,
+    }
+    impl<'a> Visit<'a> for Collector {
+        fn visit_variable_declarator(&mut self, decl: &oxc_ast::ast::VariableDeclarator<'a>) {
+            if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &decl.id {
+                let name = id.name.as_str().to_owned();
+                *self.counts.entry(name.clone()).or_insert(0) += 1;
+                if decl.init.as_ref().is_some_and(expr_is_guaranteed_string) {
+                    self.string_init.insert(name);
+                }
+            }
+            walk::walk_variable_declarator(self, decl);
+        }
+        fn visit_formal_parameter(&mut self, param: &oxc_ast::ast::FormalParameter<'a>) {
+            if let oxc_ast::ast::BindingPattern::BindingIdentifier(id) = &param.pattern {
+                *self.counts.entry(id.name.as_str().to_owned()).or_insert(0) += 1;
+            }
+            walk::walk_formal_parameter(self, param);
+        }
+    }
+    let mut col = Collector {
+        counts: HashMap::new(),
+        string_init: HashSet::new(),
+    };
+    col.visit_program(program);
+    col.string_init
+        .into_iter()
+        .filter(|name| col.counts.get(name).copied() == Some(1))
+        .collect()
+}
+
 struct StructuralPass<'s> {
     source: &'s str,
     passes: &'s ResolvedPasses,
+    known_string_vars: HashSet<String>,
     edits: Vec<Edit>,
     stats: &'s mut OptimizeStats,
 }
@@ -638,6 +703,50 @@ impl<'a> Visit<'a> for StructuralPass<'_> {
                                             return;
                                         }
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let oxc_ast::ast::AssignmentTarget::AssignmentTargetIdentifier(lhs_id) =
+                &assign.left
+            {
+                // Rewrite proven-string local variable template self-concat:
+                //   `s = `${s}item${i},`` -> `s += `item${i},``
+                //   `result = `${result}${sep}`` -> `result += (sep)`
+                if self.known_string_vars.contains(lhs_id.name.as_str()) {
+                    if let Expression::TemplateLiteral(tpl) = assign.right.without_parentheses() {
+                        if !tpl.expressions.is_empty()
+                            && tpl.quasis.len() == tpl.expressions.len() + 1
+                            && tpl.quasis[0].value.raw.is_empty()
+                        {
+                            if let Expression::Identifier(first_id) =
+                                tpl.expressions[0].without_parentheses()
+                            {
+                                if first_id.name == lhs_id.name {
+                                    let replacement = if tpl.expressions.len() == 2
+                                        && tpl.quasis[1].value.raw.is_empty()
+                                        && tpl.quasis[2].value.raw.is_empty()
+                                    {
+                                        let rhs_src =
+                                            tpl.expressions[1].span().source_text(self.source);
+                                        format!("{} += ({rhs_src})", lhs_id.name)
+                                    } else if tpl.expressions.len() == 1 {
+                                        let tail_raw = tpl.quasis[1].value.raw.as_str();
+                                        format!("{} += `{tail_raw}`", lhs_id.name)
+                                    } else {
+                                        let tail_start = tpl.quasis[1].span.start as usize;
+                                        let tail_end = tpl.span.end as usize;
+                                        let rest = &self.source[tail_start..tail_end];
+                                        format!("{} += `{rest}", lhs_id.name)
+                                    };
+                                    self.edits.push(Edit {
+                                        start: assign.span.start,
+                                        end: assign.span.end,
+                                        text: replacement,
+                                    });
+                                    self.stats.string_builder_rewritten += 1;
+                                    return;
                                 }
                             }
                         }
@@ -1306,9 +1415,15 @@ pub fn optimize_source(
         if let Some(err) = parsed.diagnostics.errors().next() {
             return Err(format!("js optimize parse error: {err}"));
         }
+        let known_string_vars = if passes.string_builder_concat {
+            collect_unshadowed_string_vars(&parsed.program)
+        } else {
+            HashSet::new()
+        };
         let mut structural = StructuralPass {
             source: &current,
             passes,
+            known_string_vars,
             edits: Vec::new(),
             stats: &mut stats,
         };
@@ -1332,6 +1447,15 @@ pub fn optimize_source(
         fold_pass.visit_program(&parsed.program);
         let edits = fold_pass.edits;
         current = apply_edits(&current, edits)?;
+    }
+
+    // Sub-pass B1.5: MoonBit charCodeAt match-chain -> startsWith & const StringView unwrap
+    if passes.string_builder_concat {
+        let (matched, sm_stats) =
+            str_match::run_str_match_opts(&current, filename, source_type_for(filename))?;
+        current = matched;
+        stats.charcode_chains_collapsed += sm_stats.charcode_chains_collapsed;
+        stats.stringview_consts_unwrapped += sm_stats.stringview_consts_unwrapped;
     }
 
     // Sub-pass B2: fixed-point ICF + trivial forwarding wrapper elimination
@@ -1461,6 +1585,8 @@ pub fn optimize_source(
         || stats.ctors_lowered > 0
         || stats.consts_deduped > 0
         || stats.fns_inlined > 0
+        || stats.charcode_chains_collapsed > 0
+        || stats.stringview_consts_unwrapped > 0
         || stats.bigint_consts_hoisted > 0
     {
         let allocator = Allocator::default();

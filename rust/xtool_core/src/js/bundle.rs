@@ -27,7 +27,7 @@ use rolldown_plugin::{
 use rolldown_utils::indexmap::FxIndexMap;
 use serde::Deserialize;
 
-use super::lower_esm::LowerEsmPlugin;
+use super::lower_esm;
 use super::optimize::{
     optimize_source, JsPassOptions, JsRuntime, OptimizeStats, ResolvedPasses,
 };
@@ -327,9 +327,6 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
             safe_core_fields: Arc::clone(&safe_core_fields),
         }));
     }
-    if passes.lower_esm_script {
-        plugins.push(Plugin::new_shared(LowerEsmPlugin));
-    }
 
     let bundler_options = BundlerOptions {
         input: Some(vec![InputItem {
@@ -434,8 +431,11 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         .map(rolldown_sourcemap::SourceMap::to_json_string);
     let mut extra_chunks: Vec<EmittedChunk> = Vec::new();
 
-    // Zero-config multi-chunk ESM splitting for Web bundles (lazy routes via
-    // `__mx_lazy_import` / `__mx_lazy`, plus automatic module chunking for large apps).
+    // Zero-config code splitting:
+    //  1. Web ESM: lazy routes (`__mx_lazy_import` / `__mx_lazy`) + auto app/vendor chunking.
+    //  2. Node/Bun ESM: lazy routes only (when `__mx_lazy` markers are present).
+    //  3. Hermes script/HBC: lazy route script chunks (`route-<slug>.<hash8>.jsbundle` -> `.hbc`)
+    //     with `globalThis.__mx_core` + `globalThis.__mx_chunks` + `globalThis.__mx_load_chunk`.
     let collected_core_fields = safe_core_fields
         .lock()
         .map(|g| g.clone())
@@ -469,6 +469,106 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
             final_stats.minified = passes.minify;
             did_split = true;
         }
+    } else if matches!(runtime, JsRuntime::Node | JsRuntime::Bun)
+        && format == BundleFormat::Esm
+        && run_mbt_opt
+        && !passes.lower_esm_script
+        && (final_code.contains("__mx_lazy") || final_code.contains("__mx__lazy"))
+    {
+        let pre_split = if passes.minify && passes.mangle_internal_props {
+            private_props::mangle_internal_and_core_props_global(
+                &final_code,
+                &chunk.filename,
+                oxc_span::SourceType::mjs(),
+                &collected_core_fields,
+            )?
+        } else {
+            final_code.clone()
+        };
+        if let Some(split_res) = split::split_esm_lazy_only(
+            &pre_split,
+            &chunk.filename,
+            passes.minify,
+            passes.sourcemap,
+        )? {
+            final_code = split_res.entry_code;
+            final_map = split_res.entry_map;
+            extra_chunks = split_res.extra_chunks;
+            final_stats.minified = passes.minify;
+            did_split = true;
+        }
+    } else if runtime == JsRuntime::Hermes
+        && passes.lower_esm_script
+        && run_mbt_opt
+        && (final_code.contains("__mx_lazy") || final_code.contains("__mx__lazy"))
+    {
+        let lowered_body = lower_esm::lower_body(&final_code)?;
+        let pre_split = if passes.minify && passes.mangle_internal_props {
+            private_props::mangle_internal_and_core_props_global(
+                &lowered_body,
+                &chunk.filename,
+                oxc_span::SourceType::mjs(),
+                &collected_core_fields,
+            )?
+        } else {
+            lowered_body
+        };
+        if let Some(mut split_res) = split::split_hermes_lazy_routes(
+            &pre_split,
+            &chunk.filename,
+            passes.minify,
+            passes.sourcemap,
+        )? {
+            if passes.bigint_const_hoist {
+                let hoist_only = ResolvedPasses {
+                    blit_memmove: false,
+                    blit_checked: false,
+                    oob_hoist: false,
+                    string_builder_concat: false,
+                    bigint_dead_divzero: false,
+                    bigint_wrap_fold: false,
+                    icf_fold: false,
+                    private_props: false,
+                    ctor_to_factory: false,
+                    const_pool_dedup: false,
+                    inline_fns: false,
+                    loop_canon: false,
+                    bigint_num_loops: false,
+                    alias_builtins: false,
+                    bigint_const_hoist: true,
+                    lower_esm_script: false,
+                    minify: false,
+                    mangle_internal_props: false,
+                    extra_mangle_props: Vec::new(),
+                    sourcemap: false,
+                };
+                let entry_hoist =
+                    optimize_source(&split_res.entry_code, &chunk.filename, &hoist_only)?;
+                split_res.entry_code = entry_hoist.code;
+                final_stats.merge_from(&entry_hoist.stats);
+                for c in &mut split_res.extra_chunks {
+                    let ch_hoist = optimize_source(&c.code, &c.file_name, &hoist_only)?;
+                    c.code = ch_hoist.code;
+                    final_stats.merge_from(&ch_hoist.stats);
+                }
+            }
+            final_code = split_res.entry_code;
+            final_map = split_res.entry_map;
+            extra_chunks = split_res.extra_chunks;
+            final_stats.minified = passes.minify;
+            final_stats.esm_lowered = true;
+            did_split = true;
+        }
+    }
+
+    // Lower ESM -> single-scope script for Hermes/Script when not already split into IIFE chunks
+    if !did_split && passes.lower_esm_script {
+        let (lowered_code, lowered_map) = lower_esm::lower(&final_code, &chunk.filename)?;
+        final_code = lowered_code;
+        if passes.sourcemap {
+            final_map = Some(lowered_map.to_json_string());
+        }
+        final_stats.esm_lowered = true;
     }
 
     // Run Oxc minifier and post-minify BigInt LICM AFTER Rolldown + MBT-JS AST + LowerEsm

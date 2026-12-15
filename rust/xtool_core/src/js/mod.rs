@@ -20,6 +20,8 @@ mod optimize;
 mod private_props;
 #[cfg(feature = "js-bundler")]
 mod split;
+#[cfg(feature = "js-bundler")]
+mod str_match;
 
 use std::fs;
 use std::path::Path;
@@ -749,6 +751,43 @@ function _M0MPC16string6String20unsafe__range__equal(a, ao, b, bo, n) {
         assert!(out.code.contains(".startsWith("), "{}", out.code);
         assert!(out.code.contains("* 48271) % 2147483647"), "{}", out.code);
         assert!(out.code.contains("BigInt(__mx_n"), "{}", out.code);
+
+        // strconcat-style loop: local const BigInt temps + int64_to_string_js + BigInt(t.length/charCodeAt) + plain string +=
+        let str_src = r#"
+var _M0FPB21int64__to__string__js = (num, radix) => BigInt.asIntN(64, num).toString(radix);
+function $oob() { throw new Error("oob"); }
+(() => {
+  let s = "";
+  let _tmp0 = 0;
+  while (true) {
+    const i = _tmp0;
+    if (i < 10) {
+      s = `${s}item${i},`;
+      _tmp0 = i + 1 | 0;
+      continue;
+    } else { break; }
+  }
+  let sum_b = 0n;
+  let _tmp = 0;
+  while (true) {
+    const i = _tmp;
+    if (i < 12000000) {
+      const t = _M0FPB21int64__to__string__js(BigInt.asUintN(64, BigInt.asIntN(64, BigInt.asUintN(64, BigInt(i) * 7919n)) % 1000000n), 10);
+      const _tmp$3 = BigInt.asUintN(64, sum_b + BigInt(t.length));
+      const _tmp$4 = t.length - 1 | 0;
+      sum_b = BigInt.asUintN(64, BigInt.asIntN(64, _tmp$3 + BigInt(_tmp$4 >>> 0 < t.length ? t.charCodeAt(_tmp$4) : $oob())) % 1000000007n);
+      _tmp = i + 1 | 0;
+      continue;
+    } else { break; }
+  }
+  console.log(s, sum_b);
+})();
+"#;
+        let out2 = optimize_source(str_src, "strconcat_test.js", &passes).expect("strconcat opt");
+        assert_eq!(out2.stats.bigint_loops_lowered, 1, "{:?}\n{}", out2.stats, out2.code);
+        assert!(out2.code.contains("s += `item${"), "plain string += failed: {}", out2.code);
+        assert!(out2.code.contains(".toString(10)"), "int64_to_string lowering failed: {}", out2.code);
+        assert!(out2.code.contains("BigInt(__mx_n"), "{}", out2.code);
     }
 
     #[test]
@@ -792,5 +831,113 @@ globalThis.__run = _M0FP38opraying3app6router;
             "{}",
             res.entry_code
         );
+    }
+
+    #[test]
+    fn splits_hermes_and_esm_lazy_only_routes() {
+        let src = r#"
+const _M0FP38opraying4core6prefix = "[MX]";
+function _M0FP38opraying4core6shared(x) { return _M0FP38opraying4core6prefix + x + "!"; }
+function _M0FP38opraying3app12settingsOnly(u) { return _M0FP38opraying4core6shared("Settings:" + u); }
+function _M0FP38opraying3app13analyticsOnly(u) { return _M0FP38opraying4core6shared("Analytics:" + u); }
+var _M0FP38opraying3app17__mx__lazy__import = (_name, fn) => Promise.resolve(fn());
+function _M0FP38opraying3app6router(route, user) {
+  if (route === "settings") {
+    return _M0FP38opraying3app17__mx__lazy__import("settings", () => _M0FP38opraying3app12settingsOnly(user));
+  }
+  return _M0FP38opraying3app17__mx__lazy__import("analytics", () => _M0FP38opraying3app13analyticsOnly(user));
+}
+(() => { globalThis.__run = _M0FP38opraying3app6router; })();
+"#;
+        // Hermes lazy script/HBC splitting
+        let hres = split::split_hermes_lazy_routes(src, "app.jsbundle", false, false)
+            .expect("hermes split")
+            .expect("should split hermes routes");
+        assert_eq!(hres.lazy_chunks_emitted, 2);
+        assert_eq!(hres.static_chunks_emitted, 0);
+        let core_pos = hres.entry_code.find("globalThis.__mx_core").expect("publishes __mx_core");
+        let main_pos = hres.entry_code.find("globalThis.__run").expect("keeps main IIFE");
+        assert!(core_pos < main_pos, "__mx_core must be published before main IIFE:\n{}", hres.entry_code);
+        assert!(hres.entry_code.contains("__mx_load_chunk"), "{}", hres.entry_code);
+        assert!(!hres.entry_code.contains("Settings:"), "{}", hres.entry_code);
+        let h_settings = hres
+            .extra_chunks
+            .iter()
+            .find(|c| c.file_name.starts_with("route-settings.") && c.file_name.ends_with(".jsbundle") && c.is_lazy)
+            .expect("hermes route-settings chunk");
+        assert!(h_settings.code.contains("globalThis.__mx_core"), "{}", h_settings.code);
+        assert!(h_settings.code.contains("globalThis.__mx_chunks"), "{}", h_settings.code);
+        assert!(h_settings.code.contains("Settings:"), "{}", h_settings.code);
+        assert!(!h_settings.code.contains("Analytics:"), "{}", h_settings.code);
+
+        // Node/Bun lazy-only ESM splitting
+        let nres = split::split_esm_lazy_only(src, "app.mjs", true, false)
+            .expect("esm lazy-only split")
+            .expect("should split lazy routes");
+        assert_eq!(nres.lazy_chunks_emitted, 2);
+        assert!(!nres.entry_code.contains("Settings:"), "{}", nres.entry_code);
+        assert!(!nres.entry_code.contains("Analytics:"), "{}", nres.entry_code);
+    }
+
+    #[test]
+    fn collapses_charcode_match_chains_and_unwraps_const_stringview_matches() {
+        let src = r#"
+function _M0TPC16string10StringView(s, a, b) { this.str = s; this.start = a; this.end = b; }
+function _M0MPC16string10StringView11has__prefix(v, p) { return false; }
+function _M0IPC16string10StringViewPB2Eq5equal(v, p) { return false; }
+var _M0FP38opraying8tailwind13pre = new _M0TPC16string10StringView("border-", 0, 7);
+var _M0FP38opraying8tailwind13eq = new _M0TPC16string10StringView("border", 0, 6);
+function _M0FP38opraying8tailwind12body__family(bare) {
+  if (_M0MPC16string10StringView11has__prefix(bare, _M0FP38opraying8tailwind13pre)) { return "b-pre"; }
+  if (_M0IPC16string10StringViewPB2Eq5equal(bare, _M0FP38opraying8tailwind13eq)) { return "b-eq"; }
+  _L: {
+    if ((bare.end - bare.start | 0) === 8) {
+      const _x = bare.str.charCodeAt(bare.start);
+      if (_x === 97) {
+        const _x$2 = bare.str.charCodeAt(bare.start + 1 | 0);
+        if (_x$2 === 98) {
+          const _x$3 = bare.str.charCodeAt(bare.start + 2 | 0);
+          if (_x$3 === 115) {
+            const _x$4 = bare.str.charCodeAt(bare.start + 3 | 0);
+            if (_x$4 === 111) {
+              return "position";
+            } else { break _L; }
+          } else { break _L; }
+        } else { break _L; }
+      } else { break _L; }
+    }
+  }
+  return "";
+}
+console.log(_M0FP38opraying8tailwind12body__family(new _M0TPC16string10StringView("abso1234", 0, 8)));
+"#;
+        let (out, st) = str_match::run_str_match_opts(src, "tw.js", oxc_span::SourceType::mjs())
+            .expect("str_match");
+        assert_eq!(st.charcode_chains_collapsed, 1, "{st:?}\n{out}");
+        assert_eq!(st.charcode_steps_removed, 3, "{st:?}\n{out}");
+        assert_eq!(st.stringview_consts_unwrapped, 2, "{st:?}\n{out}");
+        assert!(out.contains("bare.str.startsWith(\"abso\", bare.start)"), "{out}");
+        assert!(out.contains("var _M0FP38opraying8tailwind13pre = \"border-\""), "{out}");
+        assert!(out.contains("_M0FPB11__mx_sv_pre(bare, _M0FP38opraying8tailwind13pre)"), "{out}");
+        assert!(out.contains("_M0FPB10__mx_sv_eq(bare, _M0FP38opraying8tailwind13eq)"), "{out}");
+
+        // Also verify Rolldown-inlined braceless `if (s.charCodeAt(...) === c)` chains!
+        let inline_src = r#"
+function f(bare) {
+  _L: if ((bare.end - bare.start | 0) === 8) {
+    if (bare.str.charCodeAt(bare.start) === 97) {
+      if (bare.str.charCodeAt(bare.start + 1 | 0) === 98) {
+        if (bare.str.charCodeAt(bare.start + 2 | 0) === 115) return "position";
+        else break _L;
+      } else break _L;
+    } else break _L;
+  }
+  return "";
+}
+"#;
+        let (out2, st2) = str_match::run_str_match_opts(inline_src, "tw2.js", oxc_span::SourceType::mjs())
+            .expect("str_match inline");
+        assert_eq!(st2.charcode_chains_collapsed, 1, "{st2:?}\n{out2}");
+        assert!(out2.contains("bare.str.startsWith(\"abs\", bare.start)"), "{out2}");
     }
 }

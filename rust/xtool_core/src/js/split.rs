@@ -541,6 +541,27 @@ pub fn split_web_esm(
     minify: bool,
     emit_sourcemap: bool,
 ) -> Result<Option<SplitResult>, String> {
+    split_esm_impl(source, filename, minify, emit_sourcemap, true)
+}
+
+/// Splits an ESM bundle (e.g. Node/Bun) ONLY for explicit `__mx_lazy_import` / `__mx_lazy`
+/// routes, without automatic static vendor chunking.
+pub fn split_esm_lazy_only(
+    source: &str,
+    filename: &str,
+    minify: bool,
+    emit_sourcemap: bool,
+) -> Result<Option<SplitResult>, String> {
+    split_esm_impl(source, filename, minify, emit_sourcemap, false)
+}
+
+fn split_esm_impl(
+    source: &str,
+    filename: &str,
+    minify: bool,
+    emit_sourcemap: bool,
+    allow_static_split: bool,
+) -> Result<Option<SplitResult>, String> {
     let source_type = SourceType::mjs();
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
@@ -760,7 +781,7 @@ pub fn split_web_esm(
 
     let mut static_chunk_names: Vec<String> = vec!["entry".to_owned(), "core".to_owned()];
     let mut mod_to_chunk: HashMap<String, usize> = HashMap::new();
-    if source.len() >= AUTO_SPLIT_MIN_TOTAL_BYTES {
+    if allow_static_split && source.len() >= AUTO_SPLIT_MIN_TOTAL_BYTES {
         let mut big_mods: Vec<(String, usize)> = mod_fn_bytes
             .into_iter()
             .filter(|(_, b)| *b >= AUTO_SPLIT_MIN_MODULE_BYTES)
@@ -789,6 +810,12 @@ pub fn split_web_esm(
     let mut stmt_chunk: Vec<Option<usize>> = vec![None; stmts.len()];
     for st in &stmts {
         if stmt_lazy_owner.contains_key(&st.idx) {
+            continue;
+        }
+        if !allow_static_split {
+            // Lazy-only mode (Node/Bun ESM): keep all non-lazy code in `entry` initially;
+            // Soundness Rule 2 below moves ONLY symbols shared with lazy routes into `core`.
+            stmt_chunk[st.idx] = Some(0);
             continue;
         }
         let hosts_lazy_call = lazy_calls
@@ -1217,9 +1244,10 @@ pub fn split_web_esm(
 
         let mut route_src = String::new();
         for (dep_c, syms) in imports_by_dep {
-            let dep_file = chunk_file_names
-                .get(&dep_c)
-                .ok_or_else(|| format!("js split: lazy route '{slug}' missing dep chunk {dep_c}"))?;
+            let Some(dep_file) = chunk_file_names.get(&dep_c) else {
+                // Lazy route still depends on `entry` (chunk 0) — bail cleanly to single-file.
+                return Ok(None);
+            };
             let spec_list: Vec<String> = syms
                 .iter()
                 .map(|&s| {
@@ -1352,5 +1380,370 @@ pub fn split_web_esm(
         extra_chunks,
         lazy_chunks_emitted,
         static_chunks_emitted,
+    }))
+}
+
+/// Zero-config lazy route splitting for Hermes script/bytecode (`.jsbundle` -> `.hbc`).
+///
+/// Extracts exclusive subgraphs for `__mx_lazy_import("route", () => ...)` / `__mx_lazy(...)`
+/// into standalone script chunks (`route-<slug>.<hash8>.jsbundle`, compiled to `.hbc` by
+/// `Pack/js_runtime.mbt`). Shared helpers needed by lazy chunks are published on
+/// `globalThis.__mx_core`, and each lazy chunk registers its route entrypoints on
+/// `globalThis.__mx_chunks[file]`. The entry chunk calls `globalThis.__mx_load_chunk(file)`
+/// to dynamically load/eval the `.hbc` chunk on demand.
+pub fn split_hermes_lazy_routes(
+    source: &str,
+    filename: &str,
+    minify: bool,
+    emit_sourcemap: bool,
+) -> Result<Option<SplitResult>, String> {
+    let source_type = SourceType::mjs();
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type).parse();
+    if let Some(err) = parsed.diagnostics.errors().next() {
+        return Err(format!(
+            "js split (hermes) parse error in '{filename}': {err}"
+        ));
+    }
+    let program: &Program<'_> = &parsed.program;
+    let scoping = SemanticBuilder::new().build(program).semantic.into_scoping();
+
+    let mut top_syms: HashSet<SymbolId> = HashSet::new();
+    let mut sym_to_stmt: HashMap<SymbolId, usize> = HashMap::new();
+    let mut raw_stmts: Vec<(Span, Vec<SymbolId>, bool, bool)> =
+        Vec::with_capacity(program.body.len());
+
+    for (idx, stmt) in program.body.iter().enumerate() {
+        let (syms, is_fn, is_imp_exp) = collect_stmt_declared_syms(stmt);
+        for &s in &syms {
+            top_syms.insert(s);
+            sym_to_stmt.insert(s, idx);
+        }
+        raw_stmts.push((stmt.span(), syms, is_fn, is_imp_exp));
+    }
+
+    let mut lazy_finder = LazyCallFinder {
+        source,
+        scoping: &scoping,
+        top_syms: &top_syms,
+        calls: Vec::new(),
+    };
+    lazy_finder.visit_program(program);
+    let lazy_calls = lazy_finder.calls;
+    if lazy_calls.is_empty() {
+        return Ok(None);
+    }
+
+    let lazy_skip_spans: Vec<(u32, u32)> = lazy_calls
+        .iter()
+        .map(|c| (c.factory_span.start, c.factory_span.end))
+        .collect();
+
+    let mut stmts: Vec<TopStmtInfo> = Vec::with_capacity(program.body.len());
+    for (idx, stmt) in program.body.iter().enumerate() {
+        let (span, declared_syms, is_fn_decl, is_import_or_export) = raw_stmts[idx].clone();
+        let mut ref_col = TopRefCollector {
+            scoping: &scoping,
+            top_syms: &top_syms,
+            skip_spans: &lazy_skip_spans,
+            refs: BTreeSet::new(),
+            writes: BTreeSet::new(),
+            has_eval_or_with: false,
+        };
+        ref_col.visit_statement(stmt);
+        if ref_col.has_eval_or_with {
+            return Ok(None);
+        }
+        for &s in &declared_syms {
+            ref_col.refs.remove(&s);
+        }
+        stmts.push(TopStmtInfo {
+            idx,
+            span,
+            is_fn_decl,
+            is_import_or_export,
+            module_hint: None,
+            refs: ref_col.refs,
+            writes: ref_col.writes,
+        });
+    }
+
+    // Eager reachability (excluding lazy factories)
+    let mut eager_reachable: HashSet<usize> = HashSet::new();
+    let mut q: VecDeque<usize> = VecDeque::new();
+    for st in &stmts {
+        if !st.is_fn_decl {
+            let is_root = st.is_import_or_export
+                || matches!(program.body[st.idx], Statement::ExpressionStatement(_))
+                || !matches!(program.body[st.idx], Statement::VariableDeclaration(_));
+            if is_root && eager_reachable.insert(st.idx) {
+                q.push_back(st.idx);
+            }
+        }
+    }
+    while let Some(cur) = q.pop_front() {
+        for &sym in &stmts[cur].refs {
+            if let Some(&tidx) = sym_to_stmt.get(&sym) {
+                if eager_reachable.insert(tidx) {
+                    q.push_back(tidx);
+                }
+            }
+        }
+    }
+
+    let mut route_slugs: Vec<String> = Vec::new();
+    let mut route_slug_to_idx: HashMap<String, usize> = HashMap::new();
+    for lc in &lazy_calls {
+        if !route_slug_to_idx.contains_key(&lc.route_slug) {
+            let ridx = route_slugs.len();
+            route_slug_to_idx.insert(lc.route_slug.clone(), ridx);
+            route_slugs.push(lc.route_slug.clone());
+        }
+    }
+    let mut merged_route_reach: Vec<HashSet<usize>> = vec![HashSet::new(); route_slugs.len()];
+    for lc in &lazy_calls {
+        let ridx = route_slug_to_idx[&lc.route_slug];
+        let mut vis = HashSet::new();
+        let mut rq = VecDeque::new();
+        for &sym in &lc.top_refs {
+            if let Some(&tidx) = sym_to_stmt.get(&sym) {
+                if vis.insert(tidx) {
+                    rq.push_back(tidx);
+                }
+            }
+        }
+        while let Some(cur) = rq.pop_front() {
+            for &sym in &stmts[cur].refs {
+                if let Some(&tidx) = sym_to_stmt.get(&sym) {
+                    if vis.insert(tidx) {
+                        rq.push_back(tidx);
+                    }
+                }
+            }
+        }
+        merged_route_reach[ridx].extend(vis);
+    }
+
+    let mut stmt_lazy_owner: HashMap<usize, usize> = HashMap::new();
+    for st in &stmts {
+        if eager_reachable.contains(&st.idx) || st.is_import_or_export {
+            continue;
+        }
+        if !st.is_fn_decl && !matches!(program.body[st.idx], Statement::VariableDeclaration(_)) {
+            continue;
+        }
+        let mut owners = Vec::new();
+        for (ridx, reach) in merged_route_reach.iter().enumerate() {
+            if reach.contains(&st.idx) {
+                owners.push(ridx);
+            }
+        }
+        if owners.len() == 1 {
+            stmt_lazy_owner.insert(st.idx, owners[0]);
+        }
+    }
+
+    // Collect shared entry symbols referenced by any lazy chunk (published on `globalThis.__mx_core`)
+    let mut shared_core_syms: BTreeSet<SymbolId> = BTreeSet::new();
+    for (ridx, _) in route_slugs.iter().enumerate() {
+        for st in &stmts {
+            if stmt_lazy_owner.get(&st.idx) == Some(&ridx) {
+                for &sym in &st.refs {
+                    if let Some(&tidx) = sym_to_stmt.get(&sym) {
+                        if !stmt_lazy_owner.contains_key(&tidx) {
+                            shared_core_syms.insert(sym);
+                        }
+                    }
+                }
+            }
+        }
+        for lc in &lazy_calls {
+            if route_slug_to_idx[&lc.route_slug] == ridx {
+                for &sym in &lc.top_refs {
+                    if let Some(&tidx) = sym_to_stmt.get(&sym) {
+                        if !stmt_lazy_owner.contains_key(&tidx) {
+                            shared_core_syms.insert(sym);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // Soundness guard: if any shared core binding is itself reassigned (rare in MoonBit,
+    // which boxes mutable globals), bail out cleanly rather than capturing a stale value.
+    if stmts
+        .iter()
+        .any(|st| st.writes.iter().any(|w| shared_core_syms.contains(w)))
+    {
+        return Ok(None);
+    }
+
+    let mut core_alias: HashMap<SymbolId, String> = HashMap::new();
+    for (i, &sym) in shared_core_syms.iter().enumerate() {
+        core_alias.insert(sym, short_export_alias(i));
+    }
+
+    // Emit each lazy route as an IIFE script (`route-<slug>.<hash8>.jsbundle`)
+    let mut extra_chunks: Vec<EmittedChunk> = Vec::new();
+    let mut lazy_call_rewrites: Vec<Edit> = Vec::new();
+    let mut lazy_chunks_emitted = 0usize;
+
+    for (ridx, slug) in route_slugs.iter().enumerate() {
+        let calls_for_route: Vec<&LazyRouteCall> = lazy_calls
+            .iter()
+            .filter(|lc| route_slug_to_idx[&lc.route_slug] == ridx)
+            .collect();
+        if calls_for_route.is_empty() {
+            continue;
+        }
+        let mut needed_core: BTreeSet<SymbolId> = BTreeSet::new();
+        let mut body_parts: Vec<&str> = Vec::new();
+        for st in &stmts {
+            if stmt_lazy_owner.get(&st.idx) == Some(&ridx) {
+                body_parts.push(&source[st.span.start as usize..st.span.end as usize]);
+                for &sym in &st.refs {
+                    if shared_core_syms.contains(&sym) {
+                        needed_core.insert(sym);
+                    }
+                }
+            }
+        }
+        for lc in &calls_for_route {
+            for &sym in &lc.top_refs {
+                if shared_core_syms.contains(&sym) {
+                    needed_core.insert(sym);
+                }
+            }
+        }
+
+        // First compute deterministic hash of body + exports before embedding key
+        let mut inner = String::new();
+        if !needed_core.is_empty() {
+            inner.push_str("const __c = globalThis.__mx_core;\n");
+            for &sym in &needed_core {
+                let local = scoping.symbol_name(sym);
+                let alias = &core_alias[&sym];
+                inner.push_str(&format!("const {local} = __c.{alias};\n"));
+            }
+        }
+        for part in body_parts {
+            inner.push_str(part);
+            inner.push('\n');
+        }
+        let mut reg_entries = Vec::new();
+        for (slot, lc) in calls_for_route.iter().enumerate() {
+            let params: Vec<&str> = lc.captured_locals.iter().map(|(_, n)| n.as_str()).collect();
+            reg_entries.push(format!(
+                "r{slot}({}) {{ return ({})(); }}",
+                params.join(", "),
+                lc.factory_src
+            ));
+        }
+        let chunk_key_hash = sha256_hex8(&format!("{slug}:{inner}:{}", reg_entries.join(",")));
+        let hbc_key = format!("route-{slug}.{chunk_key_hash}.hbc");
+        let jsbundle_name = format!("route-{slug}.{chunk_key_hash}.jsbundle");
+
+        let route_script = format!(
+            "(function(){{\n{inner}\n(globalThis.__mx_chunks = globalThis.__mx_chunks || {{}})[\"{hbc_key}\"] = {{ {} }};\n}})();\n",
+            reg_entries.join(", ")
+        );
+        let (final_code, final_map) = if minify {
+            run_oxc_minify(
+                &route_script,
+                &jsbundle_name,
+                emit_sourcemap,
+                true,
+                false,
+                &[],
+            )?
+        } else {
+            (route_script, None)
+        };
+
+        for (slot, lc) in calls_for_route.iter().enumerate() {
+            let args: Vec<&str> = lc.captured_locals.iter().map(|(_, n)| n.as_str()).collect();
+            lazy_call_rewrites.push(Edit {
+                start: lc.call_span.start,
+                end: lc.call_span.end,
+                text: format!(
+                    "((globalThis.__mx_chunks && globalThis.__mx_chunks[\"{hbc_key}\"]) ? Promise.resolve(globalThis.__mx_chunks[\"{hbc_key}\"].r{slot}({a})) : Promise.resolve(globalThis.__mx_load_chunk(\"{hbc_key}\")).then(() => globalThis.__mx_chunks[\"{hbc_key}\"].r{slot}({a})))",
+                    a = args.join(", ")
+                ),
+            });
+        }
+        extra_chunks.push(EmittedChunk {
+            file_name: jsbundle_name,
+            code: final_code,
+            map: final_map,
+            is_lazy: true,
+        });
+        lazy_chunks_emitted += 1;
+    }
+
+    // Emit entry script: publish `globalThis.__mx_core` right after the last non-function
+    // declaration of any shared core symbol (so functions are hoisted, shared vars are
+    // initialized, and top-level execution / main IIFE sees `__mx_core` already populated).
+    let mut core_pub = String::new();
+    if !shared_core_syms.is_empty() {
+        let pairs: Vec<String> = shared_core_syms
+            .iter()
+            .map(|&s| format!("{}: {}", core_alias[&s], scoping.symbol_name(s)))
+            .collect();
+        core_pub = format!("globalThis.__mx_core = {{ {} }};\n", pairs.join(", "));
+    }
+    let last_core_var_idx: Option<usize> = shared_core_syms
+        .iter()
+        .filter_map(|s| sym_to_stmt.get(s).copied())
+        .filter(|&idx| !stmts[idx].is_fn_decl && !stmt_lazy_owner.contains_key(&idx))
+        .max();
+
+    let mut entry_body = String::new();
+    let mut core_published = core_pub.is_empty();
+    if !core_published && last_core_var_idx.is_none() {
+        entry_body.push_str(&core_pub);
+        core_published = true;
+    }
+    for st in &stmts {
+        if stmt_lazy_owner.contains_key(&st.idx) || st.is_import_or_export {
+            continue;
+        }
+        let st_edits: Vec<Edit> = lazy_call_rewrites
+            .iter()
+            .filter(|e| e.start >= st.span.start && e.end <= st.span.end)
+            .map(|e| Edit {
+                start: e.start - st.span.start,
+                end: e.end - st.span.start,
+                text: e.text.clone(),
+            })
+            .collect();
+        let st_src = &source[st.span.start as usize..st.span.end as usize];
+        let rewritten = if st_edits.is_empty() {
+            st_src.to_owned()
+        } else {
+            apply_edits(st_src, st_edits)?
+        };
+        entry_body.push_str(&rewritten);
+        entry_body.push('\n');
+        if !core_published && last_core_var_idx == Some(st.idx) {
+            entry_body.push_str(&core_pub);
+            core_published = true;
+        }
+    }
+    if !core_published {
+        entry_body.push_str(&core_pub);
+    }
+    let entry_script = format!("(function(){{\n{entry_body}}})();\n");
+    let (entry_code, entry_map) = if minify {
+        run_oxc_minify(&entry_script, filename, emit_sourcemap, true, false, &[])?
+    } else {
+        (entry_script, None)
+    };
+
+    Ok(Some(SplitResult {
+        entry_code,
+        entry_map,
+        extra_chunks,
+        lazy_chunks_emitted,
+        static_chunks_emitted: 0,
     }))
 }

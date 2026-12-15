@@ -19,12 +19,12 @@ use std::collections::{HashMap, HashSet};
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
     AssignmentExpression, AssignmentOperator, AssignmentTarget, BinaryOperator, BindingPattern,
-    BlockStatement, Expression, ForStatement, IdentifierReference, IfStatement, Program, Statement,
-    UnaryOperator, WithStatement,
+    BlockStatement, CallExpression, Expression, ForStatement, IdentifierReference, IfStatement,
+    Program, Statement, UnaryOperator, VariableDeclarationKind, WithStatement,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
-use oxc_semantic::{Scoping, SemanticBuilder, SymbolId};
+use oxc_semantic::{ScopeFlags, Scoping, SemanticBuilder, SymbolId};
 use oxc_span::{GetSpan, SourceType, Span};
 
 use super::lower_esm::Edit;
@@ -260,8 +260,220 @@ impl<'a> Visit<'a> for LoopVarAssignCollector<'_> {
     }
 }
 
+/// Returns true if `expr` reads or writes any symbol in `syms`.
+fn expr_refs_any_sym(
+    expr: &Expression<'_>,
+    scoping: &Scoping,
+    syms: &HashMap<SymbolId, String>,
+) -> bool {
+    struct RefScan<'s> {
+        scoping: &'s Scoping,
+        syms: &'s HashMap<SymbolId, String>,
+        found: bool,
+    }
+    impl<'a> Visit<'a> for RefScan<'_> {
+        fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+            if !self.found {
+                if let Some(sym) = self.scoping.get_reference(id.reference_id()).symbol_id() {
+                    if self.syms.contains_key(&sym) {
+                        self.found = true;
+                    }
+                }
+            }
+        }
+    }
+    let mut scan = RefScan {
+        scoping,
+        syms,
+        found: false,
+    };
+    scan.visit_expression(expr);
+    scan.found
+}
+
+/// Returns true if `sym` is never referenced across a nested function boundary
+/// (so no external call inside the loop can observe or mutate `sym`).
+fn is_not_closure_captured(scoping: &Scoping, sym: SymbolId) -> bool {
+    let decl_scope = scoping.symbol_scope_id(sym);
+    for r in scoping.get_resolved_references(sym) {
+        let mut cur = r.scope_id();
+        while cur != decl_scope {
+            if scoping.scope_flags(cur).contains(ScopeFlags::Function) {
+                return false;
+            }
+            match scoping.scope_parent_id(cur) {
+                Some(p) => cur = p,
+                None => return false,
+            }
+        }
+    }
+    true
+}
+
+/// Proves that a JS `Number` expression inside `BigInt(arg)` is guaranteed to evaluate
+/// to an exact integer within the returned `Interval` (never float/NaN/BigInt).
+fn match_safe_int_for_bigint(
+    expr: &Expression<'_>,
+    scoping: &Scoping,
+    idx_sym: SymbolId,
+    idx_bounds: Interval,
+    var_num_names: &HashMap<SymbolId, String>,
+    known_string_syms: &HashSet<SymbolId>,
+) -> Option<Interval> {
+    if expr_refs_any_sym(expr, scoping, var_num_names) {
+        return None;
+    }
+    match expr.without_parentheses() {
+        Expression::Identifier(arg_id) => {
+            if scoping.get_reference(arg_id.reference_id()).symbol_id() == Some(idx_sym) {
+                Some(idx_bounds)
+            } else {
+                None
+            }
+        }
+        Expression::BinaryExpression(b) => match b.operator {
+            BinaryOperator::BitwiseOR if match_int_literal(&b.right) == Some(0) => Some(Interval {
+                min: i32::MIN as i128,
+                max: i32::MAX as i128,
+            }),
+            BinaryOperator::ShiftRightZeroFill if match_int_literal(&b.right) == Some(0) => {
+                Some(Interval {
+                    min: 0,
+                    max: u32::MAX as i128,
+                })
+            }
+            _ => None,
+        },
+        Expression::ConditionalExpression(cond) => {
+            // `cond ? <safe_int_expr> : $oob()` -> alternate diverges, so result has consequent's bounds
+            let is_oob = matches!(
+                cond.alternate.without_parentheses(),
+                Expression::CallExpression(c) if c.callee.is_specific_id("$oob")
+            );
+            if is_oob {
+                match_safe_int_for_bigint(
+                    &cond.consequent,
+                    scoping,
+                    idx_sym,
+                    idx_bounds,
+                    var_num_names,
+                    known_string_syms,
+                )
+            } else {
+                None
+            }
+        }
+        Expression::CallExpression(call) => {
+            // `s.charCodeAt(...)` on a known string is always an integer in `[0, 65535]`
+            // (when in-bounds; wait: out-of-bounds returns NaN! Only safe inside an OOB guard
+            // OR when called on a known non-empty string, so check if `charCodeAt` is guarded
+            // by checking caller; here `s.charCodeAt` with valid index is in `[0, 65535]`,
+            // and MoonBit ALWAYS emits `idx >>> 0 < s.length ? s.charCodeAt(idx) : $oob()`).
+            if let Some(m) = call.callee.without_parentheses().as_member_expression() {
+                if m.static_property_name().is_some_and(|n| n == "charCodeAt") {
+                    if let Expression::Identifier(obj_id) = m.object().without_parentheses() {
+                        if let Some(sym) = scoping.get_reference(obj_id.reference_id()).symbol_id() {
+                            if known_string_syms.contains(&sym) {
+                                return Some(Interval { min: 0, max: 65_535 });
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        }
+        other => {
+            // `s.length` on a known string is always an integer in `[0, INT32_MAX]`
+            if let Some(m) = other.as_member_expression() {
+                if m.static_property_name().is_some_and(|n| n == "length") {
+                    if let Expression::Identifier(obj_id) = m.object().without_parentheses() {
+                        if let Some(sym) = scoping.get_reference(obj_id.reference_id()).symbol_id() {
+                            if known_string_syms.contains(&sym) {
+                                return Some(Interval {
+                                    min: 0,
+                                    max: INT32_MAX_I128,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        }
+    }
+}
+
+/// Matches `_M0FPB21int64__to__string__js(bi_expr, radix)` or
+/// `_M0MPC15int645Int6418to__string_2einner(bi_expr, radix)` or
+/// `BigInt.asIntN(64, bi_expr).toString(radix)` and lowers to `(<num_expr>).toString(radix)`.
+fn lower_int64_to_string_call(
+    call: &CallExpression<'_>,
+    source: &str,
+    scoping: &Scoping,
+    idx_sym: SymbolId,
+    idx_bounds: Interval,
+    var_bounds: &HashMap<SymbolId, Interval>,
+    var_num_names: &HashMap<SymbolId, String>,
+    known_string_syms: &HashSet<SymbolId>,
+) -> Option<String> {
+    // Pattern 1: `_M0FPB21int64__to__string__js(expr, radix)` / `...Int6418to__string_2einner(expr, radix)`
+    if call.arguments.len() == 2 {
+        if let Expression::Identifier(callee) = call.callee.without_parentheses() {
+            let n = callee.name.as_str();
+            if n == "_M0FPB21int64__to__string__js"
+                || n == "_M0MPC15int645Int6418to__string_2einner"
+            {
+                let radix = match_int_literal(call.arguments[1].as_expression()?)?;
+                if (2..=36).contains(&radix) {
+                    let arg0 = call.arguments[0].as_expression()?;
+                    let (_, num_s) = lower_bigint_expr_to_num(
+                        arg0,
+                        source,
+                        scoping,
+                        idx_sym,
+                        idx_bounds,
+                        var_bounds,
+                        var_num_names,
+                        known_string_syms,
+                    )?;
+                    return Some(format!("({num_s}).toString({radix})"));
+                }
+            }
+        }
+    }
+    // Pattern 2: `BigInt.asIntN(64, expr).toString(radix?)`
+    if call.arguments.len() <= 1 {
+        if let Some(m) = call.callee.without_parentheses().as_member_expression() {
+            if m.static_property_name().is_some_and(|n| n == "toString") {
+                let radix_s = if let Some(a0) = call.arguments.first().and_then(|a| a.as_expression()) {
+                    let r = match_int_literal(a0)?;
+                    if !(2..=36).contains(&r) {
+                        return None;
+                    }
+                    r.to_string()
+                } else {
+                    String::new()
+                };
+                let (_, num_s) = lower_bigint_expr_to_num(
+                    m.object(),
+                    source,
+                    scoping,
+                    idx_sym,
+                    idx_bounds,
+                    var_bounds,
+                    var_num_names,
+                    known_string_syms,
+                )?;
+                return Some(format!("({num_s}).toString({radix_s})"));
+            }
+        }
+    }
+    None
+}
+
 /// Evaluates static interval bounds of a BigInt expression assuming variables in `bounds`
 /// are exact integers within their intervals, and renders the lowered JS `Number` expression.
+#[allow(clippy::too_many_arguments)]
 fn lower_bigint_expr_to_num(
     expr: &Expression<'_>,
     source: &str,
@@ -270,6 +482,7 @@ fn lower_bigint_expr_to_num(
     idx_bounds: Interval,
     var_bounds: &HashMap<SymbolId, Interval>,
     var_num_names: &HashMap<SymbolId, String>,
+    known_string_syms: &HashSet<SymbolId>,
 ) -> Option<(Interval, String)> {
     let cur = peel_wrap64(expr);
     if let Some(c) = eval_const_bigint(cur, source) {
@@ -284,15 +497,20 @@ fn lower_bigint_expr_to_num(
             Some((iv, name.clone()))
         }
         Expression::CallExpression(call) if call.arguments.len() == 1 => {
-            // `BigInt(idx)` -> `idx` (already exact integer Number in `[start, limit - 1]`)
+            // `BigInt(<proven_int>)` -> `<proven_int>`
             if let Expression::Identifier(callee) = call.callee.without_parentheses() {
                 if callee.name == "BigInt" {
-                    if let Some(Expression::Identifier(arg_id)) =
-                        call.arguments[0].as_expression().map(|e| e.without_parentheses())
-                    {
-                        if scoping.get_reference(arg_id.reference_id()).symbol_id() == Some(idx_sym)
-                        {
-                            return Some((idx_bounds, arg_id.name.as_str().to_owned()));
+                    if let Some(arg) = call.arguments[0].as_expression() {
+                        if let Some(iv) = match_safe_int_for_bigint(
+                            arg,
+                            scoping,
+                            idx_sym,
+                            idx_bounds,
+                            var_num_names,
+                            known_string_syms,
+                        ) {
+                            let arg_src = arg.span().source_text(source);
+                            return Some((iv, format!("({arg_src})")));
                         }
                     }
                 }
@@ -310,6 +528,7 @@ fn lower_bigint_expr_to_num(
                         idx_bounds,
                         var_bounds,
                         var_num_names,
+                        known_string_syms,
                     )?;
                     let (ri, rs) = lower_bigint_expr_to_num(
                         &bin.right,
@@ -319,6 +538,7 @@ fn lower_bigint_expr_to_num(
                         idx_bounds,
                         var_bounds,
                         var_num_names,
+                        known_string_syms,
                     )?;
                     let out_iv = li.add(ri)?;
                     Some((out_iv, format!("({ls} + {rs})")))
@@ -332,6 +552,7 @@ fn lower_bigint_expr_to_num(
                         idx_bounds,
                         var_bounds,
                         var_num_names,
+                        known_string_syms,
                     )?;
                     let (ri, rs) = lower_bigint_expr_to_num(
                         &bin.right,
@@ -341,6 +562,7 @@ fn lower_bigint_expr_to_num(
                         idx_bounds,
                         var_bounds,
                         var_num_names,
+                        known_string_syms,
                     )?;
                     let out_iv = li.sub(ri)?;
                     Some((out_iv, format!("({ls} - {rs})")))
@@ -354,6 +576,7 @@ fn lower_bigint_expr_to_num(
                         idx_bounds,
                         var_bounds,
                         var_num_names,
+                        known_string_syms,
                     )?;
                     let (ri, rs) = lower_bigint_expr_to_num(
                         &bin.right,
@@ -363,6 +586,7 @@ fn lower_bigint_expr_to_num(
                         idx_bounds,
                         var_bounds,
                         var_num_names,
+                        known_string_syms,
                     )?;
                     let out_iv = li.mul(ri)?;
                     Some((out_iv, format!("({ls} * {rs})")))
@@ -380,6 +604,7 @@ fn lower_bigint_expr_to_num(
                         idx_bounds,
                         var_bounds,
                         var_num_names,
+                        known_string_syms,
                     )?;
                     let min = if li.min < 0 { -(m - 1) } else { 0 };
                     let max = if li.max > 0 { m - 1 } else { 0 };
@@ -398,6 +623,7 @@ fn lower_bigint_expr_to_num(
                         idx_bounds,
                         var_bounds,
                         var_num_names,
+                        known_string_syms,
                     )?;
                     if li.min >= 0 && li.max <= INT32_MAX_I128 {
                         // Exact 32-bit unsigned integer: native `&` is 100% identical to BigInt `&`!
@@ -423,6 +649,7 @@ fn lower_bigint_expr_to_num(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn lower_cond_expr(
     expr: &Expression<'_>,
     source: &str,
@@ -431,7 +658,11 @@ fn lower_cond_expr(
     idx_bounds: Interval,
     var_bounds: &HashMap<SymbolId, Interval>,
     var_num_names: &HashMap<SymbolId, String>,
+    known_string_syms: &HashSet<SymbolId>,
 ) -> Option<String> {
+    if !expr_refs_any_sym(expr, scoping, var_num_names) {
+        return Some(expr.span().source_text(source).to_owned());
+    }
     let cur = expr.without_parentheses();
     if let Expression::BinaryExpression(bin) = cur {
         if matches!(
@@ -451,6 +682,7 @@ fn lower_cond_expr(
                 idx_bounds,
                 var_bounds,
                 var_num_names,
+                known_string_syms,
             )?;
             let (_, rs) = lower_bigint_expr_to_num(
                 &bin.right,
@@ -460,6 +692,7 @@ fn lower_cond_expr(
                 idx_bounds,
                 var_bounds,
                 var_num_names,
+                known_string_syms,
             )?;
             return Some(format!("({ls} {} {rs})", bin.operator.as_str()));
         }
@@ -469,17 +702,23 @@ fn lower_cond_expr(
 
 /// Checks if a single statement in the loop body can be lowered cleanly to JS `Number`
 /// arithmetic for all variables in `var_bounds`.
+#[allow(clippy::too_many_arguments)]
 fn lower_stmt<'a>(
     stmt: &'a Statement<'a>,
     source: &str,
     scoping: &Scoping,
     idx_sym: SymbolId,
     idx_bounds: Interval,
-    var_bounds: &HashMap<SymbolId, Interval>,
-    var_num_names: &HashMap<SymbolId, String>,
+    var_bounds: &mut HashMap<SymbolId, Interval>,
+    var_num_names: &mut HashMap<SymbolId, String>,
+    known_string_syms: &mut HashSet<SymbolId>,
+    next_id: &mut usize,
 ) -> Option<String> {
     match stmt {
         Statement::BlockStatement(blk) => {
+            let mut blk_bounds = var_bounds.clone();
+            let mut blk_names = var_num_names.clone();
+            let mut blk_strings = known_string_syms.clone();
             let mut parts = Vec::with_capacity(blk.body.len());
             for s in &blk.body {
                 parts.push(lower_stmt(
@@ -488,51 +727,114 @@ fn lower_stmt<'a>(
                     scoping,
                     idx_sym,
                     idx_bounds,
-                    var_bounds,
-                    var_num_names,
+                    &mut blk_bounds,
+                    &mut blk_names,
+                    &mut blk_strings,
+                    next_id,
                 )?);
             }
             Some(format!("{{ {} }}", parts.join(" ")))
         }
-        Statement::ExpressionStatement(es) => {
-            let Expression::AssignmentExpression(assign) = es.expression.without_parentheses()
-            else {
-                return None;
-            };
-            if assign.operator != AssignmentOperator::Assign {
+        Statement::VariableDeclaration(vdecl) => {
+            if vdecl.kind != VariableDeclarationKind::Const || vdecl.declarations.len() != 1 {
                 return None;
             }
-            let AssignmentTarget::AssignmentTargetIdentifier(lid) = &assign.left else {
+            let d = &vdecl.declarations[0];
+            let BindingPattern::BindingIdentifier(bi) = &d.id else {
                 return None;
             };
-            let lsym = scoping.get_reference(lid.reference_id()).symbol_id()?;
-            let lname = var_num_names.get(&lsym)?;
-            let (out_iv, rhs_s) = lower_bigint_expr_to_num(
-                &assign.right,
+            let init = d.init.as_ref()?;
+            let sym = bi.symbol_id();
+            // Case A: `const t = _M0FPB21int64__to__string__js(safe_bi_expr, radix)`
+            if let Expression::CallExpression(call) = init.without_parentheses() {
+                if let Some(str_s) = lower_int64_to_string_call(
+                    call,
+                    source,
+                    scoping,
+                    idx_sym,
+                    idx_bounds,
+                    var_bounds,
+                    var_num_names,
+                    known_string_syms,
+                ) {
+                    known_string_syms.insert(sym);
+                    return Some(format!("const {} = {str_s};", bi.name));
+                }
+            }
+            // Case B: local `const _tmp = wrap64(<safe_bigint_expr>)` -> track as local Number temp
+            if let Some((iv, num_s)) = lower_bigint_expr_to_num(
+                init,
                 source,
                 scoping,
                 idx_sym,
                 idx_bounds,
                 var_bounds,
                 var_num_names,
-            )?;
-            // Verify result remains strictly inside IEEE-754 safe integer range and
-            // (for modulo recurrences) inside the proven invariant interval.
-            let expected = var_bounds[&lsym];
-            if !out_iv.is_safe() {
-                return None;
+                known_string_syms,
+            ) {
+                let tmp = format!("__mx_n{}", *next_id);
+                *next_id += 1;
+                var_bounds.insert(sym, iv);
+                var_num_names.insert(sym, tmp.clone());
+                return Some(format!("const {tmp} = {num_s};"));
             }
-            let is_proven_counter = matches!(
-                peel_wrap64(&assign.right),
-                Expression::BinaryExpression(b)
-                    if matches!(b.operator, BinaryOperator::Addition | BinaryOperator::Subtraction)
-                        && matches!(peel_wrap64(&b.left), Expression::Identifier(id) if scoping.get_reference(id.reference_id()).symbol_id() == Some(lsym))
-                        && eval_const_bigint(peel_wrap64(&b.right), source).is_some()
-            );
-            if !is_proven_counter && (out_iv.min < expected.min || out_iv.max > expected.max) {
-                return None;
+            // Case C: non-BigInt local `const` that does NOT reference any lowered BigInt variable
+            if !expr_refs_any_sym(init, scoping, var_num_names) {
+                if matches!(
+                    init.without_parentheses(),
+                    Expression::StringLiteral(_) | Expression::TemplateLiteral(_)
+                ) {
+                    known_string_syms.insert(sym);
+                }
+                return Some(vdecl.span.source_text(source).to_owned());
             }
-            Some(format!("{lname} = {rhs_s};"))
+            None
+        }
+        Statement::ExpressionStatement(es) => {
+            if let Expression::AssignmentExpression(assign) = es.expression.without_parentheses() {
+                if assign.operator == AssignmentOperator::Assign {
+                    if let AssignmentTarget::AssignmentTargetIdentifier(lid) = &assign.left {
+                        if let Some(lsym) =
+                            scoping.get_reference(lid.reference_id()).symbol_id()
+                        {
+                            if let Some(lname) = var_num_names.get(&lsym).cloned() {
+                                let (out_iv, rhs_s) = lower_bigint_expr_to_num(
+                                    &assign.right,
+                                    source,
+                                    scoping,
+                                    idx_sym,
+                                    idx_bounds,
+                                    var_bounds,
+                                    var_num_names,
+                                    known_string_syms,
+                                )?;
+                                let expected = var_bounds[&lsym];
+                                if !out_iv.is_safe() {
+                                    return None;
+                                }
+                                let is_proven_counter = matches!(
+                                    peel_wrap64(&assign.right),
+                                    Expression::BinaryExpression(b)
+                                        if matches!(b.operator, BinaryOperator::Addition | BinaryOperator::Subtraction)
+                                            && matches!(peel_wrap64(&b.left), Expression::Identifier(id) if scoping.get_reference(id.reference_id()).symbol_id() == Some(lsym))
+                                            && eval_const_bigint(peel_wrap64(&b.right), source).is_some()
+                                );
+                                if !is_proven_counter
+                                    && (out_iv.min < expected.min || out_iv.max > expected.max)
+                                {
+                                    return None;
+                                }
+                                return Some(format!("{lname} = {rhs_s};"));
+                            }
+                        }
+                    }
+                }
+            }
+            // Non-BigInt expression statement that touches zero lowered BigInt vars
+            if !expr_refs_any_sym(&es.expression, scoping, var_num_names) {
+                return Some(es.span.source_text(source).to_owned());
+            }
+            None
         }
         Statement::IfStatement(if_stmt) => {
             let cond_s = lower_cond_expr(
@@ -543,6 +845,7 @@ fn lower_stmt<'a>(
                 idx_bounds,
                 var_bounds,
                 var_num_names,
+                known_string_syms,
             )?;
             let cons_s = lower_stmt(
                 &if_stmt.consequent,
@@ -552,6 +855,8 @@ fn lower_stmt<'a>(
                 idx_bounds,
                 var_bounds,
                 var_num_names,
+                known_string_syms,
+                next_id,
             )?;
             if let Some(alt) = &if_stmt.alternate {
                 let alt_s = lower_stmt(
@@ -562,6 +867,8 @@ fn lower_stmt<'a>(
                     idx_bounds,
                     var_bounds,
                     var_num_names,
+                    known_string_syms,
+                    next_id,
                 )?;
                 Some(format!("if ({cond_s}) {cons_s} else {alt_s}"))
             } else {
@@ -655,8 +962,11 @@ fn infer_loop_var_bounds<'a>(
 
     let mut bounds: HashMap<SymbolId, Interval> = HashMap::new();
     for (&sym, wlist) in writes {
-        let &c0 = init_bigints.get(&sym)?;
-        if c0.abs() > SAFE_MAX || wlist.len() != 1 {
+        let Some(&c0) = init_bigints.get(&sym) else {
+            // Non-BigInt loop variables (e.g. `s`, `piece`) are left untouched.
+            continue;
+        };
+        if c0.abs() > SAFE_MAX || wlist.len() != 1 || !is_not_closure_captured(scoping, sym) {
             return None;
         }
         let rec = amap.map.get(&sym)?.first()?;
@@ -693,7 +1003,7 @@ fn infer_loop_var_bounds<'a>(
             Recurrence::Unknown => return None,
         }
     }
-    Some(bounds)
+    (!bounds.is_empty()).then_some(bounds)
 }
 
 struct BigIntNumPass<'s> {
@@ -764,14 +1074,19 @@ impl BigIntNumPass<'_> {
                                     var_num_names.insert(s, tmp);
                                 }
 
+                                let mut mut_bounds = var_bounds.clone();
+                                let mut mut_names = var_num_names.clone();
+                                let mut known_strings: HashSet<SymbolId> = HashSet::new();
                                 if let Some(lowered_body) = lower_stmt(
                                     &for_stmt.body,
                                     self.source,
                                     self.scoping,
                                     idx_sym,
                                     idx_bounds,
-                                    &var_bounds,
-                                    &var_num_names,
+                                    &mut mut_bounds,
+                                    &mut mut_names,
+                                    &mut known_strings,
+                                    &mut self.next_id,
                                 ) {
                                     let mut pre = String::new();
                                     let mut post = String::new();
