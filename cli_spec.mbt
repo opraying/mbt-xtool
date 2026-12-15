@@ -1,0 +1,669 @@
+///|
+/// Declarative CLI specification for `mx` built on MoonBit's official
+/// `moonbitlang/core/argparse` library.
+
+///|
+fn m_flag(m : @argparse.Matches, name : String) -> Bool {
+  m.flags.get(name).unwrap_or(false)
+}
+
+///|
+fn m_count(m : @argparse.Matches, name : String) -> Int32 {
+  m.flag_counts.get(name).unwrap_or(0)
+}
+
+///|
+fn m_opt(m : @argparse.Matches, name : String) -> String {
+  match m.values.get(name) {
+    Some(arr) if arr.length() > 0 => arr[arr.length() - 1]
+    _ => ""
+  }
+}
+
+///|
+fn m_opt_some(m : @argparse.Matches, name : String) -> String? {
+  let v = m_opt(m, name)
+  if v.is_empty() {
+    None
+  } else {
+    Some(v)
+  }
+}
+
+///|
+fn m_opts(m : @argparse.Matches, name : String) -> Array[String] {
+  match m.values.get(name) {
+    Some(arr) => arr
+    None => []
+  }
+}
+
+///|
+fn build_cli_command() -> @argparse.Command {
+  let ver_str = "mx \{@Xtool.version()} (core: \{@CoreFfi.core_version()})"
+  @argparse.Command(
+    "mx",
+    about="Cross-platform MoonBit native build, check, inspect & packaging CLI",
+    version=ver_str,
+    arg_required_else_help=true,
+    subcommand_required=true,
+    flags=[
+      @argparse.FlagArg(
+        "json",
+        about="Emit machine-readable JSON output",
+        global=true,
+      ),
+      @argparse.FlagArg(
+        "quiet",
+        short='q',
+        about="Suppress non-essential progress output",
+        global=true,
+      ),
+      @argparse.FlagArg(
+        "verbose",
+        short='v',
+        action=Count,
+        about="Increase diagnostic verbosity (-v, -vv)",
+        global=true,
+      ),
+      @argparse.FlagArg(
+        "no-color",
+        about="Disable ANSI color output (also respects NO_COLOR)",
+        global=true,
+      ),
+    ],
+    subcommands=[
+      @argparse.Command(
+        "doctor",
+        about="Inspect host toolchains, MOON_WORK & SDK readiness",
+        options=[
+          @argparse.OptionArg(
+            "target",
+            short='t',
+            about="Filter diagnostics for a target triple (e.g. ios-arm64, linux-x86_64)",
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "check",
+        about="Pre-flight manifest, lifecycle (iOS SceneDelegate, TCC, ELF, WinUI3) & bundle audit",
+        flags=[
+          @argparse.FlagArg(
+            "strict",
+            about="Treat warnings as errors (non-zero exit code)",
+          ),
+        ],
+        options=[
+          @argparse.OptionArg(
+            "target",
+            short='t',
+            about="Filter checks to a platform/target (macos, ios, android, linux, windows)",
+          ),
+          @argparse.OptionArg(
+            "project",
+            short='C',
+            about="Project directory containing mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "manifest",
+            short='m',
+            about="Explicit path to mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "out",
+            short='o',
+            about="Packaged artifact directory to audit (default: dist)",
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "inspect",
+        about="Inspect .app/.apk/.plist/.desktop/.xml/AXML/ELF/Mach-O or convert XML <-> bplist00",
+        options=[
+          @argparse.OptionArg(
+            "to-xml",
+            about="Convert input property list to XML plist at <path>",
+            conflicts_with=["to-binary"],
+          ),
+          @argparse.OptionArg(
+            "to-binary",
+            about="Convert input property list to Apple binary bplist00 at <path>",
+            conflicts_with=["to-xml"],
+          ),
+        ],
+        positionals=[
+          @argparse.PositionArg(
+            "path",
+            about="File or .app bundle path to inspect",
+            num_args=@argparse.ValueRange::single(),
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "devices",
+        about="List connected/ready targets (host, Android ADB, iOS Sim/usbmuxd, Web)",
+      ),
+      @argparse.Command(
+        "sdk",
+        about="Inspect or install cross-platform SDKs/sysroots",
+        default_subcommand="list",
+        subcommands=[
+          @argparse.Command(
+            "list",
+            about="List installed and cached cross-platform SDKs/sysroots",
+          ),
+          @argparse.Command(
+            "extract-xcode",
+            about="Extract Darwin .tbd sysroot locally from Xcode.xip",
+            flags=[
+              @argparse.FlagArg(
+                "slim",
+                about="Extract slim sysroot (default)",
+                conflicts_with=["full"],
+              ),
+              @argparse.FlagArg("full", about="Extract full Xcode SDK tree", conflicts_with=[
+                "slim",
+              ]),
+            ],
+            options=[
+              @argparse.OptionArg(
+                "out",
+                short='o',
+                about="Output directory for extracted SDK",
+              ),
+            ],
+            positionals=[
+              @argparse.PositionArg(
+                "xip",
+                about="Path to Xcode.xip archive",
+                num_args=@argparse.ValueRange::single(),
+              ),
+            ],
+          ),
+          @argparse.Command(
+            "install",
+            about="Install Linux ELF stubs, Windows MSVC SDK (xwin), or Windows App SDK",
+            arg_required_else_help=true,
+            subcommand_required=true,
+            subcommands=[
+              @argparse.Command(
+                "linux-stubs",
+                about="Generate <500KB Linux ELF .so micro-stubs via llvm-ifs",
+                options=[
+                  @argparse.OptionArg(
+                    "mbt-linux",
+                    about="Path to mbt-linux repository containing headers/ABI defs",
+                    required=true,
+                  ),
+                  @argparse.OptionArg(
+                    "arch",
+                    about="Target architecture (x86_64 or aarch64)",
+                    default_values=["x86_64"],
+                  ),
+                  @argparse.OptionArg(
+                    "out",
+                    short='o',
+                    about="Destination directory for generated stubs",
+                  ),
+                ],
+              ),
+              @argparse.Command(
+                "windows",
+                about="Download and splat Windows MSVC CRT/SDK sysroot via xwin",
+                flags=[
+                  @argparse.FlagArg(
+                    "accept-ms-license",
+                    about="Accept Microsoft Visual Studio / Windows SDK license terms",
+                  ),
+                ],
+                options=[
+                  @argparse.OptionArg(
+                    "arch",
+                    about="Target architecture (x86_64 or arm64)",
+                    default_values=["x86_64"],
+                  ),
+                  @argparse.OptionArg(
+                    "out",
+                    short='o',
+                    about="Destination directory for xwin splat",
+                  ),
+                ],
+              ),
+              @argparse.Command(
+                "winappsdk",
+                about="Download single-arch Windows App SDK (WinUI 3) runtime from NuGet",
+                disable_version_flag=true,
+                flags=[
+                  @argparse.FlagArg(
+                    "accept-ms-license",
+                    about="Accept Microsoft Windows App SDK license terms",
+                  ),
+                ],
+                options=[
+                  @argparse.OptionArg(
+                    "version",
+                    about="Windows App SDK version line",
+                    default_values=["1.8"],
+                  ),
+                  @argparse.OptionArg(
+                    "arch",
+                    about="Target architecture (x64 or arm64)",
+                    default_values=["x64"],
+                  ),
+                  @argparse.OptionArg(
+                    "out",
+                    short='o',
+                    about="Destination cache directory",
+                  ),
+                  @argparse.OptionArg(
+                    "source",
+                    about="Custom NuGet/MSIX source URL override",
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "new",
+        about="Scaffold a new cross-platform MoonBit app with mbt-app.toml",
+        options=[
+          @argparse.OptionArg("name", about="Display name of the application"),
+          @argparse.OptionArg("slug", about="URL/binary-safe executable slug"),
+          @argparse.OptionArg("id", about="Reverse-DNS bundle/application ID"),
+        ],
+        positionals=[
+          @argparse.PositionArg(
+            "dir",
+            about="Target directory to create",
+            num_args=@argparse.ValueRange::single(),
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "build",
+        about="Cross-compile targets into isolated _build/xtool/<triple>",
+        flags=[
+          @argparse.FlagArg("release", about="Build in release mode"),
+          @argparse.FlagArg(
+            "size",
+            about="Optimize for minimum binary size (-Os, implies --release)",
+          ),
+          @argparse.FlagArg(
+            "no-ccache",
+            about="Disable inner ccache wrapper during C compilation",
+          ),
+        ],
+        options=[
+          @argparse.OptionArg(
+            "target",
+            short='t',
+            about="Comma-separated target triples (default: host target)",
+          ),
+          @argparse.OptionArg(
+            "project",
+            short='C',
+            about="Project directory containing mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "manifest",
+            short='m',
+            about="Explicit path to mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "stub-lib",
+            action=Append,
+            about="Override Linux ELF stub library directory (repeatable)",
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "pack",
+        about="Build & pack (.app/.ipa, .apk, .deb/.rpm/.AppImage, .zip/.msix, web)",
+        flags=[
+          @argparse.FlagArg("release", about="Build and pack in release mode"),
+          @argparse.FlagArg(
+            "size",
+            about="Optimize for minimum binary size (-Os, implies --release)",
+          ),
+          @argparse.FlagArg(
+            "skip-codesign",
+            about="Skip Apple code signing step",
+          ),
+          @argparse.FlagArg(
+            "no-strip",
+            about="Keep debug symbols inside the packaged binary",
+            conflicts_with=["strip"],
+          ),
+          @argparse.FlagArg(
+            "keep-symbols",
+            about="Alias for --no-strip",
+            conflicts_with=["strip"],
+            hidden=true,
+          ),
+          @argparse.FlagArg(
+            "strip",
+            about="Force symbol stripping (with sidecar symbols) even in debug mode",
+            conflicts_with=["no-strip", "keep-symbols"],
+          ),
+          @argparse.FlagArg(
+            "no-ccache",
+            about="Disable inner ccache wrapper during C compilation",
+          ),
+        ],
+        options=[
+          @argparse.OptionArg(
+            "target",
+            short='t',
+            about="Comma-separated target triples (default: host target)",
+          ),
+          @argparse.OptionArg(
+            "format",
+            short='f',
+            about="Output package format (app, ipa, apk, deb, rpm, appimage, tar.gz, zip, msix, web)",
+          ),
+          @argparse.OptionArg(
+            "project",
+            short='C',
+            about="Project directory containing mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "manifest",
+            short='m',
+            about="Explicit path to mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "out",
+            short='o',
+            about="Output directory for packed artifacts (default: dist)",
+          ),
+          @argparse.OptionArg(
+            "stub-lib",
+            action=Append,
+            about="Override Linux ELF stub library directory (repeatable)",
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "inject",
+        about="Assemble Holt Model-B shell + boot.json/.jsbundle/addons",
+        disable_version_flag=true,
+        flags=[
+          @argparse.FlagArg(
+            "embed-trailer",
+            about="Embed HOLTHBC1 16 KiB binary trailer into the shell executable",
+          ),
+          @argparse.FlagArg("skip-codesign", about="Skip Apple code signing"),
+        ],
+        options=[
+          @argparse.OptionArg(
+            "shell",
+            about="Path to prebuilt native shell binary",
+            required=true,
+          ),
+          @argparse.OptionArg(
+            "target",
+            short='t',
+            about="Target OS or triple (macos, ios, linux, windows, android)",
+            required=true,
+          ),
+          @argparse.OptionArg(
+            "name",
+            about="Application display name",
+            required=true,
+          ),
+          @argparse.OptionArg("slug", about="Executable/archive slug"),
+          @argparse.OptionArg(
+            "id",
+            about="Bundle/application identifier",
+            required=true,
+          ),
+          @argparse.OptionArg("version", about="Application version", default_values=[
+            "0.1.0",
+          ]),
+          @argparse.OptionArg(
+            "boot",
+            about="Path to boot.json manifest",
+            required=true,
+          ),
+          @argparse.OptionArg("jsbundle", about="Path to Hermes/JS bundle file"),
+          @argparse.OptionArg("hbc-map", about="Path to HBC source map file"),
+          @argparse.OptionArg(
+            "addon",
+            action=Append,
+            about="Native addon pair <src_path:name> (repeatable)",
+          ),
+          @argparse.OptionArg("out", short='o', about="Output directory", default_values=[
+            "dist/holt",
+          ]),
+          @argparse.OptionArg("icon", about="Path to 1024x1024 PNG app icon"),
+          @argparse.OptionArg(
+            "format",
+            short='f',
+            about="Package format override",
+          ),
+          @argparse.OptionArg(
+            "winappsdk-dir",
+            about="Explicit Windows App SDK runtime directory",
+          ),
+          @argparse.OptionArg(
+            "winappsdk-mode",
+            about="WinUI 3 runtime mode (self-contained, framework, framework-bootstrap)",
+            default_values=["self-contained"],
+          ),
+          @argparse.OptionArg(
+            "winappsdk-profile",
+            about="WinUI 3 file profile (ui or full)",
+            default_values=["ui"],
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "dev",
+        about="Watch sources and rebuild/repack incrementally",
+        flags=[
+          @argparse.FlagArg(
+            "once",
+            about="Perform a single build/pack pass and exit",
+          ),
+          @argparse.FlagArg("release", about="Run dev loop in release mode"),
+        ],
+        options=[
+          @argparse.OptionArg(
+            "target",
+            short='t',
+            about="Target triple to watch (default: host target)",
+          ),
+          @argparse.OptionArg(
+            "project",
+            short='C',
+            about="Project directory containing mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "manifest",
+            short='m',
+            about="Explicit path to mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "poll-ms",
+            about="Filesystem poll interval in milliseconds",
+            default_values=["500"],
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "sign",
+        about="Cross-platform Apple Mach-O/.app signing & verification",
+        flags=[
+          @argparse.FlagArg(
+            "verify",
+            about="Verify signature and LC_BUILD_VERSION without re-signing",
+          ),
+          @argparse.FlagArg(
+            "hardened",
+            about="Enable macOS hardened runtime flag",
+          ),
+        ],
+        options=[
+          @argparse.OptionArg(
+            "p12",
+            about="PKCS#12 (.p12) signing identity file",
+          ),
+          @argparse.OptionArg("password", about="Password for .p12 archive"),
+          @argparse.OptionArg("cert-pem", about="PEM certificate path"),
+          @argparse.OptionArg("key-pem", about="PEM private key path"),
+          @argparse.OptionArg("entitlements", about="Entitlements plist path"),
+          @argparse.OptionArg(
+            "identifier",
+            about="Code signing identifier override",
+            allow_hyphen_values=true,
+          ),
+        ],
+        positionals=[
+          @argparse.PositionArg(
+            "artifact",
+            about="Mach-O binary or .app bundle to sign or verify",
+            num_args=@argparse.ValueRange::single(),
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "run",
+        about="Build, pack, and launch on desktop / iOS Simulator / Android",
+        flags=[
+          @argparse.FlagArg("release", about="Build and run in release mode"),
+          @argparse.FlagArg(
+            "size",
+            about="Optimize for minimum binary size (-Os, implies --release)",
+          ),
+          @argparse.FlagArg("skip-codesign", about="Skip Apple code signing"),
+          @argparse.FlagArg(
+            "no-strip",
+            about="Keep debug symbols inside the packaged binary",
+            conflicts_with=["strip"],
+          ),
+          @argparse.FlagArg(
+            "keep-symbols",
+            about="Alias for --no-strip",
+            conflicts_with=["strip"],
+            hidden=true,
+          ),
+          @argparse.FlagArg(
+            "strip",
+            about="Force symbol stripping even in debug mode",
+            conflicts_with=["no-strip", "keep-symbols"],
+          ),
+          @argparse.FlagArg("no-ccache", about="Disable inner ccache wrapper"),
+        ],
+        options=[
+          @argparse.OptionArg(
+            "target",
+            short='t',
+            about="Target triple (default: host target)",
+          ),
+          @argparse.OptionArg(
+            "device",
+            short='d',
+            about="Target device ID / Simulator UDID / ADB serial",
+          ),
+          @argparse.OptionArg(
+            "format",
+            short='f',
+            about="Package format override",
+          ),
+          @argparse.OptionArg(
+            "project",
+            short='C',
+            about="Project directory containing mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "manifest",
+            short='m',
+            about="Explicit path to mbt-app.toml",
+          ),
+          @argparse.OptionArg(
+            "out",
+            short='o',
+            about="Output directory for packed artifacts",
+          ),
+          @argparse.OptionArg(
+            "stub-lib",
+            action=Append,
+            about="Linux ELF stub library directory (repeatable)",
+          ),
+        ],
+        positionals=[
+          @argparse.PositionArg(
+            "app-args",
+            about="Arguments forwarded to the launched app (after `--`)",
+            num_args=@argparse.ValueRange(lower=0),
+            allow_hyphen_values=true,
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "symbolize",
+        about="Symbolize Android/Linux/Apple crash backtraces",
+        options=[
+          @argparse.OptionArg(
+            "binary",
+            short='b',
+            about="Unstripped binary or .dSYM path for address resolution",
+            required=true,
+          ),
+          @argparse.OptionArg(
+            "symbolizer",
+            about="Explicit llvm-symbolizer or atos binary path",
+          ),
+        ],
+        positionals=[
+          @argparse.PositionArg(
+            "crash-log",
+            about="Crash log file path",
+            num_args=@argparse.ValueRange::single(),
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "cap-gen",
+        about="Generate opraying/caps SessionScope MoonBit allowlist from mbt-app.toml",
+        options=[
+          @argparse.OptionArg(
+            "manifest",
+            short='m',
+            about="Path to mbt-app.toml (default: ./mbt-app.toml)",
+          ),
+          @argparse.OptionArg(
+            "out",
+            short='o',
+            about="Output .mbt file path (prints to stdout if omitted)",
+          ),
+        ],
+      ),
+      @argparse.Command(
+        "linux-stubs",
+        about="Generate <500KB ELF .so micro-stubs via llvm-ifs",
+        options=[
+          @argparse.OptionArg(
+            "mbt-linux",
+            about="Path to mbt-linux repository",
+            required=true,
+          ),
+          @argparse.OptionArg(
+            "out",
+            short='o',
+            about="Output directory for ELF stubs",
+            required=true,
+          ),
+          @argparse.OptionArg(
+            "arch",
+            about="Target architecture (x86_64 or aarch64)",
+            default_values=["x86_64"],
+          ),
+        ],
+      ),
+      @argparse.Command("version", about="Show mx and libxtool_core versions"),
+    ],
+  )
+}

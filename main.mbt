@@ -1,86 +1,23 @@
 ///|
-/// Main entrypoint for `mbt-xtool` (`mx`).
-/// Dispatches `cc`/`ar`/`ranlib` shim calls immediately via `argv[0]` before CLI parsing.
+/// Main entrypoint for `mx` (`opraying/xtool`).
+/// Dispatches `argv[0]` compiler shims (`cc`/`ar`/`ranlib`) immediately with
+/// zero overhead, then delegates CLI parsing to `moonbitlang/core/argparse`.
 
 ///|
 extern "C" fn c_exit(code : Int32) -> Unit = "exit"
-
-///|
-fn[T] die(msg : String, code~ : Int32 = 1) -> T {
-  println("[mx] ERROR: \{msg}")
-  c_exit(code)
-  abort(msg)
-}
-
-///|
-fn[T] die_json(msg : String, json_mode : Bool, code~ : Int32 = 1) -> T {
-  if json_mode {
-    let payload = Json::object({
-      "ok": Json::boolean(false),
-      "error": Json::string(msg),
-      "exit_code": Json::number(code.to_double()),
-    }).stringify(indent=2)
-    println(payload)
-  } else {
-    println("[mx] ERROR: \{msg}")
-  }
-  c_exit(code)
-  abort(msg)
-}
 
 ///|
 async fn default_host_target_raw() -> String {
   let arch = @Build.detect_host_arch()
   if @async.platform is MacOS {
     "macos-\{arch}"
-  } else if @async.platform is Linux {
-    "linux-\{arch}"
   } else if @async.platform is Windows {
     "windows-\{arch}"
+  } else if @async.platform is Linux {
+    "linux-\{arch}"
   } else {
-    "macos-\{arch}"
+    "macos-arm64"
   }
-}
-
-///|
-fn print_usage() -> Unit {
-  let usage =
-    #|mx — Cross-platform MoonBit native build, check & packaging CLI
-    #|
-    #|Usage:
-    #|  mx <command> [options]
-    #|
-    #|Commands:
-    #|  doctor [--target <t>] [--json]        Inspect host toolchains, MOON_WORK & SDK readiness
-    #|  check  [-t <t>] [--strict] [--json]   Pre-flight manifest, lifecycle (iOS SceneDelegate, TCC, ELF, WinUI3) & bundle audit
-    #|  inspect <path> [--to-xml <f>|--to-binary <f>] [--json]
-    #|                                        Inspect .app/.apk/.plist/.desktop/.xml/AXML/ELF/Mach-O or convert XML<->bplist00
-    #|  devices [--json]                      List connected/ready targets (host, Android, iOS, Web)
-    #|  sdk list [--json]                     Inspect installed & cached cross-platform SDKs/sysroots
-    #|  sdk install <linux-stubs|windows|winappsdk> ...
-    #|                                        Install Linux ELF stubs, MSVC SDK (xwin), or Windows App SDK runtime
-    #|  sdk extract-xcode <Xcode.xip>         Extract Darwin .tbd sysroot locally from Xcode.xip
-    #|  new <dir> [--name N] [--id ID]        Scaffold a MoonBit app with mbt-app.toml
-    #|  build [-t <t1,t2>] [--release] [--size] [--json]
-    #|                                        Cross-compile targets into isolated _build/xtool/<triple>
-    #|  pack  [-t <t1,t2>] [--format <fmt>] [--release] [--size] [--no-strip] [--json]
-    #|                                        Build & pack (.app/.ipa, .apk, .deb/.rpm/.AppImage, .zip/.msix, web)
-    #|  inject --shell <bin> --target <os> ... Assemble Holt Model-B shell + boot.json/.jsbundle/addons
-    #|  dev   [-t <target>] [--once]          Watch sources and rebuild/repack incrementally
-    #|  sign  <artifact> [--verify]           Cross-platform Apple Mach-O/.app signing & inspection
-    #|  run   [-t <target>] [-d <device>] [-- <app-args...>]
-    #|                                        Build, pack, and launch on desktop / iOS Sim / Android
-    #|  symbolize <crash.log> --binary <path> Symbolize Android/Linux/Apple crash backtraces
-    #|  cap-gen [--manifest <m>] [--out <f>]  Generate opraying/caps SessionScope MoonBit allowlist
-    #|  linux-stubs --mbt-linux <dir> --out <dir> [--arch x86_64|aarch64]
-    #|                                        Generate <500KB ELF .so micro-stubs via llvm-ifs
-    #|  version                               Show mx and libxtool_core versions
-    #|
-    #|Targets (-t / --target):
-    #|  macos-arm64, macos-x86_64, ios-arm64, ios-sim-arm64,
-    #|  android-arm64, android-x86_64, linux-x86_64, linux-arm64,
-    #|  windows-x86_64, windows-arm64, web
-  println(usage)
 }
 
 ///|
@@ -111,7 +48,7 @@ fn join_path(a : String, b : String) -> String {
   if is_abs_path(b) {
     return b
   }
-  if a.has_suffix("/") || a.has_suffix("\\") {
+  if a.has_suffix("/") {
     "\{a}\{b}"
   } else {
     "\{a}/\{b}"
@@ -120,17 +57,10 @@ fn join_path(a : String, b : String) -> String {
 
 ///|
 fn parent_dir(path : String) -> String {
-  let s1 = path.rev_find("/")
-  let s2 = path.rev_find("\\")
-  let idx = match (s1, s2) {
-    (Some(a), Some(b)) => Some(if a > b { a } else { b })
-    (Some(a), None) => Some(a)
-    (None, Some(b)) => Some(b)
-    (None, None) => None
-  }
-  match idx {
-    Some(0) => path[:1].to_owned()
-    Some(i) => path[:i].to_owned()
+  let norm = path.replace_all(old="\\", new="/")
+  match norm.rev_find("/") {
+    Some(0) => "/"
+    Some(i) => norm[:i].to_owned()
     None => "."
   }
 }
@@ -139,20 +69,20 @@ fn parent_dir(path : String) -> String {
 fn sanitize_slug(raw : String) -> String {
   let buf = StringBuilder()
   let mut last_dash = false
-  for ch in raw {
-    if (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') {
+  for ch in raw.to_lower() {
+    let ok = (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9')
+    if ok {
       buf.write_char(ch)
       last_dash = false
-    } else if ch >= 'A' && ch <= 'Z' {
-      buf.write_char(Int32::unsafe_to_char(ch.to_int() + 32))
-      last_dash = false
-    } else if (ch == '-' || ch == '_' || ch == ' ') && !last_dash {
+    } else if !last_dash && buf.to_string().length() > 0 {
       buf.write_char('-')
       last_dash = true
     }
   }
-  let s = buf.to_string().trim(chars="-").to_owned()
-  if s.is_empty() {
+  let s = buf.to_string()
+  if s.has_suffix("-") && s.length() > 1 {
+    s[:s.length() - 1].to_owned()
+  } else if s.is_empty() {
     "mbt-app"
   } else {
     s
@@ -174,26 +104,26 @@ fn sanitize_android_id(raw : String) -> String {
 
 ///|
 fn basename_str(path : String) -> String {
-  let clean = path.replace_all(old="\\", new="/")
-  match clean.rev_find("/") {
-    Some(i) => clean[i + 1:].to_owned()
-    None => clean
+  match path.rev_find("/") {
+    Some(i) => path[i + 1:].to_owned()
+    None => path
   }
 }
 
 ///|
 async fn resolve_self_exe(argv0 : String) -> String {
-  if argv0.contains("/") || argv0.contains("\\") {
-    let rp = @fs.realpath(argv0) catch { _ => argv0 }
-    return rp
+  let norm = argv0.replace_all(old="\\", new="/")
+  if norm.contains("/") {
+    return @fs.realpath(argv0) catch { _ => argv0 }
   }
   match @env.get_env_var("PATH") {
     Some(path_env) => {
-      let win = @async.platform is Windows
-      let sep = if win { ";" } else { ":" }
-      let suffixes : Array[String] = if win &&
-        !argv0.to_lower().has_suffix(".exe") {
-        ["", ".exe"]
+      let sep = if @async.platform is Windows { ";" } else { ":" }
+      let suffixes : Array[String] = if @async.platform is Windows &&
+        !argv0.has_suffix(".exe") &&
+        !argv0.has_suffix(".bat") &&
+        !argv0.has_suffix(".cmd") {
+        ["", ".exe", ".bat", ".cmd"]
       } else {
         [""]
       }
@@ -209,463 +139,93 @@ async fn resolve_self_exe(argv0 : String) -> String {
           }
         }
       }
+      argv0
     }
-    None => ()
+    None => argv0
   }
-  argv0
 }
 
 ///|
-async fn parse_targets_csv(
+fn parse_targets_csv(
   raw : String,
-  json_mode~ : Bool = false,
+  log : CliLogger,
 ) -> Array[@Shim.TargetTriple] {
-  if raw.trim().to_owned().is_empty() {
-    let def = default_host_target_raw()
-    return [@Shim.parse_target(def).unwrap_or(@Shim.MacosArm64)]
-  }
   let out : Array[@Shim.TargetTriple] = []
   for part in raw.split(",") {
-    let tok = part.trim().to_owned()
-    if tok.is_empty() {
+    let s = part.trim().to_owned()
+    if s.is_empty() {
       continue
     }
-    match @Shim.parse_target(tok) {
+    match @Shim.parse_target(s) {
       Some(t) => out.push(t)
-      None => die_json("Unknown target '\{tok}'", json_mode, code=2)
+      None =>
+        log.fail(
+          "Unknown target '\{s}'",
+          hint="Supported: macos-arm64, macos-x86_64, ios-arm64, ios-sim-arm64, android-arm64, android-x86_64, linux-x86_64, linux-arm64, windows-x86_64, windows-arm64, web",
+          code=2,
+        )
     }
   }
   if out.is_empty() {
-    die_json("No targets specified", json_mode, code=2)
+    log.fail("No targets specified", hint="Pass -t <triple>", code=2)
   }
   out
 }
 
 ///|
 fn resolve_project_and_manifest(
-  explicit_project : String,
-  explicit_manifest : String,
+  project_arg : String,
+  manifest_arg : String,
 ) -> (String, String) {
   let cwd = @env.current_dir().unwrap_or(".")
-  let abs_proj = if explicit_project.is_empty() {
-    ""
-  } else if is_abs_path(explicit_project) {
-    explicit_project
-  } else {
-    join_path(cwd, explicit_project)
-  }
-  if !explicit_manifest.is_empty() {
-    let abs_m = if is_abs_path(explicit_manifest) {
-      explicit_manifest
+  if !manifest_arg.is_empty() {
+    let abs_m = if is_abs_path(manifest_arg) {
+      manifest_arg
     } else {
-      join_path(cwd, explicit_manifest)
+      join_path(cwd, manifest_arg)
     }
-    let proj = if abs_proj.is_empty() { parent_dir(abs_m) } else { abs_proj }
-    return (proj, abs_m)
-  }
-  let base = if abs_proj.is_empty() { cwd } else { abs_proj }
-  (base, join_path(base, "mbt-app.toml"))
-}
-
-///|
-async fn cmd_doctor(args : Array[String]) -> Unit {
-  let mut target_filter : String? = None
-  let mut json_mode = args.contains("--json")
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "--json" => {
-        json_mode = true
-        i += 1
-      }
-      "--target" | "-t" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --target", json_mode, code=2)
-        }
-        target_filter = Some(args[i + 1])
-        i += 2
-      }
-      other => die_json("Unknown doctor option '\{other}'", json_mode, code=2)
-    }
-  }
-  let report = @Doctor.run_doctor(target_filter)
-  if json_mode {
-    println(@Doctor.format_doctor_json(report))
-  } else {
-    println(@Doctor.format_doctor_text(report))
-  }
-}
-
-///|
-async fn cmd_new(args : Array[String]) -> Unit {
-  let mut dir = ""
-  let mut name = ""
-  let mut slug = ""
-  let mut app_id = ""
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "--name" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --name", code=2)
-        }
-        name = args[i + 1]
-        i += 2
-      }
-      "--slug" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --slug", code=2)
-        }
-        slug = args[i + 1]
-        i += 2
-      }
-      "--id" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --id", code=2)
-        }
-        app_id = args[i + 1]
-        i += 2
-      }
-      other =>
-        if other.has_prefix("-") {
-          die("Unknown new option '\{other}'", code=2)
-        } else if dir.is_empty() {
-          dir = other
-          i += 1
-        } else {
-          die("Unexpected extra argument '\{other}'", code=2)
-        }
-    }
-  }
-  if dir.is_empty() {
-    die("Usage: mx new <dir> [--name <Name>] [--id <com.example.app>]", code=2)
-  }
-  let mut clean_dir = dir.trim().to_owned()
-  while clean_dir.length() > 1 &&
-        (clean_dir.has_suffix("/") || clean_dir.has_suffix("\\")) {
-    clean_dir = clean_dir[:clean_dir.length() - 1].to_owned()
-  }
-  let base = basename_str(clean_dir)
-  if name.is_empty() {
-    name = if base.is_empty() || base == "." { "mbt-app" } else { base }
-  }
-  if slug.is_empty() {
-    slug = sanitize_slug(name)
-  } else {
-    slug = sanitize_slug(slug)
-  }
-  if app_id.is_empty() {
-    app_id = "com.opraying.\{sanitize_android_id(slug)}"
-  }
-
-  @fs.mkdir(dir, recursive=true, allow_existing=true) catch {
-    err => die("Failed to create '\{dir}': \{err}")
-  }
-
-  let app_dir = join_path(dir, "app")
-  @fs.mkdir(app_dir, recursive=true, allow_existing=true) catch {
-    err => die("Failed to create '\{app_dir}': \{err}")
-  }
-
-  let moon_mod_full = "name = \"opraying/\{slug}\"\nversion = \"0.1.0\"\nlicense = \"Apache-2.0\"\npreferred_target = \"native\"\nsupported_targets = \"native+js\"\n"
-  let moon_pkg =
-    #|pkgtype(kind: "executable")
-    #|
-    #|supported_targets = "native+js"
-    #|
-  let main_mbt =
-    #|///|
-    #|fn main {
-    #|  println("Hello from mbt-xtool cross-platform app!")
-    #|}
-    #|
-  let gitignore =
-    #|_build/
-    #|.mooncakes/
-    #|dist/
-    #|scratchpad/
-    #|
-  let toml = @Manifest.default_manifest_toml(name, slug, app_id)
-
-  @fs.write_text(
-    join_path(dir, "moon.mod"),
-    moon_mod_full,
-    create_mode=CreateOrTruncate,
-  ) catch {
-    err => die("write moon.mod: \{err}")
-  }
-  @fs.write_text(
-    join_path(app_dir, "moon.pkg"),
-    moon_pkg,
-    create_mode=CreateOrTruncate,
-  ) catch {
-    err => die("write app/moon.pkg: \{err}")
-  }
-  @fs.write_text(
-    join_path(app_dir, "main.mbt"),
-    main_mbt,
-    create_mode=CreateOrTruncate,
-  ) catch {
-    err => die("write app/main.mbt: \{err}")
-  }
-  @fs.write_text(
-    join_path(dir, ".gitignore"),
-    gitignore,
-    create_mode=CreateOrTruncate,
-  ) catch {
-    err => die("write .gitignore: \{err}")
-  }
-  @fs.write_text(
-    join_path(dir, "mbt-app.toml"),
-    toml,
-    create_mode=CreateOrTruncate,
-  ) catch {
-    err => die("write mbt-app.toml: \{err}")
-  }
-  println("[mx] Created app scaffold at \{dir} (id=\{app_id}, slug=\{slug})")
-}
-
-///|
-async fn cmd_build(args : Array[String], self_exe : String) -> Unit {
-  let mut targets_raw = default_host_target_raw()
-  let mut release = false
-  let mut opt_size = false
-  let mut project_arg = ""
-  let mut manifest_arg = ""
-  let mut use_ccache = true
-  let mut json_mode = args.contains("--json")
-  let stub_libs : Array[String] = []
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "-t" | "--target" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --target", json_mode, code=2)
-        }
-        targets_raw = args[i + 1]
-        i += 2
-      }
-      "--release" => {
-        release = true
-        i += 1
-      }
-      "--size" => {
-        release = true
-        opt_size = true
-        i += 1
-      }
-      "--project" | "-C" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --project", json_mode, code=2)
-        }
-        project_arg = args[i + 1]
-        i += 2
-      }
-      "--manifest" | "-m" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --manifest", json_mode, code=2)
-        }
-        manifest_arg = args[i + 1]
-        i += 2
-      }
-      "--no-ccache" => {
-        use_ccache = false
-        i += 1
-      }
-      "--json" => {
-        json_mode = true
-        i += 1
-      }
-      "--stub-lib" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --stub-lib", json_mode, code=2)
-        }
-        stub_libs.push(args[i + 1])
-        i += 2
-      }
-      other => die_json("Unknown build option '\{other}'", json_mode, code=2)
-    }
-  }
-
-  let (project_dir, manifest_path) = resolve_project_and_manifest(
-    project_arg, manifest_arg,
-  )
-  let ctx = @Xtool.XtoolContext::load(
-    project_dir~,
-    manifest_path~,
-    xtool_exe=self_exe,
-    use_ccache~,
-  ) catch {
-    err => die_json("Load context failed: \{err}", json_mode, code=2)
-  }
-  let targets = parse_targets_csv(targets_raw, json_mode~)
-  let results : Array[@Build.BuildResult] = []
-  for target in targets {
-    let res = ctx.build(
-      target,
-      release~,
-      opt_size~,
-      stub_libs~,
-      quiet=json_mode,
-    ) catch {
-      err => die_json("\{err}", json_mode)
-    }
-    results.push(res)
-    if !json_mode {
-      println(
-        "[mx] built \{@Shim.target_id(target)} -> \{res.artifact_path} (target-dir: \{res.target_dir})",
-      )
-    }
-  }
-  if json_mode {
-    println(@Xtool.format_build_results_json(results))
-  }
-}
-
-///|
-async fn cmd_pack(
-  args : Array[String],
-  self_exe : String,
-) -> Array[(String, String, String, String)] {
-  let mut targets_raw = default_host_target_raw()
-  let mut format_override = ""
-  let mut release = false
-  let mut opt_size = false
-  let mut strip_symbols : Bool? = None
-  let mut project_arg = ""
-  let mut manifest_arg = ""
-  let mut out_dir_arg = ""
-  let mut skip_codesign = false
-  let mut use_ccache = true
-  let mut json_mode = args.contains("--json")
-  let stub_libs : Array[String] = []
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "-t" | "--target" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --target", json_mode, code=2)
-        }
-        targets_raw = args[i + 1]
-        i += 2
-      }
-      "--format" | "-f" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --format", json_mode, code=2)
-        }
-        format_override = args[i + 1]
-        i += 2
-      }
-      "--release" => {
-        release = true
-        i += 1
-      }
-      "--size" => {
-        release = true
-        opt_size = true
-        i += 1
-      }
-      "--project" | "-C" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --project", json_mode, code=2)
-        }
-        project_arg = args[i + 1]
-        i += 2
-      }
-      "--manifest" | "-m" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --manifest", json_mode, code=2)
-        }
-        manifest_arg = args[i + 1]
-        i += 2
-      }
-      "--out" | "-o" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --out", json_mode, code=2)
-        }
-        out_dir_arg = args[i + 1]
-        i += 2
-      }
-      "--skip-codesign" => {
-        skip_codesign = true
-        i += 1
-      }
-      "--no-strip" | "--keep-symbols" => {
-        strip_symbols = Some(false)
-        i += 1
-      }
-      "--strip" => {
-        strip_symbols = Some(true)
-        i += 1
-      }
-      "--no-ccache" => {
-        use_ccache = false
-        i += 1
-      }
-      "--json" => {
-        json_mode = true
-        i += 1
-      }
-      "--stub-lib" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --stub-lib", json_mode, code=2)
-        }
-        stub_libs.push(args[i + 1])
-        i += 2
-      }
-      other => die_json("Unknown pack option '\{other}'", json_mode, code=2)
-    }
-  }
-
-  let (project_dir, manifest_path) = resolve_project_and_manifest(
-    project_arg, manifest_arg,
-  )
-  let ctx = @Xtool.XtoolContext::load(
-    project_dir~,
-    manifest_path~,
-    out_dir=out_dir_arg,
-    xtool_exe=self_exe,
-    use_ccache~,
-  ) catch {
-    err => die_json("Load context failed: \{err}", json_mode, code=2)
-  }
-  let targets = parse_targets_csv(targets_raw, json_mode~)
-  let summaries : Array[@Xtool.PackSummary] = []
-  let outputs : Array[(String, String, String, String)] = []
-
-  for target in targets {
-    let summary = ctx.pack(
-      target,
-      format=format_override,
-      release~,
-      opt_size~,
-      strip_symbols~,
-      skip_codesign~,
-      stub_libs~,
-      quiet=json_mode,
-    ) catch {
-      err => die_json("\{err}", json_mode)
-    }
-    summaries.push(summary)
-    if !json_mode {
-      if summary.sha256.is_empty() {
-        println(
-          "[mx] packed \{summary.target} (\{summary.format}) -> \{summary.artifact_path}",
-        )
+    let proj = if !project_arg.is_empty() {
+      if is_abs_path(project_arg) {
+        project_arg
       } else {
-        println(
-          "[mx] packed \{summary.target} (\{summary.format}) -> \{summary.artifact_path} (sha256=\{summary.sha256})",
-        )
+        join_path(cwd, project_arg)
       }
+    } else {
+      parent_dir(abs_m)
     }
-    outputs.push(
-      (summary.target, summary.artifact_path, summary.slug, summary.bundle_id),
-    )
+    (proj, abs_m)
+  } else {
+    let proj = if project_arg.is_empty() {
+      cwd
+    } else if is_abs_path(project_arg) {
+      project_arg
+    } else {
+      join_path(cwd, project_arg)
+    }
+    (proj, join_path(proj, "mbt-app.toml"))
   }
-  if json_mode {
-    println(@Xtool.format_pack_summaries_json(summaries))
+}
+
+///|
+fn parse_positive_int32(raw : String, label : String, log : CliLogger) -> Int32 {
+  let mut acc : Int64 = 0L
+  let mut seen = false
+  for ch in raw.trim() {
+    if ch >= '0' && ch <= '9' {
+      acc = acc * 10L + (ch.to_int() - '0'.to_int()).to_int64()
+      if acc > 86_400_000L {
+        log.fail("\{label} value '\{raw}' exceeds maximum (86400000)", code=2)
+      }
+      seen = true
+    } else {
+      log.fail("Invalid integer for \{label}: '\{raw}'", code=2)
+    }
   }
-  outputs
+  if seen && acc > 0L {
+    acc.to_int()
+  } else {
+    log.fail("\{label} must be a positive integer (got '\{raw}')", code=2)
+  }
 }
 
 ///|
@@ -688,172 +248,374 @@ fn split_addon_arg(raw : String) -> (String, String) {
 }
 
 ///|
-fn cmd_inject(args : Array[String]) -> Unit {
-  let mut shell_binary = ""
-  let mut target = ""
-  let mut app_name = ""
-  let mut slug = ""
-  let mut bundle_id = ""
-  let mut version = "0.1.0"
-  let mut boot_path = ""
-  let mut jsbundle_path : String? = None
-  let mut hbc_map_path : String? = None
-  let mut embed_trailer = false
-  let addon_files : Array[(String, String)] = []
-  let mut out_dir = "dist/holt"
-  let mut icon_png : String? = None
-  let mut format = ""
-  let mut skip_codesign = false
-  let mut winappsdk_root : String? = None
-  let mut winappsdk_mode = "self-contained"
-  let mut winappsdk_profile = "ui"
-  let mut json_mode = args.contains("--json")
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "--shell" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --shell", json_mode, code=2)
-        }
-        shell_binary = args[i + 1]
-        i += 2
-      }
-      "--target" | "-t" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --target", json_mode, code=2)
-        }
-        target = args[i + 1]
-        i += 2
-      }
-      "--name" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --name", json_mode, code=2)
-        }
-        app_name = args[i + 1]
-        i += 2
-      }
-      "--slug" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --slug", json_mode, code=2)
-        }
-        slug = args[i + 1]
-        i += 2
-      }
-      "--id" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --id", json_mode, code=2)
-        }
-        bundle_id = args[i + 1]
-        i += 2
-      }
-      "--version" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --version", json_mode, code=2)
-        }
-        version = args[i + 1]
-        i += 2
-      }
-      "--boot" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --boot", json_mode, code=2)
-        }
-        boot_path = args[i + 1]
-        i += 2
-      }
-      "--jsbundle" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --jsbundle", json_mode, code=2)
-        }
-        jsbundle_path = Some(args[i + 1])
-        i += 2
-      }
-      "--hbc-map" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --hbc-map", json_mode, code=2)
-        }
-        hbc_map_path = Some(args[i + 1])
-        i += 2
-      }
-      "--embed-trailer" => {
-        embed_trailer = true
-        i += 1
-      }
-      "--addon" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --addon", json_mode, code=2)
-        }
-        addon_files.push(split_addon_arg(args[i + 1]))
-        i += 2
-      }
-      "--out" | "-o" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --out", json_mode, code=2)
-        }
-        out_dir = args[i + 1]
-        i += 2
-      }
-      "--icon" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --icon", json_mode, code=2)
-        }
-        icon_png = Some(args[i + 1])
-        i += 2
-      }
-      "--format" | "-f" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --format", json_mode, code=2)
-        }
-        format = args[i + 1]
-        i += 2
-      }
-      "--skip-codesign" => {
-        skip_codesign = true
-        i += 1
-      }
-      "--winappsdk-dir" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --winappsdk-dir", json_mode, code=2)
-        }
-        winappsdk_root = Some(args[i + 1])
-        i += 2
-      }
-      "--winappsdk-mode" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --winappsdk-mode", json_mode, code=2)
-        }
-        winappsdk_mode = args[i + 1]
-        i += 2
-      }
-      "--winappsdk-profile" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --winappsdk-profile", json_mode, code=2)
-        }
-        winappsdk_profile = args[i + 1]
-        i += 2
-      }
-      "--json" => {
-        json_mode = true
-        i += 1
-      }
-      other => die_json("Unknown inject option '\{other}'", json_mode, code=2)
-    }
+async fn cmd_doctor(m : @argparse.Matches, log : CliLogger) -> Unit {
+  let target_filter = m_opt_some(m, "target")
+  log.debug("doctor", "probing host toolchains and SDK caches")
+  let report = @Doctor.run_doctor(target_filter)
+  if log.json {
+    println(@Doctor.format_doctor_json(report))
+  } else {
+    log.print_report(@Doctor.format_doctor_text(report))
   }
+}
 
-  if shell_binary.is_empty() ||
-    target.is_empty() ||
-    app_name.is_empty() ||
-    bundle_id.is_empty() ||
-    boot_path.is_empty() {
-    die_json(
-      "Usage: mx inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--out <dir>] [--json]",
-      json_mode,
-      code=2,
+///|
+async fn cmd_check(
+  m : @argparse.Matches,
+  self_exe : String,
+  log : CliLogger,
+) -> Unit {
+  let target_filter = m_opt_some(m, "target")
+  let project_arg = m_opt(m, "project")
+  let manifest_arg = m_opt(m, "manifest")
+  let out_dir_arg = m_opt(m, "out")
+  let strict = m_flag(m, "strict")
+  let (project_dir, manifest_path) = resolve_project_and_manifest(
+    project_arg, manifest_arg,
+  )
+  log.debug("check", "project=\{project_dir} manifest=\{manifest_path}")
+  let ctx = @Xtool.XtoolContext::load(
+    project_dir~,
+    manifest_path~,
+    out_dir=out_dir_arg,
+    xtool_exe=self_exe,
+  ) catch {
+    err => log.fail("Load context failed: \{err}", code=2)
+  }
+  let report = ctx.check(target_filter~)
+  if log.json {
+    println(report.to_json())
+  } else {
+    log.print_report(report.to_text())
+  }
+  if report.error_count() > 0 || (strict && report.warn_count() > 0) {
+    c_exit(1)
+  }
+}
+
+///|
+fn cmd_inspect(m : @argparse.Matches, log : CliLogger) -> Unit {
+  let target_path = m_opt(m, "path")
+  let to_xml_path = m_opt(m, "to-xml")
+  let to_bin_path = m_opt(m, "to-binary")
+  if !to_xml_path.is_empty() {
+    @Xtool.convert_plist_file(target_path, to_xml_path, false) catch {
+      err => log.fail("\{err}", code=1)
+    }
+    if log.json {
+      println(
+        Json::object({
+          "ok": Json::boolean(true),
+          "src": Json::string(target_path),
+          "dst": Json::string(to_xml_path),
+          "format": Json::string("xml"),
+        }).stringify(indent=2),
+      )
+    } else {
+      log.ok("convert", "'\{target_path}' -> XML plist '\{to_xml_path}'")
+    }
+    return
+  }
+  if !to_bin_path.is_empty() {
+    @Xtool.convert_plist_file(target_path, to_bin_path, true) catch {
+      err => log.fail("\{err}", code=1)
+    }
+    if log.json {
+      println(
+        Json::object({
+          "ok": Json::boolean(true),
+          "src": Json::string(target_path),
+          "dst": Json::string(to_bin_path),
+          "format": Json::string("bplist00"),
+        }).stringify(indent=2),
+      )
+    } else {
+      log.ok("convert", "'\{target_path}' -> binary bplist00 '\{to_bin_path}'")
+    }
+    return
+  }
+  let report = @Xtool.inspect_artifact(target_path) catch {
+    err => log.fail("\{err}", code=1)
+  }
+  if log.json {
+    println(report.to_json())
+  } else {
+    log.print_report(report.to_text())
+  }
+}
+
+///|
+async fn cmd_new(m : @argparse.Matches, log : CliLogger) -> Unit {
+  let dir = m_opt(m, "dir")
+  let mut name = m_opt(m, "name")
+  let mut slug = m_opt(m, "slug")
+  let mut app_id = m_opt(m, "id")
+  let mut clean_dir = dir.trim().to_owned()
+  while clean_dir.length() > 1 &&
+        (clean_dir.has_suffix("/") || clean_dir.has_suffix("\\")) {
+    clean_dir = clean_dir[:clean_dir.length() - 1].to_owned()
+  }
+  let base = basename_str(clean_dir)
+  if name.is_empty() {
+    name = if base.is_empty() || base == "." { "mbt-app" } else { base }
+  }
+  slug = if slug.is_empty() { sanitize_slug(name) } else { sanitize_slug(slug) }
+  if app_id.is_empty() {
+    app_id = "com.opraying.\{sanitize_android_id(slug)}"
+  }
+  @fs.mkdir(dir, recursive=true, allow_existing=true) catch {
+    err => log.fail("Failed to create '\{dir}': \{err}")
+  }
+  let app_dir = join_path(dir, "app")
+  @fs.mkdir(app_dir, recursive=true, allow_existing=true) catch {
+    err => log.fail("Failed to create '\{app_dir}': \{err}")
+  }
+  let moon_mod_full = "name = \"opraying/\{slug}\"\nversion = \"0.1.0\"\nlicense = \"Apache-2.0\"\npreferred_target = \"native\"\nsupported_targets = \"native+js\"\n"
+  let moon_pkg =
+    #|pkgtype(kind: "executable")
+    #|
+    #|supported_targets = "native+js"
+    #|
+  let main_mbt =
+    #|///|
+    #|fn main {
+    #|  println("Hello from mx cross-platform MoonBit app!")
+    #|}
+    #|
+  let gitignore =
+    #|_build/
+    #|.mooncakes/
+    #|dist/
+    #|scratchpad/
+    #|
+  let toml = @Manifest.default_manifest_toml(name, slug, app_id)
+  @fs.write_text(
+    join_path(dir, "moon.mod"),
+    moon_mod_full,
+    create_mode=CreateOrTruncate,
+  ) catch {
+    err => log.fail("write moon.mod: \{err}")
+  }
+  @fs.write_text(
+    join_path(app_dir, "moon.pkg"),
+    moon_pkg,
+    create_mode=CreateOrTruncate,
+  ) catch {
+    err => log.fail("write app/moon.pkg: \{err}")
+  }
+  @fs.write_text(
+    join_path(app_dir, "main.mbt"),
+    main_mbt,
+    create_mode=CreateOrTruncate,
+  ) catch {
+    err => log.fail("write app/main.mbt: \{err}")
+  }
+  @fs.write_text(
+    join_path(dir, ".gitignore"),
+    gitignore,
+    create_mode=CreateOrTruncate,
+  ) catch {
+    err => log.fail("write .gitignore: \{err}")
+  }
+  @fs.write_text(
+    join_path(dir, "mbt-app.toml"),
+    toml,
+    create_mode=CreateOrTruncate,
+  ) catch {
+    err => log.fail("write mbt-app.toml: \{err}")
+  }
+  if log.json {
+    println(
+      Json::object({
+        "ok": Json::boolean(true),
+        "dir": Json::string(dir),
+        "id": Json::string(app_id),
+        "slug": Json::string(slug),
+      }).stringify(indent=2),
     )
+  } else {
+    log.ok("new", "Created app scaffold at \{dir} (id=\{app_id}, slug=\{slug})")
+  }
+}
+
+///|
+async fn cmd_build(
+  m : @argparse.Matches,
+  self_exe : String,
+  log : CliLogger,
+) -> Unit {
+  let targets_raw = match m_opt_some(m, "target") {
+    Some(v) => v
+    None => default_host_target_raw()
+  }
+  let opt_size = m_flag(m, "size")
+  let release = m_flag(m, "release") || opt_size
+  let use_ccache = !m_flag(m, "no-ccache")
+  let project_arg = m_opt(m, "project")
+  let manifest_arg = m_opt(m, "manifest")
+  let stub_libs = m_opts(m, "stub-lib")
+
+  let (project_dir, manifest_path) = resolve_project_and_manifest(
+    project_arg, manifest_arg,
+  )
+  log.debug(
+    "build",
+    "project=\{project_dir} release=\{release} opt_size=\{opt_size} ccache=\{use_ccache}",
+  )
+  let ctx = @Xtool.XtoolContext::load(
+    project_dir~,
+    manifest_path~,
+    xtool_exe=self_exe,
+    use_ccache~,
+  ) catch {
+    err => log.fail("Load context failed: \{err}", code=2)
+  }
+  let targets = parse_targets_csv(targets_raw, log)
+  let results : Array[@Build.BuildResult] = []
+  for target in targets {
+    log.info("build", "compiling \{@Shim.target_id(target)}...")
+    let res = ctx.build(
+      target,
+      release~,
+      opt_size~,
+      stub_libs~,
+      quiet=log.json || log.quiet,
+    ) catch {
+      err => log.fail("\{err}")
+    }
+    results.push(res)
+    log.ok(
+      "built",
+      "\{@Shim.target_id(target)} -> \{res.artifact_path} (target-dir: \{res.target_dir})",
+    )
+  }
+  if log.json {
+    println(@Xtool.format_build_results_json(results))
+  }
+}
+
+///|
+async fn cmd_pack(
+  m : @argparse.Matches,
+  self_exe : String,
+  log : CliLogger,
+) -> Array[(String, String, String, String)] {
+  let targets_raw = match m_opt_some(m, "target") {
+    Some(v) => v
+    None => default_host_target_raw()
+  }
+  let format_override = m_opt(m, "format")
+  let opt_size = m_flag(m, "size")
+  let release = m_flag(m, "release") || opt_size
+  let strip_symbols : Bool? = if m_flag(m, "no-strip") ||
+    m_flag(m, "keep-symbols") {
+    Some(false)
+  } else if m_flag(m, "strip") {
+    Some(true)
+  } else {
+    None
+  }
+  let project_arg = m_opt(m, "project")
+  let manifest_arg = m_opt(m, "manifest")
+  let out_dir_arg = m_opt(m, "out")
+  let skip_codesign = m_flag(m, "skip-codesign")
+  let use_ccache = !m_flag(m, "no-ccache")
+  let stub_libs = m_opts(m, "stub-lib")
+
+  let (project_dir, manifest_path) = resolve_project_and_manifest(
+    project_arg, manifest_arg,
+  )
+  log.debug(
+    "pack",
+    "project=\{project_dir} out=\{out_dir_arg} release=\{release} opt_size=\{opt_size}",
+  )
+  let ctx = @Xtool.XtoolContext::load(
+    project_dir~,
+    manifest_path~,
+    out_dir=out_dir_arg,
+    xtool_exe=self_exe,
+    use_ccache~,
+  ) catch {
+    err => log.fail("Load context failed: \{err}", code=2)
+  }
+  let targets = parse_targets_csv(targets_raw, log)
+  let summaries : Array[@Xtool.PackSummary] = []
+  let outputs : Array[(String, String, String, String)] = []
+
+  for target in targets {
+    log.info("pack", "packaging \{@Shim.target_id(target)}...")
+    let summary = ctx.pack(
+      target,
+      format=format_override,
+      release~,
+      opt_size~,
+      strip_symbols~,
+      skip_codesign~,
+      stub_libs~,
+      quiet=log.json || log.quiet,
+    ) catch {
+      err => log.fail("\{err}")
+    }
+    summaries.push(summary)
+    if summary.sha256.is_empty() {
+      log.ok(
+        "packed",
+        "\{summary.target} (\{summary.format}) -> \{summary.artifact_path}",
+      )
+    } else {
+      log.ok(
+        "packed",
+        "\{summary.target} (\{summary.format}) -> \{summary.artifact_path} (sha256=\{summary.sha256})",
+      )
+    }
+    outputs.push(
+      (summary.target, summary.artifact_path, summary.slug, summary.bundle_id),
+    )
+  }
+  if log.json {
+    println(@Xtool.format_pack_summaries_json(summaries))
+  }
+  outputs
+}
+
+///|
+fn cmd_inject(m : @argparse.Matches, log : CliLogger) -> Unit {
+  let shell_binary = m_opt(m, "shell")
+  let target = m_opt(m, "target")
+  let app_name = m_opt(m, "name")
+  let slug = m_opt(m, "slug")
+  let bundle_id = m_opt(m, "id")
+  let version = match m_opt_some(m, "version") {
+    Some(v) => v
+    None => "0.1.0"
+  }
+  let boot_path = m_opt(m, "boot")
+  let jsbundle_path = m_opt_some(m, "jsbundle")
+  let hbc_map_path = m_opt_some(m, "hbc-map")
+  let embed_trailer = m_flag(m, "embed-trailer")
+  let addon_files : Array[(String, String)] = []
+  for raw_addon in m_opts(m, "addon") {
+    addon_files.push(split_addon_arg(raw_addon))
+  }
+  let out_dir = match m_opt_some(m, "out") {
+    Some(v) => v
+    None => "dist/holt"
+  }
+  let icon_png = m_opt_some(m, "icon")
+  let format = m_opt(m, "format")
+  let skip_codesign = m_flag(m, "skip-codesign")
+  let winappsdk_root = m_opt_some(m, "winappsdk-dir")
+  let winappsdk_mode = match m_opt_some(m, "winappsdk-mode") {
+    Some(v) => v
+    None => "self-contained"
+  }
+  let winappsdk_profile = match m_opt_some(m, "winappsdk-profile") {
+    Some(v) => v
+    None => "ui"
   }
 
   let boot_json = @CoreFfi.fs_read_text(boot_path) catch {
-    err =>
-      die_json("Failed to read boot.json '\{boot_path}': \{err}", json_mode)
+    err => log.fail("Failed to read boot.json '\{boot_path}': \{err}")
   }
   let spec = @Holt.ShellInjectSpec::new(
     shell_binary~,
@@ -876,71 +638,44 @@ fn cmd_inject(args : Array[String]) -> Unit {
     winappsdk_profile~,
   )
   let res = @Holt.inject_shell(spec) catch {
-    err => die_json("inject failed: \{err}", json_mode)
+    err => log.fail("inject failed: \{err}")
   }
-  if json_mode {
+  if log.json {
     println(res.to_json())
   } else {
-    println(
-      "[mx] injected Holt shell (\{res.format}) -> \{res.artifact_path} (trailer_embedded=\{res.trailer_embedded})",
+    log.ok(
+      "injected",
+      "Holt shell (\{res.format}) -> \{res.artifact_path} (trailer_embedded=\{res.trailer_embedded})",
     )
   }
 }
 
 ///|
-async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
-  let mut target_raw = default_host_target_raw()
-  let mut project_arg = ""
-  let mut manifest_arg = ""
-  let mut poll_ms : Int32 = 500
-  let mut once = false
-  let mut release = false
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "-t" | "--target" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --target", code=2)
-        }
-        target_raw = args[i + 1]
-        i += 2
-      }
-      "--project" | "-C" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --project", code=2)
-        }
-        project_arg = args[i + 1]
-        i += 2
-      }
-      "--manifest" | "-m" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --manifest", code=2)
-        }
-        manifest_arg = args[i + 1]
-        i += 2
-      }
-      "--poll-ms" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --poll-ms", code=2)
-        }
-        poll_ms = parse_positive_int32(args[i + 1], "--poll-ms")
-        i += 2
-      }
-      "--once" => {
-        once = true
-        i += 1
-      }
-      "--release" => {
-        release = true
-        i += 1
-      }
-      other => die("Unknown dev option '\{other}'", code=2)
-    }
+async fn cmd_dev(
+  m : @argparse.Matches,
+  self_exe : String,
+  log : CliLogger,
+) -> Unit {
+  let target_raw = match m_opt_some(m, "target") {
+    Some(v) => v
+    None => default_host_target_raw()
   }
+  let project_arg = m_opt(m, "project")
+  let manifest_arg = m_opt(m, "manifest")
+  let poll_ms = parse_positive_int32(
+    match m_opt_some(m, "poll-ms") {
+      Some(v) => v
+      None => "500"
+    },
+    "--poll-ms",
+    log,
+  )
+  let once = m_flag(m, "once")
+  let release = m_flag(m, "release")
 
   let target = match @Shim.parse_target(target_raw) {
     Some(t) => t
-    None => die("Unknown target '\{target_raw}'", code=2)
+    None => log.fail("Unknown target '\{target_raw}'", code=2)
   }
   let (project_dir, manifest_path) = resolve_project_and_manifest(
     project_arg, manifest_arg,
@@ -950,17 +685,17 @@ async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
     manifest_path~,
     xtool_exe=self_exe,
   ) catch {
-    err => die("Load context failed: \{err}", code=2)
+    err => log.fail("Load context failed: \{err}", code=2)
   }
   let initial = ctx.pack(target, release~) catch {
-    err => die("Initial dev pack failed: \{err}")
+    err => log.fail("Initial dev pack failed: \{err}")
   }
-  println("[mx] dev ready: \{initial.target} -> \{initial.artifact_path}")
+  log.ok("dev", "ready: \{initial.target} -> \{initial.artifact_path}")
   if once {
     return
   }
 
-  println("[mx] watching \{ctx.project_dir} (poll=\{poll_ms}ms)...")
+  log.info("dev", "watching \{ctx.project_dir} (poll=\{poll_ms}ms)...")
   @Dev.run_dev_loop(ctx.project_dir, poll_ms~, max_cycles=0, async fn(
     changed,
     kind,
@@ -970,23 +705,22 @@ async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
       NoChange => ()
       GuestOnly =>
         if target == Web || ctx.manifest.entry.model == "holt-guest" {
-          println("[mx] dev change (GuestOnly, repackaging): \{changed_str}")
+          log.info("dev", "change (GuestOnly, repackaging): \{changed_str}")
           let updated = ctx.pack(target, release~) catch {
             err => {
-              println("[mx] dev guest repack error: \{err}")
+              log.error("dev guest repack error: \{err}")
               return
             }
           }
-          println(
-            "[mx] dev updated \{updated.target} -> \{updated.artifact_path}",
-          )
+          log.ok("dev", "updated \{updated.target} -> \{updated.artifact_path}")
         } else {
-          println(
-            "[mx] dev change (GuestOnly, skipping native rebuild): \{changed_str}",
+          log.debug(
+            "dev",
+            "change (GuestOnly, skipping native rebuild): \{changed_str}",
           )
         }
       ManifestChanged | NativeRebuild => {
-        println("[mx] dev change (\{kind}): \{changed_str}")
+        log.info("dev", "change (\{kind}): \{changed_str}")
         if kind == ManifestChanged {
           let reloaded = @Xtool.XtoolContext::load(
             project_dir~,
@@ -994,7 +728,7 @@ async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
             xtool_exe=self_exe,
           ) catch {
             err => {
-              println("[mx] manifest reload error: \{err}")
+              log.error("manifest reload error: \{err}")
               return
             }
           }
@@ -1002,83 +736,37 @@ async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
         }
         let updated = ctx.pack(target, release~) catch {
           err => {
-            println("[mx] dev rebuild error: \{err}")
+            log.error("dev rebuild error: \{err}")
             return
           }
         }
-        println(
-          "[mx] dev updated \{updated.target} -> \{updated.artifact_path}",
-        )
+        log.ok("dev", "updated \{updated.target} -> \{updated.artifact_path}")
       }
     }
   })
 }
 
 ///|
-fn parse_positive_int32(raw : String, label : String) -> Int32 {
-  let mut acc : Int64 = 0L
-  let mut seen = false
-  for ch in raw.trim() {
-    if ch >= '0' && ch <= '9' {
-      acc = acc * 10L + (ch.to_int() - '0'.to_int()).to_int64()
-      if acc > 86_400_000L {
-        die("\{label} value '\{raw}' exceeds maximum (86400000)", code=2)
-      }
-      seen = true
-    } else {
-      die("Invalid integer for \{label}: '\{raw}'", code=2)
-    }
-  }
-  if seen && acc > 0L {
-    acc.to_int()
-  } else {
-    die("\{label} must be a positive integer (got '\{raw}')", code=2)
-  }
-}
-
-///|
-async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
-  let mut device_id = ""
-  let pack_args : Array[String] = []
-  let app_args : Array[String] = []
-  let mut i = 0
-  let mut after_sep = false
-  while i < args.length() {
-    if after_sep {
-      app_args.push(args[i])
-      i += 1
-      continue
-    }
-    match args[i] {
-      "--" => {
-        after_sep = true
-        i += 1
-      }
-      "-d" | "--device" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --device", code=2)
-        }
-        device_id = args[i + 1]
-        i += 2
-      }
-      other => {
-        pack_args.push(other)
-        i += 1
-      }
-    }
-  }
-  let outputs = cmd_pack(pack_args, self_exe)
+async fn cmd_run(
+  m : @argparse.Matches,
+  self_exe : String,
+  log : CliLogger,
+) -> Unit {
+  let device_id = m_opt(m, "device")
+  let app_args = m_opts(m, "app-args")
+  let outputs = cmd_pack(m, self_exe, log)
   for item in outputs {
     let (tid, artifact, slug, bundle_id) = item
     if tid.has_prefix("macos-") {
       guard @async.platform is MacOS else {
-        die(
+        log.fail(
           "Running \{tid} bundle requires a macOS host (packaged at \{artifact})",
           code=2,
         )
       }
       let inner_bin = join_path(join_path(artifact, "Contents/MacOS"), slug)
       if (@fs.exists(inner_bin) catch { _ => false }) {
+        log.info("run", "launching \{inner_bin}")
         let res = @process.run(
           inner_bin,
           app_args[:],
@@ -1087,17 +775,20 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
           stderr=Inherit,
           accepted_exit_code=_ => true,
         ) catch {
-          err => die("Failed to run \{inner_bin}: \{err}")
+          err => log.fail("Failed to run \{inner_bin}: \{err}")
         }
         if res.exit_code != 0 {
           c_exit(res.exit_code)
         }
       } else {
-        println("[mx] packaged bundle ready at \{artifact}")
+        log.ok("run", "packaged bundle ready at \{artifact}")
       }
     } else if tid.has_prefix("ios-sim-") {
       guard @async.platform is MacOS else {
-        die("Running iOS Simulator requires a macOS host with Xcode", code=2)
+        log.fail(
+          "Running iOS Simulator requires a macOS host with Xcode",
+          code=2,
+        )
       }
       let mut sim_udid = device_id
       if sim_udid.is_empty() {
@@ -1112,8 +803,9 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         }
       }
       if sim_udid.is_empty() {
-        die(
-          "No booted iOS Simulator found (pass -d <udid> or boot a simulator)",
+        log.fail(
+          "No booted iOS Simulator found",
+          hint="Pass -d <udid> or boot a simulator in Simulator.app",
           code=2,
         )
       }
@@ -1125,15 +817,15 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         stderr=Inherit,
         accepted_exit_code=_ => true,
       ) catch {
-        err => die("simctl install failed: \{err}")
+        err => log.fail("simctl install failed: \{err}")
       }
       if install_res.exit_code != 0 {
-        die(
+        log.fail(
           "xcrun simctl install failed with exit \{install_res.exit_code}",
           code=install_res.exit_code,
         )
       }
-      println("[mx] installed \{artifact} on Simulator \{sim_udid}")
+      log.ok("run", "installed \{artifact} on Simulator \{sim_udid}")
       let sim_launch_args : Array[String] = [
         "simctl", "launch", sim_udid, bundle_id,
       ]
@@ -1148,7 +840,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         stderr=Inherit,
         accepted_exit_code=_ => true,
       ) catch {
-        err => die("simctl launch failed: \{err}")
+        err => log.fail("simctl launch failed: \{err}")
       }
       if launch_res.exit_code != 0 {
         c_exit(launch_res.exit_code)
@@ -1165,7 +857,11 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         }
       }
       if dev_id.is_empty() {
-        die("No ready Android device/emulator found (pass -d <serial>)", code=2)
+        log.fail(
+          "No ready Android device/emulator found",
+          hint="Start an AVD or pass -d <serial> (check `mx devices`)",
+          code=2,
+        )
       }
       let adb_bin = discover_adb_bin()
       let res = @process.run(
@@ -1176,12 +872,12 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         stderr=Inherit,
         accepted_exit_code=_ => true,
       ) catch {
-        err => die("adb install failed: \{err}")
+        err => log.fail("adb install failed: \{err}")
       }
       if res.exit_code != 0 {
         c_exit(res.exit_code)
       }
-      println("[mx] installed \{artifact} on Android device \{dev_id}")
+      log.ok("run", "installed \{artifact} on Android device \{dev_id}")
       let pkg_id = sanitize_android_id(bundle_id)
       let launch_res = @process.run(
         adb_bin,
@@ -1194,12 +890,12 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         stderr=Inherit,
         accepted_exit_code=_ => true,
       ) catch {
-        err => die("adb launch failed: \{err}")
+        err => log.fail("adb launch failed: \{err}")
       }
       if launch_res.exit_code != 0 {
         c_exit(launch_res.exit_code)
       }
-      println("[mx] launched \{pkg_id} on Android device \{dev_id}")
+      log.ok("run", "launched \{pkg_id} on Android device \{dev_id}")
     } else if tid.has_prefix("windows-") && @async.platform is Windows {
       if artifact.has_suffix(".exe") {
         let res = @process.run(
@@ -1210,7 +906,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
           stderr=Inherit,
           accepted_exit_code=_ => true,
         ) catch {
-          err => die("Failed to run \{artifact}: \{err}")
+          err => log.fail("Failed to run \{artifact}: \{err}")
         }
         if res.exit_code != 0 {
           c_exit(res.exit_code)
@@ -1221,7 +917,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
           _ => ()
         }
         @CoreFfi.fs_extract_zip(artifact, run_stage) catch {
-          err => die("Failed to extract \{artifact}: \{err}")
+          err => log.fail("Failed to extract \{artifact}: \{err}")
         }
         let exe_path = join_path(run_stage, "\{slug}.exe")
         let res = @process.run(
@@ -1233,13 +929,13 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
           stderr=Inherit,
           accepted_exit_code=_ => true,
         ) catch {
-          err => die("Failed to run \{exe_path}: \{err}")
+          err => log.fail("Failed to run \{exe_path}: \{err}")
         }
         if res.exit_code != 0 {
           c_exit(res.exit_code)
         }
       } else {
-        println("[mx] packaged artifact ready at \{artifact}")
+        log.ok("run", "packaged artifact ready at \{artifact}")
       }
     } else if tid.has_prefix("linux-") &&
       @async.platform is Linux &&
@@ -1252,13 +948,13 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         stderr=Inherit,
         accepted_exit_code=_ => true,
       ) catch {
-        err => die("Failed to run \{artifact}: \{err}")
+        err => log.fail("Failed to run \{artifact}: \{err}")
       }
       if res.exit_code != 0 {
         c_exit(res.exit_code)
       }
     } else {
-      println("[mx] packaged artifact ready at \{artifact}")
+      log.ok("run", "packaged artifact ready at \{artifact}")
     }
   }
 }
@@ -1329,130 +1025,45 @@ fn merge_usbmuxd_devices(
 }
 
 ///|
-async fn cmd_devices(args : Array[String]) -> Unit {
-  let mut json_mode = false
-  for arg in args {
-    match arg {
-      "--json" => json_mode = true
-      other => die("Unknown devices option '\{other}'", code=2)
-    }
-  }
+async fn cmd_devices(log : CliLogger) -> Unit {
   let devs = merge_usbmuxd_devices(@Devices.list_devices())
-  if json_mode {
+  if log.json {
     println(@Devices.format_devices_json(devs))
   } else {
-    println(@Devices.format_devices_text(devs))
+    log.print_report(@Devices.format_devices_text(devs))
   }
 }
 
 ///|
-async fn cmd_sdk(args : Array[String]) -> Unit {
-  if args.length() == 0 || args[0] == "list" || args[0] == "--json" {
-    let mut json_mode = false
-    for arg in args {
-      match arg {
-        "list" => ()
-        "--json" => json_mode = true
-        other => die("Unknown sdk option '\{other}'", code=2)
+async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
+  match m.subcommand {
+    None | Some(("list", _)) => {
+      let sdks = @Sdk.list_sdks()
+      if log.json {
+        println(@Sdk.format_sdks_json(sdks))
+      } else {
+        log.print_report(@Sdk.format_sdks_text(sdks))
       }
     }
-    let sdks = @Sdk.list_sdks()
-    if json_mode {
-      println(@Sdk.format_sdks_json(sdks))
-    } else {
-      println(@Sdk.format_sdks_text(sdks))
-    }
-    return
-  }
-
-  match args[0] {
-    "extract-xcode" => {
-      let mut xip_path = ""
-      let mut out_dir : String? = None
-      let mut slim = true
-      let mut i = 1
-      while i < args.length() {
-        match args[i] {
-          "--out" | "-o" => {
-            if i + 1 >= args.length() {
-              die("Missing value for --out", code=2)
-            }
-            out_dir = Some(args[i + 1])
-            i += 2
-          }
-          "--slim" => {
-            slim = true
-            i += 1
-          }
-          "--full" => {
-            slim = false
-            i += 1
-          }
-          other =>
-            if other.has_prefix("-") {
-              die("Unknown extract-xcode option '\{other}'", code=2)
-            } else if xip_path.is_empty() {
-              xip_path = other
-              i += 1
-            } else {
-              die("Unexpected argument '\{other}'", code=2)
-            }
-        }
-      }
-      if xip_path.is_empty() {
-        die(
-          "Usage: mx sdk extract-xcode <Xcode.xip> [--out <dir>] [--slim|--full]",
-          code=2,
-        )
-      }
+    Some(("extract-xcode", sub)) => {
+      let xip_path = m_opt(sub, "xip")
+      let out_dir = m_opt_some(sub, "out")
+      let slim = !m_flag(sub, "full")
+      log.info("sdk", "extracting Xcode.xip (slim=\{slim})...")
       let out = @Sdk.extract_xcode_xip(xip_path, out_dir~, slim~) catch {
-        err => die("sdk extract-xcode failed: \{err}")
+        err => log.fail("sdk extract-xcode failed: \{err}")
       }
       println(out)
     }
-    "install" => {
-      if args.length() < 2 {
-        die(
-          "Usage: mx sdk install <linux-stubs|windows|winappsdk> [options]",
-          code=2,
-        )
-      }
-      match args[1] {
-        "linux-stubs" => {
-          let mut mbt_linux = ""
-          let mut arch = "x86_64"
-          let mut out_dir : String? = None
-          let mut i = 2
-          while i < args.length() {
-            match args[i] {
-              "--mbt-linux" => {
-                if i + 1 >= args.length() {
-                  die("Missing value for --mbt-linux", code=2)
-                }
-                mbt_linux = args[i + 1]
-                i += 2
-              }
-              "--arch" => {
-                if i + 1 >= args.length() {
-                  die("Missing value for --arch", code=2)
-                }
-                arch = args[i + 1]
-                i += 2
-              }
-              "--out" | "-o" => {
-                if i + 1 >= args.length() {
-                  die("Missing value for --out", code=2)
-                }
-                out_dir = Some(args[i + 1])
-                i += 2
-              }
-              other =>
-                die("Unknown sdk install linux-stubs option '\{other}'", code=2)
-            }
+    Some(("install", inst)) =>
+      match inst.subcommand {
+        Some(("linux-stubs", sub)) => {
+          let mbt_linux = m_opt(sub, "mbt-linux")
+          let arch = match m_opt_some(sub, "arch") {
+            Some(v) => v
+            None => "x86_64"
           }
-          if mbt_linux.is_empty() {
-            die("Missing --mbt-linux <dir>", code=2)
-          }
+          let out_dir = m_opt_some(sub, "out")
           let llvm_ifs = @Build.discover_llvm_bin("llvm-ifs")
           let stubs = @Sdk.install_linux_stubs(
             mbt_linux,
@@ -1460,41 +1071,20 @@ async fn cmd_sdk(args : Array[String]) -> Unit {
             out_dir~,
             llvm_ifs_bin=llvm_ifs,
           ) catch {
-            err => die("sdk install linux-stubs failed: \{err}")
+            err => log.fail("sdk install linux-stubs failed: \{err}")
           }
-          println(
-            "[mx] installed \{stubs.length()} Linux stub .so files (arch=\{arch})",
+          log.ok(
+            "sdk",
+            "installed \{stubs.length()} Linux stub .so files (arch=\{arch})",
           )
         }
-        "windows" => {
-          let mut out_dir : String? = None
-          let mut arch_csv = "x86_64"
-          let mut accept_license = false
-          let mut i = 2
-          while i < args.length() {
-            match args[i] {
-              "--out" | "-o" => {
-                if i + 1 >= args.length() {
-                  die("Missing value for --out", code=2)
-                }
-                out_dir = Some(args[i + 1])
-                i += 2
-              }
-              "--arch" => {
-                if i + 1 >= args.length() {
-                  die("Missing value for --arch", code=2)
-                }
-                arch_csv = args[i + 1]
-                i += 2
-              }
-              "--accept-ms-license" => {
-                accept_license = true
-                i += 1
-              }
-              other =>
-                die("Unknown sdk install windows option '\{other}'", code=2)
-            }
+        Some(("windows", sub)) => {
+          let out_dir = m_opt_some(sub, "out")
+          let arch_csv = match m_opt_some(sub, "arch") {
+            Some(v) => v
+            None => "x86_64"
           }
+          let accept_license = m_flag(sub, "accept-ms-license")
           let arches : Array[String] = []
           for part in arch_csv.split(",") {
             let a = part.trim().to_owned()
@@ -1507,55 +1097,22 @@ async fn cmd_sdk(args : Array[String]) -> Unit {
             arch=arches,
             accept_license~,
           ) catch {
-            err => die("sdk install windows failed: \{err}", code=2)
+            err => log.fail("sdk install windows failed: \{err}", code=2)
           }
           println(out)
         }
-        "winappsdk" => {
-          let mut version = "1.8"
-          let mut arch = "x64"
-          let mut out_dir : String? = None
-          let mut source_path : String? = None
-          let mut accept_license = false
-          let mut i = 2
-          while i < args.length() {
-            match args[i] {
-              "--version" => {
-                if i + 1 >= args.length() {
-                  die("Missing value for --version", code=2)
-                }
-                version = args[i + 1]
-                i += 2
-              }
-              "--arch" => {
-                if i + 1 >= args.length() {
-                  die("Missing value for --arch", code=2)
-                }
-                arch = args[i + 1]
-                i += 2
-              }
-              "--out" | "-o" => {
-                if i + 1 >= args.length() {
-                  die("Missing value for --out", code=2)
-                }
-                out_dir = Some(args[i + 1])
-                i += 2
-              }
-              "--source" => {
-                if i + 1 >= args.length() {
-                  die("Missing value for --source", code=2)
-                }
-                source_path = Some(args[i + 1])
-                i += 2
-              }
-              "--accept-ms-license" => {
-                accept_license = true
-                i += 1
-              }
-              other =>
-                die("Unknown sdk install winappsdk option '\{other}'", code=2)
-            }
+        Some(("winappsdk", sub)) => {
+          let version = match m_opt_some(sub, "version") {
+            Some(v) => v
+            None => "1.8"
           }
+          let arch = match m_opt_some(sub, "arch") {
+            Some(v) => v
+            None => "x64"
+          }
+          let out_dir = m_opt_some(sub, "out")
+          let source_path = m_opt_some(sub, "source")
+          let accept_license = m_flag(sub, "accept-ms-license")
           let out = @Sdk.install_windows_winappsdk(
             version~,
             arch~,
@@ -1563,109 +1120,38 @@ async fn cmd_sdk(args : Array[String]) -> Unit {
             accept_license~,
             source_path~,
           ) catch {
-            err => die("sdk install winappsdk failed: \{err}", code=2)
+            err => log.fail("sdk install winappsdk failed: \{err}", code=2)
           }
           println(out)
         }
-        other =>
-          die(
-            "Unknown sdk install target '\{other}' (supported: linux-stubs, windows, winappsdk)",
+        _ =>
+          log.fail(
+            "Missing sdk install target",
+            hint="Use: mx sdk install <linux-stubs|windows|winappsdk>",
             code=2,
           )
       }
-    }
-    other =>
-      die(
-        "Unknown sdk subcommand '\{other}' (supported: list, install, extract-xcode)",
-        code=2,
-      )
+    Some((other, _)) => log.fail("Unknown sdk subcommand '\{other}'", code=2)
   }
 }
 
 ///|
-fn cmd_sign(args : Array[String]) -> Unit {
-  let mut target_path = ""
-  let mut verify_only = false
-  let mut identity = "adhoc"
-  let mut p12_path : String? = None
-  let mut p12_password : String? = None
-  let mut cert_pem_path : String? = None
-  let mut key_pem_path : String? = None
-  let mut entitlements_path : String? = None
-  let mut identifier : String? = None
-  let mut hardened_runtime = false
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "--verify" => {
-        verify_only = true
-        i += 1
-      }
-      "--p12" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --p12", code=2)
-        }
-        identity = "p12"
-        p12_path = Some(args[i + 1])
-        i += 2
-      }
-      "--password" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --password", code=2)
-        }
-        p12_password = Some(args[i + 1])
-        i += 2
-      }
-      "--cert-pem" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --cert-pem", code=2)
-        }
-        identity = "pem"
-        cert_pem_path = Some(args[i + 1])
-        i += 2
-      }
-      "--key-pem" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --key-pem", code=2)
-        }
-        identity = "pem"
-        key_pem_path = Some(args[i + 1])
-        i += 2
-      }
-      "--entitlements" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --entitlements", code=2)
-        }
-        entitlements_path = Some(args[i + 1])
-        i += 2
-      }
-      "--identifier" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --identifier", code=2)
-        }
-        identifier = Some(args[i + 1])
-        i += 2
-      }
-      "--hardened" => {
-        hardened_runtime = true
-        i += 1
-      }
-      other =>
-        if other.has_prefix("-") {
-          die("Unknown sign option '\{other}'", code=2)
-        } else if target_path.is_empty() {
-          target_path = other
-          i += 1
-        } else {
-          die("Unexpected extra argument '\{other}'", code=2)
-        }
-    }
-  }
-  if target_path.is_empty() {
-    die(
-      "Usage: mx sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]",
-      code=2,
-    )
+fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
+  let target_path = m_opt(m, "artifact")
+  let verify_only = m_flag(m, "verify")
+  let p12_path = m_opt_some(m, "p12")
+  let p12_password = m_opt_some(m, "password")
+  let cert_pem_path = m_opt_some(m, "cert-pem")
+  let key_pem_path = m_opt_some(m, "key-pem")
+  let entitlements_path = m_opt_some(m, "entitlements")
+  let identifier = m_opt_some(m, "identifier")
+  let hardened_runtime = m_flag(m, "hardened")
+  let identity = if p12_path is Some(_) {
+    "p12"
+  } else if cert_pem_path is Some(_) || key_pem_path is Some(_) {
+    "pem"
+  } else {
+    "adhoc"
   }
   if !verify_only {
     let spec = @Sign.AppleSignSpec::new(
@@ -1679,337 +1165,99 @@ fn cmd_sign(args : Array[String]) -> Unit {
       identifier~,
       hardened_runtime~,
     )
-    let res = @Sign.sign_apple(spec) catch { err => die("sign failed: \{err}") }
-    println("[mx] signed -> \{res}")
+    let res = @Sign.sign_apple(spec) catch {
+      err => log.fail("sign failed: \{err}")
+    }
+    log.ok("signed", res)
   }
   let info = @Sign.verify_apple(target_path) catch {
-    err => die("verify failed: \{err}")
+    err => log.fail("verify failed: \{err}")
   }
-  println(
-    "[mx] apple-verify: signed=\{info.signed} id=\{info.identifier} platform=\{info.platform} minos=\{info.minos} sdk=\{info.sdk} der_entitlements=\{info.has_der_entitlements}",
-  )
-  if !info.sdk_warning.is_empty() {
-    println("[mx] WARNING: \{info.sdk_warning}")
+  if log.json {
+    println(
+      Json::object({
+        "signed": Json::boolean(info.signed),
+        "identifier": Json::string(info.identifier),
+        "platform": Json::string(info.platform),
+        "minos": Json::string(info.minos),
+        "sdk": Json::string(info.sdk),
+        "der_entitlements": Json::boolean(info.has_der_entitlements),
+        "sdk_warning": Json::string(info.sdk_warning),
+      }).stringify(indent=2),
+    )
+  } else {
+    log.ok(
+      "apple-verify",
+      "signed=\{info.signed} id=\{info.identifier} platform=\{info.platform} minos=\{info.minos} sdk=\{info.sdk} der_entitlements=\{info.has_der_entitlements}",
+    )
+    if !info.sdk_warning.is_empty() {
+      log.warn(info.sdk_warning)
+    }
   }
 }
 
 ///|
-async fn cmd_symbolize(args : Array[String]) -> Unit {
-  let mut log_path = ""
-  let mut binary_path = ""
-  let mut symbolizer_bin : String? = None
-  let mut json_mode = false
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "--binary" | "-b" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --binary", code=2)
-        }
-        binary_path = args[i + 1]
-        i += 2
-      }
-      "--symbolizer" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --symbolizer", code=2)
-        }
-        symbolizer_bin = Some(args[i + 1])
-        i += 2
-      }
-      "--json" => {
-        json_mode = true
-        i += 1
-      }
-      other =>
-        if other.has_prefix("-") {
-          die("Unknown symbolize option '\{other}'", code=2)
-        } else if log_path.is_empty() {
-          log_path = other
-          i += 1
-        } else {
-          die("Unexpected argument '\{other}'", code=2)
-        }
-    }
-  }
-  if log_path.is_empty() || binary_path.is_empty() {
-    die("Usage: mx symbolize <crash.log> --binary <path> [--json]", code=2)
-  }
+async fn cmd_symbolize(m : @argparse.Matches, log : CliLogger) -> Unit {
+  let log_path = m_opt(m, "crash-log")
+  let binary_path = m_opt(m, "binary")
+  let symbolizer_bin = m_opt_some(m, "symbolizer")
   let raw_log = @CoreFfi.fs_read_text(log_path) catch {
-    err => die("Failed to read crash log '\{log_path}': \{err}")
+    err => log.fail("Failed to read crash log '\{log_path}': \{err}")
   }
   let frames = @Symbolize.symbolize_log(raw_log, binary_path, symbolizer_bin)
-  if json_mode {
+  if log.json {
     println(@Symbolize.format_symbolized_json(frames))
   } else {
-    println(@Symbolize.format_symbolized_text(frames))
+    log.print_report(@Symbolize.format_symbolized_text(frames))
   }
 }
 
 ///|
-async fn cmd_cap_gen(args : Array[String]) -> Unit {
-  let mut manifest_arg = ""
-  let mut out_file = ""
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "--manifest" | "-m" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --manifest", code=2)
-        }
-        manifest_arg = args[i + 1]
-        i += 2
-      }
-      "--out" | "-o" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --out", code=2)
-        }
-        out_file = args[i + 1]
-        i += 2
-      }
-      other => die("Unknown cap-gen option '\{other}'", code=2)
-    }
-  }
+async fn cmd_cap_gen(m : @argparse.Matches, log : CliLogger) -> Unit {
+  let manifest_arg = m_opt(m, "manifest")
+  let out_file = m_opt(m, "out")
   let (_, manifest_path) = resolve_project_and_manifest("", manifest_arg)
   let manifest = @Manifest.load_manifest(manifest_path) catch {
-    err => die("Manifest error: \{err}", code=2)
+    err => log.fail("Manifest error: \{err}", code=2)
   }
   let code = @Manifest.render_mbt_cap_scope(manifest) catch {
-    err => die("cap-gen failed: \{err}", code=2)
+    err => log.fail("cap-gen failed: \{err}")
   }
   if out_file.is_empty() {
     println(code)
   } else {
     @fs.write_text(out_file, code, create_mode=CreateOrTruncate) catch {
-      err => die("Failed to write '\{out_file}': \{err}")
+      err => log.fail("Failed to write '\{out_file}': \{err}")
     }
-    println("[mx] generated capability scope -> \{out_file}")
+    log.ok("cap-gen", "generated capability scope -> \{out_file}")
   }
 }
 
 ///|
-async fn cmd_linux_stubs(args : Array[String]) -> Unit {
-  let mut mbt_linux_dir = ""
-  let mut out_dir = ""
-  let mut arch = "x86_64"
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "--mbt-linux" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --mbt-linux", code=2)
-        }
-        mbt_linux_dir = args[i + 1]
-        i += 2
-      }
-      "--out" | "-o" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --out", code=2)
-        }
-        out_dir = args[i + 1]
-        i += 2
-      }
-      "--arch" => {
-        if i + 1 >= args.length() {
-          die("Missing value for --arch", code=2)
-        }
-        arch = args[i + 1]
-        i += 2
-      }
-      other => die("Unknown linux-stubs option '\{other}'", code=2)
-    }
-  }
-  if mbt_linux_dir.is_empty() || out_dir.is_empty() {
-    die(
-      "Usage: mx linux-stubs --mbt-linux <dir> --out <dir> [--arch x86_64|aarch64]",
-      code=2,
-    )
+async fn cmd_linux_stubs(m : @argparse.Matches, log : CliLogger) -> Unit {
+  let mbt_linux_dir = m_opt(m, "mbt-linux")
+  let out_dir = m_opt(m, "out")
+  let arch = match m_opt_some(m, "arch") {
+    Some(v) => v
+    None => "x86_64"
   }
   let llvm_ifs = @Build.discover_llvm_bin("llvm-ifs").unwrap_or("llvm-ifs")
   let stubs = @Pack.generate_linux_micro_stubs(
     mbt_linux_dir, out_dir, arch, llvm_ifs,
   ) catch {
-    err => die("linux-stubs failed: \{err}")
+    err => log.fail("linux-stubs failed: \{err}")
   }
-  println("[mx] generated \{stubs.length()} ELF stub .so files in \{out_dir}")
-}
-
-///|
-async fn cmd_check(args : Array[String], self_exe : String) -> Unit {
-  let mut target_filter : String? = None
-  let mut project_arg = ""
-  let mut manifest_arg = ""
-  let mut out_dir_arg = ""
-  let mut strict = false
-  let mut json_mode = args.contains("--json")
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "-t" | "--target" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --target", json_mode, code=2)
-        }
-        target_filter = Some(args[i + 1])
-        i += 2
-      }
-      "--project" | "-C" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --project", json_mode, code=2)
-        }
-        project_arg = args[i + 1]
-        i += 2
-      }
-      "--manifest" | "-m" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --manifest", json_mode, code=2)
-        }
-        manifest_arg = args[i + 1]
-        i += 2
-      }
-      "--out" | "-o" => {
-        if i + 1 >= args.length() {
-          die_json("Missing value for --out", json_mode, code=2)
-        }
-        out_dir_arg = args[i + 1]
-        i += 2
-      }
-      "--strict" => {
-        strict = true
-        i += 1
-      }
-      "--json" => {
-        json_mode = true
-        i += 1
-      }
-      other => die_json("Unknown check option '\{other}'", json_mode, code=2)
-    }
-  }
-  let (project_dir, manifest_path) = resolve_project_and_manifest(
-    project_arg, manifest_arg,
+  log.ok(
+    "linux-stubs",
+    "generated \{stubs.length()} ELF stub .so files in \{out_dir}",
   )
-  let ctx = @Xtool.XtoolContext::load(
-    project_dir~,
-    manifest_path~,
-    out_dir=out_dir_arg,
-    xtool_exe=self_exe,
-  ) catch {
-    err => die_json("Load context failed: \{err}", json_mode, code=2)
-  }
-  let report = ctx.check(target_filter~)
-  if json_mode {
-    println(report.to_json())
-  } else {
-    println(report.to_text())
-  }
-  if report.error_count() > 0 || (strict && report.warn_count() > 0) {
-    c_exit(1)
-  }
-}
-
-///|
-fn cmd_inspect(args : Array[String]) -> Unit {
-  let mut json_mode = false
-  let mut target_path = ""
-  let mut to_xml_path = ""
-  let mut to_bin_path = ""
-  let mut i = 0
-  while i < args.length() {
-    match args[i] {
-      "--json" => {
-        json_mode = true
-        i += 1
-      }
-      "--to-xml" => {
-        if i + 1 >= args.length() {
-          die_json("--to-xml requires an output file path", json_mode, code=2)
-        }
-        to_xml_path = args[i + 1]
-        i += 2
-      }
-      "--to-binary" => {
-        if i + 1 >= args.length() {
-          die_json(
-            "--to-binary requires an output file path",
-            json_mode,
-            code=2,
-          )
-        }
-        to_bin_path = args[i + 1]
-        i += 2
-      }
-      "-h" | "--help" => {
-        println(
-          "Usage: mx inspect <path> [--to-xml <out> | --to-binary <out>] [--json]",
-        )
-        return
-      }
-      other =>
-        if other.has_prefix("-") {
-          die_json("Unknown inspect option '\{other}'", json_mode, code=2)
-        } else if target_path.is_empty() {
-          target_path = other
-          i += 1
-        } else {
-          die_json("Unexpected extra argument '\{other}'", json_mode, code=2)
-        }
-    }
-  }
-  if target_path.is_empty() {
-    die_json("mx inspect requires a file or bundle path", json_mode, code=2)
-  }
-  if !to_xml_path.is_empty() && !to_bin_path.is_empty() {
-    die_json("Cannot specify both --to-xml and --to-binary", json_mode, code=2)
-  }
-  if !to_xml_path.is_empty() {
-    @Xtool.convert_plist_file(target_path, to_xml_path, false) catch {
-      err => die_json("\{err}", json_mode, code=1)
-    }
-    if json_mode {
-      println(
-        Json::object({
-          "ok": Json::boolean(true),
-          "src": Json::string(target_path),
-          "dst": Json::string(to_xml_path),
-          "format": Json::string("xml"),
-        }).stringify(indent=2),
-      )
-    } else {
-      println("[mx] Converted '\{target_path}' -> XML plist '\{to_xml_path}'")
-    }
-    return
-  }
-  if !to_bin_path.is_empty() {
-    @Xtool.convert_plist_file(target_path, to_bin_path, true) catch {
-      err => die_json("\{err}", json_mode, code=1)
-    }
-    if json_mode {
-      println(
-        Json::object({
-          "ok": Json::boolean(true),
-          "src": Json::string(target_path),
-          "dst": Json::string(to_bin_path),
-          "format": Json::string("bplist00"),
-        }).stringify(indent=2),
-      )
-    } else {
-      println(
-        "[mx] Converted '\{target_path}' -> binary bplist00 '\{to_bin_path}'",
-      )
-    }
-    return
-  }
-  let report = @Xtool.inspect_artifact(target_path) catch {
-    err => die_json("\{err}", json_mode, code=1)
-  }
-  if json_mode {
-    println(report.to_json())
-  } else {
-    println(report.to_text().trim_end())
-  }
 }
 
 ///|
 async fn main {
   let argv = @env.args()
+  // Fast-path: compiler shim (`cc`/`ar`/`ranlib`) accepts arbitrary clang args,
+  // so it MUST bypass argparse completely.
   if @Shim.run_shim_if_invoked(argv) is Some(code) {
     if code != 0 {
       c_exit(code)
@@ -2017,43 +1265,61 @@ async fn main {
     return
   }
 
-  if argv.length() < 2 {
-    print_usage()
-    return
+  let self_exe = if argv.length() > 0 {
+    resolve_self_exe(argv[0])
+  } else {
+    "mx"
+  }
+  let env_vars = @env.get_env_vars()
+  let cli_args : Array[String] = []
+  for i in 1..<argv.length() {
+    cli_args.push(argv[i])
   }
 
-  let self_exe = resolve_self_exe(argv[0])
-  let cmd = argv[1]
-  let rest : Array[String] = []
-  for i in 2..<argv.length() {
-    rest.push(argv[i])
-  }
-
-  match cmd {
-    "-h" | "--help" | "help" => print_usage()
-    "-V" | "--version" | "version" =>
-      println("mx \{@Xtool.version()} (core: \{@CoreFfi.core_version()})")
-    "doctor" => cmd_doctor(rest)
-    "check" => cmd_check(rest, self_exe)
-    "inspect" => cmd_inspect(rest)
-    "devices" => cmd_devices(rest)
-    "sdk" => cmd_sdk(rest)
-    "new" => cmd_new(rest)
-    "build" => cmd_build(rest, self_exe)
-    "pack" => {
-      let _ = cmd_pack(rest, self_exe)
+  let cmd = build_cli_command()
+  match cmd.parse_outcome(argv=cli_args[:], env=env_vars) {
+    Help(text) => println(text)
+    Version(text) => println(text)
+    Failed(err) => {
+      let json_req = cli_args.contains("--json")
+      let no_color = cli_args.contains("--no-color")
+      let fallback_log : CliLogger = {
+        color: detect_color_enabled(no_color, json_req, env_vars),
+        quiet: false,
+        verbose: 0,
+        json: json_req,
+      }
+      if json_req {
+        fallback_log.fail("\{err}", code=2)
+      } else {
+        println("\{err}")
+        c_exit(2)
+      }
     }
-    "inject" => cmd_inject(rest)
-    "dev" => cmd_dev(rest, self_exe)
-    "sign" => cmd_sign(rest)
-    "run" => cmd_run(rest, self_exe)
-    "symbolize" => cmd_symbolize(rest)
-    "cap-gen" => cmd_cap_gen(rest)
-    "linux-stubs" => cmd_linux_stubs(rest)
-    other => {
-      println("[mx] Unknown command '\{other}'\n")
-      print_usage()
-      c_exit(2)
+    Parsed(root_matches) => {
+      let log = CliLogger::from_matches(root_matches, env_vars)
+      match root_matches.subcommand {
+        Some(("version", _)) =>
+          println("mx \{@Xtool.version()} (core: \{@CoreFfi.core_version()})")
+        Some(("doctor", sub)) => cmd_doctor(sub, log)
+        Some(("check", sub)) => cmd_check(sub, self_exe, log)
+        Some(("inspect", sub)) => cmd_inspect(sub, log)
+        Some(("devices", _)) => cmd_devices(log)
+        Some(("sdk", sub)) => cmd_sdk(sub, log)
+        Some(("new", sub)) => cmd_new(sub, log)
+        Some(("build", sub)) => cmd_build(sub, self_exe, log)
+        Some(("pack", sub)) => {
+          let _ = cmd_pack(sub, self_exe, log)
+        }
+        Some(("inject", sub)) => cmd_inject(sub, log)
+        Some(("dev", sub)) => cmd_dev(sub, self_exe, log)
+        Some(("sign", sub)) => cmd_sign(sub, log)
+        Some(("run", sub)) => cmd_run(sub, self_exe, log)
+        Some(("symbolize", sub)) => cmd_symbolize(sub, log)
+        Some(("cap-gen", sub)) => cmd_cap_gen(sub, log)
+        Some(("linux-stubs", sub)) => cmd_linux_stubs(sub, log)
+        _ => println(cmd.render_help().trim_end())
+      }
     }
   }
 }

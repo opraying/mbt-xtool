@@ -1,0 +1,116 @@
+///|
+test "argparse CLI help, version, and nested subcommand help" {
+  let cmd = build_cli_command()
+  guard cmd.parse_outcome(argv=["--help"]) is Help(root_help) else {
+    fail("expected root help")
+  }
+  assert_true(root_help.contains("inspect"))
+  assert_true(root_help.contains("check"))
+
+  guard cmd.parse_outcome(argv=["help", "pack"]) is Help(pack_help) else {
+    fail("expected pack help")
+  }
+  assert_true(pack_help.contains("--no-strip"))
+
+  guard cmd.parse_outcome(argv=["sdk", "install", "winappsdk", "--help"])
+    is Help(sdk_help) else {
+    fail("expected nested winappsdk help")
+  }
+  assert_true(sdk_help.contains("--accept-ms-license"))
+
+  guard cmd.parse_outcome(argv=["--version"]) is Version(ver) else {
+    fail("expected version")
+  }
+  assert_true(ver.has_prefix("mx "))
+}
+
+///|
+test "argparse CLI parses --opt=value, global -vv, repeatable --addon, and conflicts" {
+  let cmd = build_cli_command()
+  guard cmd.parse_outcome(argv=[
+      "-v", "build", "-t=macos-arm64,linux-arm64", "--release", "--size", "-v", "--json",
+    ])
+    is Parsed(m) else {
+    fail("expected parsed build")
+  }
+  assert_eq(m_count(m, "verbose"), 2)
+  assert_eq(m_flag(m, "json"), true)
+  guard m.subcommand is Some(("build", sub)) else { fail("expected build sub") }
+  assert_eq(m_opt(sub, "target"), "macos-arm64,linux-arm64")
+  assert_eq(m_flag(sub, "release"), true)
+  assert_eq(m_flag(sub, "size"), true)
+
+  // Conflict rejection: --to-xml vs --to-binary
+  assert_true(
+    cmd.parse_outcome(argv=[
+      "inspect", "Info.plist", "--to-xml", "a", "--to-binary", "b",
+    ])
+    is Failed(_),
+  )
+
+  // Conflict rejection: --strip vs --no-strip
+  assert_true(
+    cmd.parse_outcome(argv=["pack", "--strip", "--no-strip"]) is Failed(_),
+  )
+
+  // Repeatable --addon and app --version option on inject
+  guard cmd.parse_outcome(argv=[
+      "inject", "--shell", "s", "-t", "macos", "--name", "App", "--id", "com.a.b",
+      "--version", "2.0.0", "--boot", "b.json", "--addon", "a.dylib:a", "--addon",
+      "b.dylib:b",
+    ])
+    is Parsed(inj) else {
+    fail("expected parsed inject")
+  }
+  guard inj.subcommand is Some(("inject", isub)) else {
+    fail("expected inject")
+  }
+  assert_eq(m_opt(isub, "version"), "2.0.0")
+  assert_eq(m_opts(isub, "addon"), ["a.dylib:a", "b.dylib:b"])
+}
+
+///|
+test "argparse CLI supports run `--` pass-through, sdk default subcommand, and typo suggestions" {
+  let cmd = build_cli_command()
+  guard cmd.parse_outcome(argv=[
+      "run", "-t", "macos-arm64", "--release", "--", "--smoke-test", "--quit-after",
+      "3000",
+    ])
+    is Parsed(rm) else {
+    fail("expected parsed run")
+  }
+  guard rm.subcommand is Some(("run", rsub)) else { fail("expected run sub") }
+  assert_eq(m_opt(rsub, "target"), "macos-arm64")
+  assert_eq(m_opts(rsub, "app-args"), ["--smoke-test", "--quit-after", "3000"])
+
+  // `mx sdk` defaults to `list`
+  guard cmd.parse_outcome(argv=["sdk", "--json"]) is Parsed(sm) else {
+    fail("expected parsed sdk")
+  }
+  assert_eq(m_flag(sm, "json"), true)
+  guard sm.subcommand is Some(("sdk", ssub)) else { fail("expected sdk sub") }
+  assert_true(ssub.subcommand is Some(("list", _)))
+
+  // Typo suggestion: `mx chek` -> suggests `check`
+  guard cmd.parse_outcome(argv=["chek"]) is Failed(err) else {
+    fail("expected typo failure")
+  }
+  assert_true("\{err}".contains("check"))
+}
+
+///|
+test "CliLogger respects NO_COLOR, --no-color, CLICOLOR_FORCE, and --json" {
+  assert_eq(detect_color_enabled(false, false, Map([])), true)
+  assert_eq(detect_color_enabled(true, false, Map([])), false)
+  assert_eq(detect_color_enabled(false, true, Map([])), false)
+  assert_eq(detect_color_enabled(false, false, { "NO_COLOR": "1" }), false)
+  assert_eq(detect_color_enabled(false, false, { "CLICOLOR": "0" }), false)
+  assert_eq(detect_color_enabled(false, false, { "TERM": "dumb" }), false)
+  assert_eq(
+    detect_color_enabled(false, false, {
+      "NO_COLOR": "1",
+      "CLICOLOR_FORCE": "1",
+    }),
+    true,
+  )
+}
