@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.6.4] - 2026-12-15
+
+_Changes since `5385fbc817d695039a3a3ee2f6272ba0bb839bb0`_
+
+### Features
+
+- feat: Android manifest AST merge, multi-ABI android-universal, mx dev live auto-restart, and core-v0.2.0 release automation (`d764702`)
+- feat(ios): emit zero-config UIApplicationSceneManifest by default (`ce01400`)
+
+### Other Changes
+
+- chore: sync scripts/core-manifest.json to core-v0.2.0 (`15337ac`)
+
 ## [0.6.3] - 2026-12-15
 
 _Changes since `8aa19b95df257eb0491b99407e0e33a90434110d`_
@@ -119,6 +132,7 @@ _Milestone xtool-v010: unpublished._
 - Zero-Docker packagers for Apple (`.app`/`.ipa` + cross-platform `apple-codesign`), Android (16 KiB page-aligned `.apk`), Linux (`.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs), Windows (`.zip`/Deflate `.msix`, pure-Rust PE `.rsrc` manifest merge, WinUI 3 `self-contained`/`framework`/`framework-bootstrap` via `sdk install winappsdk`), and `web`.
 - Holt `HOLTHBC1` shell injector (`xtool inject`), watch-classify dev loop (`xtool dev`), crash symbolizer, capability codegen (`xtool cap-gen`), device discovery, and host toolchain diagnostics.
 - Pure-MoonBit `scripts/prebuild.mbtx` resolving prebuilt `xtool_core` static archives (`core-v0.1.0`) with SHA-256 verification so registry consumers do not require Rust.
+
 
 
 
