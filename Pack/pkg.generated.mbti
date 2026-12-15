@@ -244,9 +244,12 @@ pub(all) struct JsBuildOptions {
   jsx_module : String
   jsx_generate : String
   node_builtins_external : Bool?
+  ext_syntax : Bool?
+  assets : Bool
+  asset_density : Int32
 }
 pub fn JsBuildOptions::default(release? : Bool) -> Self
-pub fn JsBuildOptions::new(bundler? : Bool, optimize? : Bool, release? : Bool, minify? : Bool?, sourcemap? : Bool, blit_checked? : Bool, bigint_const_hoist? : Bool?, mangle_internal_props? : Bool?, format? : String, external? : Array[String], aliases? : Map[String, String], defines? : Map[String, String], jsx? : String, jsx_module? : String, jsx_generate? : String, node_builtins_external? : Bool?) -> Self
+pub fn JsBuildOptions::new(bundler? : Bool, optimize? : Bool, release? : Bool, minify? : Bool?, sourcemap? : Bool, blit_checked? : Bool, bigint_const_hoist? : Bool?, mangle_internal_props? : Bool?, format? : String, external? : Array[String], aliases? : Map[String, String], defines? : Map[String, String], jsx? : String, jsx_module? : String, jsx_generate? : String, node_builtins_external? : Bool?, ext_syntax? : Bool?, assets? : Bool, asset_density? : Int32) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct JsRuntimePackSpec {

@@ -1,0 +1,26 @@
+[package]
+name = "tsrs_sourcemap"
+version = "7.1.0-beta.tsrs2"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = true
+categories.workspace = true
+keywords.workspace = true
+repository.workspace = true
+readme.workspace = true
+include = ["/src", "/build.rs", "/LICENSE", "/NOTICE"]
+description = "JavaScript source map generation for tsrs"
+
+[lints]
+workspace = true
+
+[dependencies]
+tsrs_core.workspace = true
+rustc-hash.workspace = true
+tsrs_ast.workspace = true
+tsrs_scanner.workspace = true
+
+[lib]
+test = false
+doctest = false

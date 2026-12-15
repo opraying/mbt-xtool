@@ -1896,6 +1896,9 @@ pub async fn XtoolContext::pack(
         jsx_module=self.manifest.js.jsx_module,
         jsx_generate=self.manifest.js.jsx_generate,
         node_builtins_external=self.manifest.js.node_builtins_external,
+        ext_syntax=self.manifest.js.ext_syntax,
+        assets=self.manifest.js.assets,
+        asset_density=self.manifest.js.asset_density,
       )
       let html_template : String? = if !self.manifest.web.html.trim().is_empty() {
         let p = self.manifest.web.html.trim().to_owned()
@@ -1958,6 +1961,9 @@ pub async fn XtoolContext::pack(
         jsx_module=self.manifest.js.jsx_module,
         jsx_generate=self.manifest.js.jsx_generate,
         node_builtins_external=self.manifest.js.node_builtins_external,
+        ext_syntax=self.manifest.js.ext_syntax,
+        assets=self.manifest.js.assets,
+        asset_density=self.manifest.js.asset_density,
       )
       let entry_wrapper : String? = if target == Workerd {
         match @Manifest.resolve_entry_pkg(self.manifest, "workerd") {

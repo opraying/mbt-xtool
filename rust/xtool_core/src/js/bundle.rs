@@ -115,9 +115,23 @@ pub struct JsBundleRequest {
     /// editor-overlay bundling via `SharedFs`.
     #[serde(default)]
     pub files: Option<BTreeMap<String, String>>,
+    /// Optional in-memory binary files (`path -> base64 bytes`, e.g. PNG/TTF)
+    /// loaded into `SharedFs` alongside `files`.
+    #[serde(default)]
+    pub binary_files: Option<BTreeMap<String, String>>,
     /// When `true` and `files` is provided, disables OS disk fallback completely.
     #[serde(default)]
     pub memory_only: Option<bool>,
+    /// Enable isolated `tsover` + `TypeGPU` (`"use gpu"`) syntax transforms
+    /// (default `true`; zero-cost when modules do not mention `tsover`/`gpu`).
+    #[serde(default)]
+    pub ext_syntax: Option<bool>,
+    /// Enable static asset import resolution & in-memory pre-baking (`svg`/`png`/`sprite`).
+    #[serde(default)]
+    pub assets: Option<bool>,
+    /// Pixel density multiplier for SVG rasterization and `@Nx` asset siblings (default `1`).
+    #[serde(default)]
+    pub asset_density: Option<u32>,
     /// JSX transform mode (`"preserve"`, `"react-jsx"`, `"react"`, or `"solid"`).
     #[serde(default)]
     pub jsx: Option<String>,
@@ -143,11 +157,24 @@ pub struct JsBundleRequest {
     pub return_code: Option<bool>,
 }
 
+/// Baked or referenced static asset returned by `bundle_js`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BakedAsset {
+    pub id: String,
+    pub kind: String,
+    pub file: String,
+    pub ext: String,
+    pub derived_from: String,
+    pub pixels: (u32, u32),
+    pub bytes: Vec<u8>,
+}
+
 /// Result of `bundle_js`.
 pub struct BundleOutput {
     pub code: String,
     pub map: Option<String>,
     pub extra_chunks: Vec<EmittedChunk>,
+    pub assets: Vec<BakedAsset>,
     pub stats: OptimizeStats,
     pub warnings: Vec<String>,
 }
@@ -321,7 +348,8 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
     }
     let run_mbt_opt = req.optimize_mbt_js.unwrap_or(true);
 
-    let use_vfs = req.files.as_ref().is_some_and(|m| !m.is_empty());
+    let use_vfs = req.files.as_ref().is_some_and(|m| !m.is_empty())
+        || req.binary_files.as_ref().is_some_and(|m| !m.is_empty());
     let memory_only = req.memory_only.unwrap_or(use_vfs);
 
     let raw_entry = Path::new(&req.entry);
@@ -424,6 +452,52 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         }
     }
 
+    let enable_assets = req.assets.unwrap_or(false);
+    let enable_ext_syntax = req.ext_syntax.unwrap_or(true);
+    let shared_store = if use_vfs || enable_assets {
+        let store = if use_vfs && memory_only {
+            SharedFs::default()
+        } else {
+            SharedFs::with_loader(Arc::new(OsDiskLoader))
+        };
+        if let Some(virtual_files) = &req.files {
+            for (k, v) in virtual_files {
+                let p = Path::new(k);
+                let full = if p.is_absolute() {
+                    normalize_vfs_path(p)
+                } else {
+                    normalize_vfs_path(&cwd.join(p))
+                };
+                store.insert_text(&full.to_string_lossy(), v.clone());
+            }
+        }
+        #[cfg(feature = "asset-bake")]
+        if let Some(bin_files) = &req.binary_files {
+            for (k, b64) in bin_files {
+                let bytes = super::assets::base64_decode(b64)
+                    .map_err(|e| format!("js bundle: binary_files['{k}']: {e}"))?;
+                let p = Path::new(k);
+                let full = if p.is_absolute() {
+                    normalize_vfs_path(p)
+                } else {
+                    normalize_vfs_path(&cwd.join(p))
+                };
+                store.insert_bytes(&full.to_string_lossy(), bytes);
+            }
+        }
+        Some(store)
+    } else {
+        None
+    };
+
+    let plugin_diags: super::ext_syntax::PluginDiagnostics = Arc::new(Mutex::new(Default::default()));
+    #[cfg(feature = "asset-bake")]
+    let asset_records: Option<Arc<super::assets::Assets>> = if enable_assets {
+        Some(Arc::new(super::assets::Assets::default()))
+    } else {
+        None
+    };
+
     let stats = Arc::new(Mutex::new(OptimizeStats::default()));
     let safe_core_fields = Arc::new(Mutex::new(Vec::<String>::new()));
     let mut plugins: Vec<SharedPluginable> = Vec::new();
@@ -433,6 +507,24 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
             cwd: cwd.clone(),
         }));
     }
+    #[cfg(feature = "ts-ext")]
+    if enable_ext_syntax {
+        plugins.push(Plugin::new_shared(super::ext_syntax::ExtSyntaxPlugin {
+            diagnostics: Arc::clone(&plugin_diags),
+        }));
+    }
+    #[cfg(feature = "asset-bake")]
+    if let (Some(assets_handle), Some(store)) = (&asset_records, &shared_store) {
+        plugins.push(Plugin::new_shared(super::assets::AssetPlugin {
+            store: store.clone(),
+            root: cwd.to_string_lossy().into_owned(),
+            density: req.asset_density.unwrap_or(1).max(1),
+            assets: Arc::clone(assets_handle),
+            bakes: Arc::new(super::assets::Bakes::default()),
+            diagnostics: Arc::clone(&plugin_diags),
+        }));
+    }
+    let _ = enable_ext_syntax;
     #[cfg(feature = "ts-solid")]
     if req
         .jsx
@@ -519,21 +611,18 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
     })
     .map_err(|err| format!("js bundle: init failed: {err:?}"))?;
 
-    let output = if let Some(virtual_files) = req.files.as_ref().filter(|m| !m.is_empty()) {
-        let store = if memory_only {
-            SharedFs::default()
-        } else {
-            SharedFs::with_loader(Arc::new(OsDiskLoader))
-        };
-        for (k, v) in virtual_files {
-            let p = Path::new(k);
-            let full = if p.is_absolute() {
-                normalize_vfs_path(p)
-            } else {
-                normalize_vfs_path(&cwd.join(p))
-            };
-            store.insert_text(&full.to_string_lossy(), v.clone());
+    let format_bundle_errors = |errors: rolldown_error::BatchedBuildDiagnostic| -> String {
+        let mut lines: Vec<String> = Vec::new();
+        if let Ok(msgs) = plugin_diags.lock() {
+            lines.extend(msgs.errors.iter().cloned());
         }
+        if lines.is_empty() {
+            lines.extend(errors.iter().map(|e| format!("js bundle: {e}")));
+        }
+        lines.join("\n")
+    };
+
+    let output = if let Some(store) = shared_store {
         let resolver = Arc::new(Resolver::new(
             store.clone(),
             cwd,
@@ -544,26 +633,14 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         let bundle = factory.create_bundle_with_fs(store, resolver);
         tokio_runtime()?
             .block_on(async move { Box::pin(bundle.generate()).await })
-            .map_err(|errors| {
-                errors
-                    .iter()
-                    .map(|e| format!("js bundle: {e}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })?
+            .map_err(format_bundle_errors)?
     } else {
         let bundle = factory
             .create_bundle(BundleMode::FullBuild, None)
             .map_err(|err| format!("js bundle: create_bundle failed: {err:?}"))?;
         tokio_runtime()?
             .block_on(async move { Box::pin(bundle.generate()).await })
-            .map_err(|errors| {
-                errors
-                    .iter()
-                    .map(|e| format!("js bundle: {e}"))
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })?
+            .map_err(format_bundle_errors)?
     };
 
     // For Hermes/Script targets, unresolved imports are fatal (no runtime module loader).
@@ -579,7 +656,7 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         }
     }
 
-    let warnings: Vec<String> = output
+    let mut warnings: Vec<String> = output
         .warnings
         .iter()
         .map(|w| format!("{w}"))
@@ -782,10 +859,35 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         }
     }
 
+    #[cfg(feature = "asset-bake")]
+    let baked_assets: Vec<BakedAsset> = asset_records
+        .map(|h| {
+            h.records()
+                .into_iter()
+                .map(|a| BakedAsset {
+                    id: a.id,
+                    kind: a.kind,
+                    file: a.file,
+                    ext: a.ext,
+                    derived_from: a.derived_from,
+                    pixels: a.pixels,
+                    bytes: a.bytes,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    #[cfg(not(feature = "asset-bake"))]
+    let baked_assets: Vec<BakedAsset> = Vec::new();
+
+    if let Ok(msgs) = plugin_diags.lock() {
+        warnings.extend(msgs.warnings.iter().cloned());
+    }
+
     Ok(BundleOutput {
         code: final_code,
         map: final_map,
         extra_chunks,
+        assets: baked_assets,
         stats: final_stats,
         warnings,
     })

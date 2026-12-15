@@ -148,6 +148,9 @@ pub(all) struct JsSection {
   jsx_module : String
   jsx_generate : String
   node_builtins_external : Bool?
+  ext_syntax : Bool?
+  assets : Bool
+  asset_density : Int32
   hermes_bytecode : Bool
   hermesc : String
   hermes_bin : String
@@ -833,7 +836,8 @@ fn parse_js_section(
   check_allowed_keys("js", tbl, [
     "bundler", "optimize", "minify", "sourcemap", "blit_checked", "bigint_const_hoist",
     "mangle_internal_props", "format", "external", "alias", "define", "jsx", "jsx_module",
-    "jsx_generate", "node_builtins_external", "hermes_bytecode", "hermesc",
+    "jsx_generate", "node_builtins_external", "ext_syntax", "assets",
+    "asset_density", "hermes_bytecode", "hermesc",
     "hermes_bin", "bun_bytecode", "bun_bin", "workerd_compat_date", "workerd_nodejs_compat",
     "workerd_port",
   ])
@@ -883,6 +887,9 @@ fn parse_js_section(
     node_builtins_external: get_opt_bool_option(
       "js", tbl, "node_builtins_external",
     ),
+    ext_syntax: get_opt_bool_option("js", tbl, "ext_syntax"),
+    assets: get_opt_bool("js", tbl, "assets", false),
+    asset_density: get_opt_int("js", tbl, "asset_density", 1),
     hermes_bytecode: get_opt_bool("js", tbl, "hermes_bytecode", true),
     hermesc: get_opt_str("js", tbl, "hermesc", ""),
     hermes_bin: get_opt_str("js", tbl, "hermes_bin", ""),

@@ -9,8 +9,10 @@ name = "xtool_core"
 crate-type = ["staticlib"]
 
 [features]
-default = ["js-bundler", "ts-solid"]
+default = ["js-bundler", "ts-solid", "ts-ext", "asset-bake"]
 ts-solid = ["js-bundler", "dep:solid-jsx", "dep:rolldown_ecmascript"]
+ts-ext = ["js-bundler", "dep:ts_ext_typegpu"]
+asset-bake = ["js-bundler", "dep:ttf-parser"]
 js-bundler = [
     "dep:anyhow",
     "dep:oxc_allocator",
@@ -75,6 +77,8 @@ solid-jsx = { path = "../vendor/solid-jsx", optional = true }
 string_wizard = { version = "1.5.0", optional = true }
 tar = "0.4"
 tokio = { version = "1.52.3", features = ["rt", "rt-multi-thread"], optional = true }
+ts_ext_typegpu = { path = "../vendor/tsrs/crates/ts_ext_typegpu", optional = true }
+ttf-parser = { version = "0.25", optional = true }
 x509-certificate = "0.24"
 xml-rs = "0.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }

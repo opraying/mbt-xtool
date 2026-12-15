@@ -18,6 +18,9 @@ pub(all) struct JsBuildOptions {
   jsx_module : String
   jsx_generate : String
   node_builtins_external : Bool?
+  ext_syntax : Bool?
+  assets : Bool
+  asset_density : Int32
 }
 
 ///|
@@ -39,6 +42,9 @@ pub fn JsBuildOptions::default(release~ : Bool = false) -> JsBuildOptions {
     jsx_module: "",
     jsx_generate: "",
     node_builtins_external: None,
+    ext_syntax: None,
+    assets: false,
+    asset_density: 1,
   }
 }
 
@@ -60,6 +66,9 @@ pub fn JsBuildOptions::new(
   jsx_module~ : String = "",
   jsx_generate~ : String = "",
   node_builtins_external~ : Bool? = None,
+  ext_syntax~ : Bool? = None,
+  assets~ : Bool = false,
+  asset_density~ : Int32 = 1,
 ) -> JsBuildOptions {
   {
     bundler,
@@ -78,6 +87,9 @@ pub fn JsBuildOptions::new(
     jsx_module,
     jsx_generate,
     node_builtins_external,
+    ext_syntax,
+    assets,
+    asset_density,
   }
 }
 
@@ -164,6 +176,15 @@ pub fn run_js_pipeline_full(
     }
     if opts.node_builtins_external is Some(nbe) {
       fields["node_builtins_external"] = Json::boolean(nbe)
+    }
+    if opts.ext_syntax is Some(es) {
+      fields["ext_syntax"] = Json::boolean(es)
+    }
+    if opts.assets {
+      fields["assets"] = Json::boolean(true)
+      if opts.asset_density > 1 {
+        fields["asset_density"] = Json::number(opts.asset_density.to_double())
+      }
     }
     if !opts.defines.is_empty() {
       let def_obj : Map[String, Json] = Map([])

@@ -1,0 +1,31 @@
+[package]
+name = "tsrs_binder"
+version = "7.1.0-beta.tsrs2"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = true
+categories.workspace = true
+keywords.workspace = true
+repository.workspace = true
+readme.workspace = true
+include = ["/src", "/build.rs", "/LICENSE", "/NOTICE"]
+description = "TypeScript symbol binding for tsrs"
+
+[lints]
+workspace = true
+
+[dependencies]
+tsrs_core.workspace = true
+tsrs_diagnostics.workspace = true
+tsrs_ast.workspace = true
+tsrs_scanner.workspace = true
+rustc-hash.workspace = true
+bitflags.workspace = true
+
+[dev-dependencies]
+tsrs_parser.workspace = true
+
+[lib]
+test = false
+doctest = false

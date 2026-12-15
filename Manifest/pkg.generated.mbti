@@ -171,6 +171,9 @@ pub(all) struct JsSection {
   jsx_module : String
   jsx_generate : String
   node_builtins_external : Bool?
+  ext_syntax : Bool?
+  assets : Bool
+  asset_density : Int32
   hermes_bytecode : Bool
   hermesc : String
   hermes_bin : String

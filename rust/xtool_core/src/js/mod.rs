@@ -1,11 +1,17 @@
 //! C ABI entrypoints for the Oxc + Rolldown JS/Web toolchain inside `xtool_core`.
 
+#[cfg(feature = "asset-bake")]
+mod assets;
+#[cfg(feature = "asset-bake")]
+mod bake;
 #[cfg(feature = "js-bundler")]
 mod bigint_num;
 #[cfg(feature = "js-bundler")]
 mod bundle;
 #[cfg(feature = "js-bundler")]
 mod ctor_factory;
+#[cfg(feature = "js-bundler")]
+mod ext_syntax;
 #[cfg(feature = "js-bundler")]
 mod icf;
 #[cfg(feature = "js-bundler")]
@@ -43,6 +49,9 @@ use optimize::{optimize_source, JsPassOptions, JsRuntime, OptimizeStats, Resolve
 struct JsCapabilitiesResp {
     ok: bool,
     js_bundler: bool,
+    ts_solid: bool,
+    ts_ext: bool,
+    asset_bake: bool,
     oxc_version: &'static str,
     rolldown_version: &'static str,
     runtimes: &'static [&'static str],
@@ -57,6 +66,9 @@ pub extern "C" fn xtool_js_capabilities(out_len: *mut usize) -> *mut u8 {
         let resp = JsCapabilitiesResp {
             ok: true,
             js_bundler: true,
+            ts_solid: cfg!(feature = "ts-solid"),
+            ts_ext: cfg!(feature = "ts-ext"),
+            asset_bake: cfg!(feature = "asset-bake"),
             oxc_version: "0.162.0",
             rolldown_version: "1.5.0",
             runtimes: &["web", "workerd", "node", "bun", "hermes", "tsn"],
@@ -84,6 +96,9 @@ pub extern "C" fn xtool_js_capabilities(out_len: *mut usize) -> *mut u8 {
         let resp = JsCapabilitiesResp {
             ok: false,
             js_bundler: false,
+            ts_solid: false,
+            ts_ext: false,
+            asset_bake: false,
             oxc_version: "",
             rolldown_version: "",
             runtimes: &[],
@@ -258,6 +273,21 @@ struct JsBundleChunkResp {
 
 #[cfg(feature = "js-bundler")]
 #[derive(Serialize)]
+struct JsBakedAssetResp {
+    id: String,
+    kind: String,
+    file: String,
+    ext: String,
+    derived_from: String,
+    width: u32,
+    height: u32,
+    bytes_len: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    bytes_base64: Option<String>,
+}
+
+#[cfg(feature = "js-bundler")]
+#[derive(Serialize)]
 struct JsBundleResp {
     ok: bool,
     bytes: usize,
@@ -271,6 +301,8 @@ struct JsBundleResp {
     map: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chunks: Vec<JsBundleChunkResp>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    assets: Vec<JsBakedAssetResp>,
     stats: OptimizeStats,
     warnings: Vec<String>,
 }
@@ -349,6 +381,30 @@ pub extern "C" fn xtool_js_bundle(
                 None
             };
 
+            let asset_resps: Vec<JsBakedAssetResp> = out
+                .assets
+                .into_iter()
+                .map(|a| {
+                    let bytes_len = a.bytes.len();
+                    #[cfg(feature = "asset-bake")]
+                    let bytes_base64 =
+                        (!a.bytes.is_empty()).then(|| assets::base64_encode(&a.bytes));
+                    #[cfg(not(feature = "asset-bake"))]
+                    let bytes_base64 = None;
+                    JsBakedAssetResp {
+                        id: a.id,
+                        kind: a.kind,
+                        file: a.file,
+                        ext: a.ext,
+                        derived_from: a.derived_from,
+                        width: a.pixels.0,
+                        height: a.pixels.1,
+                        bytes_len,
+                        bytes_base64,
+                    }
+                })
+                .collect();
+
             let include_code = req.return_code.unwrap_or(req.output_path.is_none());
             return_json(
                 &JsBundleResp {
@@ -363,6 +419,7 @@ pub extern "C" fn xtool_js_bundle(
                         None
                     },
                     chunks: chunk_resps,
+                    assets: asset_resps,
                     stats: out.stats,
                     warnings: out.warnings,
                 },
@@ -1001,6 +1058,7 @@ function f(bare) {
             optimize_mbt_js: Some(true),
             passes: None,
             return_code: Some(true),
+            ..Default::default()
         };
         let out = bundle_js(&req).expect("in-memory TS bundle");
         assert!(
@@ -1065,5 +1123,138 @@ function f(bare) {
         assert!(out.code.contains("createElement(\"view\")"), "{}", out.code);
         assert!(out.code.contains("createComponent("), "{}", out.code);
         assert!(!out.code.contains("<view"), "JSX must be lowered: {}", out.code);
+
+        // Also test DOM mode (`solid-js/web` template generation)
+        let mut dom_files = std::collections::BTreeMap::new();
+        dom_files.insert(
+            "/app/dom-rt.ts".to_owned(),
+            "export function template(html: string) { return () => html; }\n\
+             export function insert(el: any, v: any) { return [el, v]; }\n"
+                .to_owned(),
+        );
+        dom_files.insert(
+            "/app/DomApp.tsx".to_owned(),
+            "export function view(msg: string) { return <div class=\"card\">{msg}</div>; }\n"
+                .to_owned(),
+        );
+        let mut dom_alias = std::collections::BTreeMap::new();
+        dom_alias.insert("solid-js/web".to_owned(), "/app/dom-rt.ts".to_owned());
+        let dom_req = JsBundleRequest {
+            entry: "/app/DomApp.tsx".to_owned(),
+            cwd: Some("/app".to_owned()),
+            runtime: Some("web".to_owned()),
+            profile: Some("debug".to_owned()),
+            format: Some("esm".to_owned()),
+            minify: Some(false),
+            sourcemap: Some(false),
+            alias: Some(dom_alias),
+            files: Some(dom_files),
+            memory_only: Some(true),
+            jsx: Some("solid".to_owned()),
+            jsx_generate: Some("dom".to_owned()),
+            optimize_mbt_js: Some(false),
+            return_code: Some(true),
+            ..Default::default()
+        };
+        let dom_out = bundle_js(&dom_req).expect("solid tsx dom bundle");
+        assert!(dom_out.code.contains("<div class=card>"), "{}", dom_out.code);
+        assert!(dom_out.code.contains("template("), "{}", dom_out.code);
+    }
+
+    #[cfg(feature = "ts-ext")]
+    #[test]
+    fn bundles_in_memory_tsover_and_typegpu() {
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "/app/tgpu.ts".to_owned(),
+            "export default { '~unstable': { fn: (f: any) => f } };\n\
+             export function $internal(fn: any, meta: any) { fn.__meta = meta; return fn; }\n"
+                .to_owned(),
+        );
+        files.insert(
+            "/app/shader.ts".to_owned(),
+            "\"use tsover\";\n\
+             export function addVec(a: any, b: any) { return a + b; }\n\
+             export const shade = (x: number) => {\n\
+               'use gpu';\n\
+               return x * 2;\n\
+             };\n"
+                .to_owned(),
+        );
+        let mut alias = std::collections::BTreeMap::new();
+        alias.insert("typegpu".to_owned(), "/app/tgpu.ts".to_owned());
+        let req = JsBundleRequest {
+            entry: "/app/shader.ts".to_owned(),
+            cwd: Some("/app".to_owned()),
+            runtime: Some("web".to_owned()),
+            profile: Some("debug".to_owned()),
+            format: Some("esm".to_owned()),
+            minify: Some(false),
+            sourcemap: Some(false),
+            alias: Some(alias),
+            files: Some(files),
+            memory_only: Some(true),
+            ext_syntax: Some(true),
+            optimize_mbt_js: Some(false),
+            return_code: Some(true),
+            ..Default::default()
+        };
+        let out = bundle_js(&req).expect("tsover + typegpu bundle");
+        assert!(
+            out.code.contains("add") || out.code.contains("tsover"),
+            "expected tsover operator rewrite: {}",
+            out.code
+        );
+        assert!(
+            out.code.contains("__TYPEGPU_META__") || out.code.contains("ast"),
+            "expected TypeGPU metadata wrapping: {}",
+            out.code
+        );
+    }
+
+    #[cfg(feature = "asset-bake")]
+    #[test]
+    fn bundles_in_memory_svg_asset_bake() {
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "/app/icon.svg".to_owned(),
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"16\" height=\"16\">\
+             <rect width=\"16\" height=\"16\" fill=\"#ff0000\"/></svg>"
+                .to_owned(),
+        );
+        files.insert(
+            "/app/main.ts".to_owned(),
+            "import icon from './icon.svg' with { type: 'image' };\n\
+             export function getIcon() { return icon; }\n"
+                .to_owned(),
+        );
+        let req = JsBundleRequest {
+            entry: "/app/main.ts".to_owned(),
+            cwd: Some("/app".to_owned()),
+            runtime: Some("hermes".to_owned()),
+            profile: Some("debug".to_owned()),
+            format: Some("esm".to_owned()),
+            minify: Some(false),
+            sourcemap: Some(false),
+            files: Some(files),
+            memory_only: Some(true),
+            assets: Some(true),
+            asset_density: Some(2),
+            optimize_mbt_js: Some(false),
+            return_code: Some(true),
+            ..Default::default()
+        };
+        let out = bundle_js(&req).expect("in-memory svg asset bake bundle");
+        assert!(out.code.contains("kind: \"bundled\""), "{}", out.code);
+        assert!(out.code.contains("icon.svg"), "{}", out.code);
+        assert!(!out.code.contains(" with "), "import attribute must be stripped: {}", out.code);
+        assert_eq!(out.assets.len(), 1, "expected 1 baked asset");
+        let icon = &out.assets[0];
+        assert_eq!(icon.id, "icon.svg");
+        assert_eq!(icon.kind, "image");
+        assert_eq!(icon.ext, "img");
+        assert_eq!(icon.derived_from, "svg@2x");
+        assert_eq!(icon.pixels, (32, 32));
+        assert!(!icon.bytes.is_empty(), "expected baked IMG payload bytes");
     }
 }
