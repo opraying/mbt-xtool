@@ -1418,6 +1418,31 @@ test "pack_web, pack_workerd, pack_node, pack_bun, and pack_hermes run Oxc + Rol
   assert_true(wrangler.contains("main = \"worker.mjs\""))
   assert_true(wrangler.contains("nodejs_compat"))
 
+  // 2b. Cloudflare workerd with entry.mjs wrapper auto-merged into single worker.mjs
+  @CoreFfi.fs_write_text(
+    "\{base}/worker.js",
+    "globalThis.__mbt_cf_fetch = async () => 'ssr-ok';\n",
+  )
+  @CoreFfi.fs_write_text(
+    "\{base}/worker_entry.mjs",
+    "import './worker.js';\nexport default { async fetch(req) { return globalThis.__mbt_cf_fetch(req); } };\n",
+  )
+  let w_wrap = @Pack.pack_workerd(
+    @Pack.JsRuntimePackSpec::new(
+      app_name="WrappedWorker",
+      slug="wrappedworker",
+      entry_path="\{base}/worker.js",
+      entry_wrapper=Some("\{base}/worker_entry.mjs"),
+      project_dir=base,
+      out_dir="\{base}/out_workerd_wrap",
+      js_opts=@Pack.JsBuildOptions::default(release=true),
+    ),
+  )
+  let w_wrap_js = @CoreFfi.fs_read_text(w_wrap.artifact_path)
+  assert_true(w_wrap_js.contains("__mbt_cf_fetch"))
+  assert_true(w_wrap_js.contains("export"))
+  assert_false(@CoreFfi.fs_is_dir("\{base}/out_workerd_wrap/.mx_workerd_stage"))
+
   // 3. Node (ESM + package.json)
   let n_out = @Pack.pack_node(
     @Pack.JsRuntimePackSpec::new(

@@ -210,6 +210,7 @@ pub(all) struct JsRuntimePackSpec {
   app_name : String
   slug : String
   entry_path : String
+  entry_wrapper : String?
   project_dir : String
   out_dir : String
   format : String
@@ -228,6 +229,7 @@ pub fn JsRuntimePackSpec::new(
   project_dir~ : String,
   out_dir~ : String,
   slug~ : String = "",
+  entry_wrapper~ : String? = None,
   format~ : String = "",
   js_opts~ : JsBuildOptions = JsBuildOptions::default(),
   assets~ : Array[(String, String)] = [],
@@ -245,6 +247,7 @@ pub fn JsRuntimePackSpec::new(
     app_name,
     slug: resolved_slug,
     entry_path,
+    entry_wrapper,
     project_dir,
     out_dir,
     format,
@@ -343,9 +346,48 @@ pub fn pack_workerd(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
       spec.js_opts.format
     },
   }
+  // If a Cloudflare Worker wrapper (e.g. `<entry.workerd>/entry.mjs` importing `./worker.js`)
+  // is present, stage the wrapper next to the compiled JS artifact so Rolldown bundles both
+  // into a single self-contained `worker.mjs`.
+  let mut stage_dir : String? = None
+  let mut bundle_entry = spec.entry_path
+  let mut bundle_cwd = spec.project_dir
+  if spec.entry_wrapper is Some(wrap_src) &&
+    !wrap_src.trim().is_empty() &&
+    wrap_src != spec.entry_path &&
+    (@CoreFfi.fs_is_file(wrap_src) catch { _ => false }) {
+    let sdir = join_path(spec.out_dir, ".mx_workerd_stage")
+    @CoreFfi.fs_remove_all(sdir) catch {
+      _ => ()
+    }
+    @CoreFfi.fs_mkdir_all(sdir) catch {
+      err => raise PackError("mkdir workerd stage '\{sdir}': \{err}")
+    }
+    let staged_wrap = join_path(sdir, "entry.mjs")
+    let entry_base = match
+      spec.entry_path.replace_all(old="\\", new="/").rev_find("/") {
+      Some(idx) => spec.entry_path[idx + 1:].to_owned()
+      None => spec.entry_path
+    }
+    let staged_mod = join_path(sdir, entry_base)
+    @CoreFfi.fs_copy_file(wrap_src, staged_wrap, mode=420) catch {
+      err => raise PackError("copy workerd wrapper '\{wrap_src}': \{err}")
+    }
+    @CoreFfi.fs_copy_file(spec.entry_path, staged_mod, mode=420) catch {
+      err => raise PackError("copy workerd module '\{spec.entry_path}': \{err}")
+    }
+    stage_dir = Some(sdir)
+    bundle_entry = staged_wrap
+    bundle_cwd = sdir
+  }
+  defer (if stage_dir is Some(sdir) {
+    @CoreFfi.fs_remove_all(sdir) catch {
+      _ => ()
+    }
+  })
   let _ = run_js_pipeline(
-    spec.entry_path,
-    spec.project_dir,
+    bundle_entry,
+    bundle_cwd,
     worker_js,
     Some(map_path),
     "workerd",

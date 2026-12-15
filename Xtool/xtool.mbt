@@ -1949,10 +1949,49 @@ pub async fn XtoolContext::pack(
         external=self.manifest.js.external,
         defines=self.manifest.js.defines,
       )
+      let entry_wrapper : String? = if target == Workerd {
+        match @Manifest.resolve_entry_pkg(self.manifest, "workerd") {
+          Some(entry_dir) => {
+            let norm = entry_dir.replace_all(old="\\", new="/")
+            let is_js_file = norm.has_suffix(".js") ||
+              norm.has_suffix(".mjs") ||
+              norm.has_suffix(".cjs") ||
+              norm.has_suffix(".ts") ||
+              norm.has_suffix(".tsx")
+            let already_wrapper = norm == "entry.mjs" ||
+              norm.has_suffix("/entry.mjs")
+            if already_wrapper {
+              None
+            } else {
+              let search_dir = if is_js_file {
+                match norm.rev_find("/") {
+                  Some(idx) => norm[:idx].to_owned()
+                  None => "."
+                }
+              } else {
+                norm
+              }
+              let cand = join_path(
+                join_path(self.project_dir, search_dir),
+                "entry.mjs",
+              )
+              if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+                Some(cand)
+              } else {
+                None
+              }
+            }
+          }
+          None => None
+        }
+      } else {
+        None
+      }
       let spec = @Pack.JsRuntimePackSpec::new(
         app_name=self.manifest.app.name,
         slug=self.manifest.app.slug,
         entry_path=bres.artifact_path,
+        entry_wrapper~,
         project_dir=self.project_dir,
         out_dir=join_path(self.out_dir, tid),
         format=fmt_override,

@@ -244,6 +244,7 @@ pub(all) struct JsRuntimePackSpec {
   app_name : String
   slug : String
   entry_path : String
+  entry_wrapper : String?
   project_dir : String
   out_dir : String
   format : String
@@ -254,7 +255,7 @@ pub(all) struct JsRuntimePackSpec {
   workerd_compat_date : String
   workerd_nodejs_compat : Bool
 }
-pub fn JsRuntimePackSpec::new(app_name~ : String, entry_path~ : String, project_dir~ : String, out_dir~ : String, slug? : String, format? : String, js_opts? : JsBuildOptions, assets? : Array[(String, String)], hermes_bytecode? : Bool, hermesc_bin? : String, workerd_compat_date? : String, workerd_nodejs_compat? : Bool) -> Self
+pub fn JsRuntimePackSpec::new(app_name~ : String, entry_path~ : String, project_dir~ : String, out_dir~ : String, slug? : String, entry_wrapper? : String?, format? : String, js_opts? : JsBuildOptions, assets? : Array[(String, String)], hermes_bytecode? : Bool, hermesc_bin? : String, workerd_compat_date? : String, workerd_nodejs_compat? : Bool) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct LinuxPackSpec {
