@@ -299,9 +299,11 @@ pub async fn XtoolContext::build(
   self : XtoolContext,
   target : @Shim.TargetTriple,
   release~ : Bool = false,
+  opt_size~ : Bool = false,
   stub_libs~ : Array[String] = [],
   quiet~ : Bool = false,
 ) -> @Build.BuildResult raise XtoolError {
+  let effective_release = release || opt_size
   let family = @Shim.target_family(target)
   let entry_pkg = match @Manifest.resolve_entry_pkg(self.manifest, family) {
     Some(p) => p
@@ -332,7 +334,8 @@ pub async fn XtoolContext::build(
     project_dir=self.project_dir,
     entry_pkg~,
     target~,
-    release~,
+    release=effective_release,
+    opt_size~,
     min_os~,
     min_glibc=self.manifest.linux.min_glibc,
     android_min_sdk=self.manifest.android.min_sdk,
@@ -511,16 +514,391 @@ fn resolve_holt_prebuilt_binary(raw_path : String, slug : String) -> String {
 }
 
 ///|
+async fn run_tool_quiet(
+  cmd : String,
+  args : Array[String],
+  cwd? : String,
+  extra_env? : Map[String, String],
+) -> (Int32, String) noraise {
+  let res = match (cwd, extra_env) {
+    (Some(c), Some(env)) =>
+      @process.run(
+        cmd,
+        args[:],
+        cwd=c,
+        extra_env=env,
+        stdin=@process.Empty,
+        stdout=@process.Collect,
+        stderr=@process.Collect,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => return (-1, "\{err}")
+      }
+    (Some(c), None) =>
+      @process.run(
+        cmd,
+        args[:],
+        cwd=c,
+        stdin=@process.Empty,
+        stdout=@process.Collect,
+        stderr=@process.Collect,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => return (-1, "\{err}")
+      }
+    (None, Some(env)) =>
+      @process.run(
+        cmd,
+        args[:],
+        extra_env=env,
+        stdin=@process.Empty,
+        stdout=@process.Collect,
+        stderr=@process.Collect,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => return (-1, "\{err}")
+      }
+    (None, None) =>
+      @process.run(
+        cmd,
+        args[:],
+        stdin=@process.Empty,
+        stdout=@process.Collect,
+        stderr=@process.Collect,
+        accepted_exit_code=_ => true,
+      ) catch {
+        err => return (-1, "\{err}")
+      }
+  }
+  let stderr = res.stderr_text() catch { _ => "" }
+  (res.exit_code, stderr)
+}
+
+///|
+/// Extracts sidecar debug symbols into `<out_dir>/<tid>/symbols/` and strips a staged copy
+/// of `binary_path` when `should_strip` is true. Never mutates the original `_build` artifact.
+async fn prepare_pack_binary(
+  binary_path : String,
+  target : @Shim.TargetTriple,
+  slug : String,
+  out_dir : String,
+  should_strip : Bool,
+) -> (String, String?) noraise {
+  if !should_strip || binary_path.is_empty() {
+    return (binary_path, None)
+  }
+  match target {
+    Web | WindowsX86_64 | WindowsArm64 => return (binary_path, None)
+    _ => ()
+  }
+  let tid = @Shim.target_id(target)
+  let target_out = join_path(out_dir, tid)
+  let symbols_dir = join_path(target_out, "symbols")
+  @CoreFfi.fs_mkdir_all(symbols_dir) catch {
+    _ => return (binary_path, None)
+  }
+  let staged = join_path(target_out, ".pack_bin_\{slug}")
+  @CoreFfi.fs_remove_all(staged) catch {
+    _ => ()
+  }
+  @CoreFfi.fs_copy_file(binary_path, staged, mode=493) catch {
+    _ => return (binary_path, None)
+  }
+  match target {
+    MacosArm64 | MacosX86_64 | IosArm64 | IosSimArm64 => {
+      let dsym_out = join_path(symbols_dir, "\{slug}.dSYM")
+      @CoreFfi.fs_remove_all(dsym_out) catch {
+        _ => ()
+      }
+      if resolve_exe_in_path("dsymutil") is Some(dsym_bin) {
+        let _ = run_tool_quiet(dsym_bin, [binary_path, "-o", dsym_out])
+      }
+      if @async.platform is MacOS {
+        let strip_bin = resolve_exe_in_path("strip").unwrap_or("/usr/bin/strip")
+        let _ = run_tool_quiet(strip_bin, ["-x", staged])
+      } else if (@Build.discover_llvm_bin("llvm-strip") catch { _ => None })
+        is Some(lstrip) {
+        let _ = run_tool_quiet(lstrip, ["--strip-unneeded", staged])
+      }
+      (staged, Some(staged))
+    }
+    LinuxX86_64 | LinuxArm64 => {
+      let sym_out = join_path(symbols_dir, "\{slug}.debug")
+      @CoreFfi.fs_copy_file(binary_path, sym_out, mode=420) catch {
+        _ => ()
+      }
+      match (@Build.discover_llvm_bin("llvm-strip") catch { _ => None }) {
+        Some(lstrip) => {
+          let _ = run_tool_quiet(lstrip, ["--strip-unneeded", staged])
+        }
+        None =>
+          if resolve_exe_in_path("strip") is Some(sbin) {
+            let _ = run_tool_quiet(sbin, ["--strip-unneeded", staged])
+          }
+      }
+      (staged, Some(staged))
+    }
+    AndroidArm64 | AndroidX86_64 => {
+      let lib_slug = slug.replace_all(old="-", new="_")
+      let sym_out = join_path(symbols_dir, "lib\{lib_slug}.unstripped.so")
+      @CoreFfi.fs_copy_file(binary_path, sym_out, mode=420) catch {
+        _ => ()
+      }
+      let strip_bin : String? = match
+        (@Build.discover_android_ndk(26) catch { _ => None }) {
+        Some((ndk_cc, _, _)) => {
+          let norm = ndk_cc.replace_all(old="\\", new="/")
+          let cand = match norm.rev_find("/") {
+            Some(i) =>
+              join_path(
+                norm.clamped_view(start=0, end=i).to_owned(),
+                "llvm-strip",
+              )
+            None => ""
+          }
+          if !cand.is_empty() && (@fs.exists(cand) catch { _ => false }) {
+            Some(cand)
+          } else {
+            @Build.discover_llvm_bin("llvm-strip") catch {
+              _ => None
+            }
+          }
+        }
+        None => @Build.discover_llvm_bin("llvm-strip") catch { _ => None }
+      }
+      if strip_bin is Some(sb) {
+        let _ = run_tool_quiet(sb, ["--strip-unneeded", staged])
+      }
+      (staged, Some(staged))
+    }
+    _ => (binary_path, None)
+  }
+}
+
+///|
+fn collect_files_with_ext(
+  dir : String,
+  ext : String,
+  out : Array[String],
+) -> Unit {
+  let items = @CoreFfi.fs_list_dir(dir) catch { _ => return }
+  items.sort()
+  for name in items {
+    let full = join_path(dir, name)
+    let is_dir = @CoreFfi.fs_is_dir(full) catch { _ => false }
+    if is_dir {
+      collect_files_with_ext(full, ext, out)
+    } else if name.has_suffix(ext) {
+      out.push(full)
+    }
+  }
+}
+
+///|
+async fn discover_mbt_jni_dir(project_dir : String) -> String? noraise {
+  let cands : Array[String] = [
+    join_path(project_dir, ".mooncakes/opraying/jni"),
+    join_path(project_dir, "../mbt-jni"),
+    join_path(project_dir, "../../mbt-jni"),
+    join_path(project_dir, "../../../mbt-jni"),
+    join_path(project_dir, "../../github/mbt-jni"),
+  ]
+  if (@Build.resolve_moon_work(project_dir) catch { _ => None }) is Some(mw) {
+    let mw_txt = @fs.read_text(mw) catch { _ => "" }
+    let mw_dir = {
+      let norm = mw.replace_all(old="\\", new="/")
+      match norm.rev_find("/") {
+        Some(i) => norm.clamped_view(start=0, end=i).to_owned()
+        None => "."
+      }
+    }
+    cands.push(join_path(mw_dir, ".mooncakes/opraying/jni"))
+    for raw in mw_txt.split("\n") {
+      let line = raw.trim().to_owned()
+      if line.contains("mbt-jni") && line.contains("\"") {
+        match line.find("\"") {
+          Some(s) => {
+            let rest = line
+              .clamped_view(start=s + 1, end=line.length())
+              .to_owned()
+            if rest.find("\"") is Some(e) {
+              let rel = rest.clamped_view(start=0, end=e).to_owned()
+              let abs = if is_abs_path(rel) {
+                rel
+              } else {
+                join_path(mw_dir, rel)
+              }
+              cands.push(abs)
+            }
+          }
+          None => ()
+        }
+      }
+    }
+  }
+  for cand in cands {
+    let has_host_gen = @CoreFfi.fs_is_file(
+      join_path(cand, "JniHostGen/main.mbt"),
+    ) catch {
+      _ => false
+    }
+    if has_host_gen {
+      return Some(@fs.realpath(cand) catch { _ => cand })
+    }
+  }
+  None
+}
+
+///|
+fn discover_android_jar_path(target_sdk : Int32) -> String? {
+  let roots : Array[String] = []
+  for env_name in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
+    if @env.get_env_var(env_name) is Some(r) && !r.trim().is_empty() {
+      roots.push(r.trim().to_owned())
+    }
+  }
+  if @env.get_env_var("HOME") is Some(h) && !h.is_empty() {
+    roots.push(join_path(h, "Library/Android/sdk"))
+    roots.push(join_path(h, "Android/Sdk"))
+  }
+  roots.push("/opt/homebrew/share/android-commandlinetools")
+  for root in roots {
+    let exact = join_path(root, "platforms/android-\{target_sdk}/android.jar")
+    if (@CoreFfi.fs_is_file(exact) catch { _ => false }) {
+      return Some(exact)
+    }
+    for api in [35, 34, 33, 36] {
+      let cand = join_path(root, "platforms/android-\{api}/android.jar")
+      if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+        return Some(cand)
+      }
+    }
+  }
+  None
+}
+
+///|
+/// Detects `mbt.runtime.MbtActivity` in `<entry_pkg>/AndroidManifest.xml` and compiles
+/// `MbtActivity.class`, JNI stubs, and `mbt/runtime/*.java` for `Pack.pack_android_apk`.
+async fn prepare_android_mbt_activity(
+  project_dir : String,
+  entry_pkg : String,
+  lib_slug : String,
+  target_sdk : Int32,
+  stage_root : String,
+) -> (String, Array[String]) raise XtoolError {
+  let manifest_file = join_path(
+    join_path(project_dir, entry_pkg),
+    "AndroidManifest.xml",
+  )
+  let manifest_txt = @fs.read_text(manifest_file) catch { _ => "" }
+  if !manifest_txt.contains("mbt.runtime.MbtActivity") {
+    return ("android.app.NativeActivity", [])
+  }
+  guard discover_mbt_jni_dir(project_dir) is Some(jni_dir) else {
+    raise XtoolError(
+      "Android manifest uses mbt.runtime.MbtActivity, but opraying/jni (JniHostGen) was not found",
+    )
+  }
+  guard discover_android_jar_path(target_sdk) is Some(android_jar) else {
+    raise XtoolError(
+      "Android manifest uses mbt.runtime.MbtActivity, but android.jar was not found under ANDROID_HOME",
+    )
+  }
+  let host_dir = join_path(stage_root, "host-classes")
+  let classes_dir = join_path(stage_root, "java-classes")
+  @CoreFfi.fs_remove_all(stage_root) catch {
+    _ => ()
+  }
+  @CoreFfi.fs_mkdir_all(join_path(host_dir, "stubs")) catch {
+    err => raise XtoolError("mkdir android host-classes: \{err}")
+  }
+  @CoreFfi.fs_mkdir_all(classes_dir) catch {
+    err => raise XtoolError("mkdir android java-classes: \{err}")
+  }
+  let stub_paths : Array[String] = []
+  let stubs_dir = join_path(jni_dir, "generated/stubs")
+  if (@CoreFfi.fs_is_dir(stubs_dir) catch { _ => false }) {
+    let items = @CoreFfi.fs_list_dir(stubs_dir) catch { _ => [] }
+    items.sort()
+    for item in items {
+      if item.has_suffix(".stub") &&
+        !item.has_prefix("Androidx") &&
+        !item.has_prefix("ComGoogle") {
+        stub_paths.push(join_path(stubs_dir, item))
+      }
+    }
+  }
+  let moon_bin = resolve_exe_in_path("moon").unwrap_or("moon")
+  let jni_env : Map[String, String] = {
+    "JNI_HOST_DIR": host_dir,
+    "JNI_LIB_NAME": lib_slug,
+    "JNI_STUB_LOAD_LIB": "0",
+    "JNI_STUBS": stub_paths.join(" "),
+  }
+  let (gen_rc, gen_err) = if @async.platform is Windows {
+    run_tool_quiet(
+      moon_bin,
+      ["run", "--target", "native", "JniHostGen"],
+      cwd=jni_dir,
+      extra_env=jni_env,
+    )
+  } else {
+    run_tool_quiet(
+      "env",
+      [
+        "-u", "MOON_CC", "-u", "MOON_AR", "-u", "JNI_TARGET", moon_bin, "run", "--target",
+        "native", "JniHostGen",
+      ],
+      cwd=jni_dir,
+      extra_env=jni_env,
+    )
+  }
+  if gen_rc != 0 {
+    raise XtoolError("JniHostGen failed (exit \{gen_rc}): \{gen_err.trim()}")
+  }
+  let java_dir = join_path(jni_dir, "JniRuntime/java/mbt/runtime")
+  let java_sources : Array[String] = []
+  if (@CoreFfi.fs_is_dir(java_dir) catch { _ => false }) {
+    collect_files_with_ext(java_dir, ".java", java_sources)
+  }
+  if !java_sources.is_empty() {
+    let javac_bin = resolve_exe_in_path("javac").unwrap_or("javac")
+    let javac_args : Array[String] = [
+      "--release", "17", "-classpath", android_jar, "-nowarn", "-d", classes_dir,
+    ]
+    for src in java_sources {
+      javac_args.push(src)
+    }
+    let (jc_rc, jc_err) = run_tool_quiet(javac_bin, javac_args)
+    if jc_rc != 0 {
+      raise XtoolError(
+        "javac failed for MbtActivity helpers (exit \{jc_rc}): \{jc_err.trim()}",
+      )
+    }
+  }
+  let class_files : Array[String] = []
+  collect_files_with_ext(classes_dir, ".class", class_files)
+  collect_files_with_ext(host_dir, ".class", class_files)
+  class_files.sort()
+  ("mbt.runtime.MbtActivity", class_files)
+}
+
+///|
 /// Builds and packages the application for `target`, returning a `PackSummary`.
 pub async fn XtoolContext::pack(
   self : XtoolContext,
   target : @Shim.TargetTriple,
   format~ : String = "",
   release~ : Bool = false,
+  opt_size~ : Bool = false,
+  strip_symbols~ : Bool? = None,
   skip_codesign~ : Bool = false,
   stub_libs~ : Array[String] = [],
   quiet~ : Bool = false,
 ) -> PackSummary raise XtoolError {
+  let effective_release = release || opt_size
+  let should_strip = strip_symbols.unwrap_or(effective_release)
   let caps = @Manifest.map_capabilities(
     self.manifest.capabilities.allow,
     self.manifest.capabilities.reasons,
@@ -718,10 +1096,23 @@ pub async fn XtoolContext::pack(
       effective_stub_libs = combined
     }
   }
-  let bres = self.build(target, release~, stub_libs=effective_stub_libs, quiet~)
+  let bres = self.build(
+    target,
+    release=effective_release,
+    opt_size~,
+    stub_libs=effective_stub_libs,
+    quiet~,
+  )
   @CoreFfi.fs_remove_all(win_res_stage) catch {
     _ => ()
   }
+  let (pack_bin_path, staged_bin_cleanup) = prepare_pack_binary(
+    bres.artifact_path,
+    target,
+    self.manifest.app.slug,
+    self.out_dir,
+    should_strip,
+  )
 
   let pout : @Pack.PackOutput = match target {
     MacosArm64 | MacosX86_64 => {
@@ -762,7 +1153,7 @@ pub async fn XtoolContext::pack(
         version=self.manifest.app.version,
         build_number="\{self.manifest.app.build_number}",
         min_macos_version=self.manifest.apple.macos.min_os,
-        binary_path=bres.artifact_path,
+        binary_path=pack_bin_path,
         out_dir=join_path(self.out_dir, tid),
         assets=manifest_assets,
         extra_plist_keys~,
@@ -819,7 +1210,7 @@ pub async fn XtoolContext::pack(
         version=self.manifest.app.version,
         build_number="\{self.manifest.app.build_number}",
         min_ios_version=self.manifest.apple.ios.min_os,
-        binary_path=bres.artifact_path,
+        binary_path=pack_bin_path,
         out_dir=join_path(self.out_dir, tid),
         devices=self.manifest.apple.ios.devices,
         orientations=self.manifest.apple.ios.orientations,
@@ -884,11 +1275,23 @@ pub async fn XtoolContext::pack(
         }
         Some(android_assets_stage)
       }
+      let lib_slug = self.manifest.app.slug.replace_all(old="-", new="_")
+      let entry_pkg = @Manifest.resolve_entry_pkg(self.manifest, "android").unwrap_or(
+        ".",
+      )
+      let android_host_stage = join_path(self.out_dir, ".android_host_\{tid}")
+      let (activity_name, java_inputs) = prepare_android_mbt_activity(
+        self.project_dir,
+        entry_pkg,
+        lib_slug,
+        self.manifest.android.target_sdk,
+        android_host_stage,
+      )
       let spec = @Pack.AndroidPackSpec::new(
         app_name=self.manifest.app.name,
         package_id=pkg_id,
-        lib_slug=self.manifest.app.slug,
-        native_lib_path=bres.artifact_path,
+        lib_slug~,
+        native_lib_path=pack_bin_path,
         out_dir=join_path(self.out_dir, tid),
         version_code=self.manifest.app.build_number,
         version_name=self.manifest.app.version,
@@ -896,11 +1299,21 @@ pub async fn XtoolContext::pack(
         target_sdk=self.manifest.android.target_sdk,
         abi~,
         permissions=caps.android_permissions,
+        activity_name~,
+        java_inputs~,
         icon_png~,
         assets_dir~,
       )
       let res = @Pack.pack_android_apk(spec) catch {
-        err => raise XtoolError("Pack android failed: \{err}")
+        err => {
+          @CoreFfi.fs_remove_all(android_host_stage) catch {
+            _ => ()
+          }
+          raise XtoolError("Pack android failed: \{err}")
+        }
+      }
+      @CoreFfi.fs_remove_all(android_host_stage) catch {
+        _ => ()
       }
       if assets_dir is Some(ad) {
         @CoreFfi.fs_remove_all(ad) catch {
@@ -916,7 +1329,7 @@ pub async fn XtoolContext::pack(
         package_name=self.manifest.app.slug,
         app_name=self.manifest.app.name,
         exec_name=self.manifest.app.slug,
-        binary_path=bres.artifact_path,
+        binary_path=pack_bin_path,
         out_dir=join_path(self.out_dir, tid),
         version=self.manifest.app.version,
         arch~,
@@ -1060,6 +1473,11 @@ pub async fn XtoolContext::pack(
       @Pack.pack_web(spec) catch {
         err => raise XtoolError("Pack web failed: \{err}")
       }
+    }
+  }
+  if staged_bin_cleanup is Some(sb) {
+    @CoreFfi.fs_remove_all(sb) catch {
+      _ => ()
     }
   }
   {

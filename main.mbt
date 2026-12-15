@@ -58,14 +58,15 @@ fn print_usage() -> Unit {
     #|                                        Install Linux ELF stubs, MSVC SDK (xwin), or Windows App SDK runtime
     #|  sdk extract-xcode <Xcode.xip>         Extract Darwin .tbd sysroot locally from Xcode.xip
     #|  new <dir> [--name N] [--id ID]        Scaffold a MoonBit app with mbt-app.toml
-    #|  build [-t <t1,t2>] [--release] [--json]
+    #|  build [-t <t1,t2>] [--release] [--size] [--json]
     #|                                        Cross-compile targets into isolated _build/xtool/<triple>
-    #|  pack  [-t <t1,t2>] [--format <fmt>] [--json]
+    #|  pack  [-t <t1,t2>] [--format <fmt>] [--release] [--size] [--no-strip] [--json]
     #|                                        Build & pack (.app/.ipa, .apk, .deb/.rpm/.AppImage, .zip/.msix, web)
     #|  inject --shell <bin> --target <os> ... Assemble Holt Model-B shell + boot.json/.jsbundle/addons
     #|  dev   [-t <target>] [--once]          Watch sources and rebuild/repack incrementally
     #|  sign  <artifact> [--verify]           Cross-platform Apple Mach-O/.app signing & inspection
-    #|  run   [-t <target>] [-d <device>]     Build, pack, and launch on desktop / iOS Sim / Android
+    #|  run   [-t <target>] [-d <device>] [-- <app-args...>]
+    #|                                        Build, pack, and launch on desktop / iOS Sim / Android
     #|  symbolize <crash.log> --binary <path> Symbolize Android/Linux/Apple crash backtraces
     #|  cap-gen [--manifest <m>] [--out <f>]  Generate opraying/caps SessionScope MoonBit allowlist
     #|  linux-stubs --mbt-linux <dir> --out <dir> [--arch x86_64|aarch64]
@@ -430,6 +431,7 @@ async fn cmd_new(args : Array[String]) -> Unit {
 async fn cmd_build(args : Array[String], self_exe : String) -> Unit {
   let mut targets_raw = default_host_target_raw()
   let mut release = false
+  let mut opt_size = false
   let mut project_arg = ""
   let mut manifest_arg = ""
   let mut use_ccache = true
@@ -447,6 +449,11 @@ async fn cmd_build(args : Array[String], self_exe : String) -> Unit {
       }
       "--release" => {
         release = true
+        i += 1
+      }
+      "--size" => {
+        release = true
+        opt_size = true
         i += 1
       }
       "--project" | "-C" => {
@@ -496,7 +503,13 @@ async fn cmd_build(args : Array[String], self_exe : String) -> Unit {
   let targets = parse_targets_csv(targets_raw, json_mode~)
   let results : Array[@Build.BuildResult] = []
   for target in targets {
-    let res = ctx.build(target, release~, stub_libs~, quiet=json_mode) catch {
+    let res = ctx.build(
+      target,
+      release~,
+      opt_size~,
+      stub_libs~,
+      quiet=json_mode,
+    ) catch {
       err => die_json("\{err}", json_mode)
     }
     results.push(res)
@@ -519,6 +532,8 @@ async fn cmd_pack(
   let mut targets_raw = default_host_target_raw()
   let mut format_override = ""
   let mut release = false
+  let mut opt_size = false
+  let mut strip_symbols : Bool? = None
   let mut project_arg = ""
   let mut manifest_arg = ""
   let mut out_dir_arg = ""
@@ -547,6 +562,11 @@ async fn cmd_pack(
         release = true
         i += 1
       }
+      "--size" => {
+        release = true
+        opt_size = true
+        i += 1
+      }
       "--project" | "-C" => {
         if i + 1 >= args.length() {
           die_json("Missing value for --project", json_mode, code=2)
@@ -570,6 +590,14 @@ async fn cmd_pack(
       }
       "--skip-codesign" => {
         skip_codesign = true
+        i += 1
+      }
+      "--no-strip" | "--keep-symbols" => {
+        strip_symbols = Some(false)
+        i += 1
+      }
+      "--strip" => {
+        strip_symbols = Some(true)
         i += 1
       }
       "--no-ccache" => {
@@ -612,6 +640,8 @@ async fn cmd_pack(
       target,
       format=format_override,
       release~,
+      opt_size~,
+      strip_symbols~,
       skip_codesign~,
       stub_libs~,
       quiet=json_mode,
@@ -1016,9 +1046,20 @@ fn parse_positive_int32(raw : String, label : String) -> Int32 {
 async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
   let mut device_id = ""
   let pack_args : Array[String] = []
+  let app_args : Array[String] = []
   let mut i = 0
+  let mut after_sep = false
   while i < args.length() {
+    if after_sep {
+      app_args.push(args[i])
+      i += 1
+      continue
+    }
     match args[i] {
+      "--" => {
+        after_sep = true
+        i += 1
+      }
       "-d" | "--device" => {
         if i + 1 >= args.length() {
           die("Missing value for --device", code=2)
@@ -1046,7 +1087,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
       if (@fs.exists(inner_bin) catch { _ => false }) {
         let res = @process.run(
           inner_bin,
-          [],
+          app_args[:],
           stdin=Inherit,
           stdout=Inherit,
           stderr=Inherit,
@@ -1099,9 +1140,15 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         )
       }
       println("[mbt-xtool] installed \{artifact} on Simulator \{sim_udid}")
+      let sim_launch_args : Array[String] = [
+        "simctl", "launch", sim_udid, bundle_id,
+      ]
+      for a in app_args {
+        sim_launch_args.push(a)
+      }
       let launch_res = @process.run(
         "xcrun",
-        ["simctl", "launch", sim_udid, bundle_id],
+        sim_launch_args[:],
         stdin=Inherit,
         stdout=Inherit,
         stderr=Inherit,
@@ -1163,7 +1210,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
       if artifact.has_suffix(".exe") {
         let res = @process.run(
           artifact,
-          [],
+          app_args[:],
           stdin=Inherit,
           stdout=Inherit,
           stderr=Inherit,
@@ -1185,7 +1232,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         let exe_path = join_path(run_stage, "\{slug}.exe")
         let res = @process.run(
           exe_path,
-          [],
+          app_args[:],
           cwd=run_stage,
           stdin=Inherit,
           stdout=Inherit,
@@ -1205,7 +1252,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
       artifact.has_suffix(".AppImage") {
       let res = @process.run(
         artifact,
-        [],
+        app_args[:],
         stdin=Inherit,
         stdout=Inherit,
         stderr=Inherit,

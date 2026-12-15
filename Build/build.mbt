@@ -6,6 +6,7 @@ pub(all) struct BuildPlan {
   entry_pkg : String
   target : @Shim.TargetTriple
   release : Bool
+  opt_size : Bool
   min_os : String
   min_glibc : String
   android_min_sdk : Int32
@@ -21,6 +22,7 @@ pub fn BuildPlan::new(
   entry_pkg~ : String,
   target~ : @Shim.TargetTriple,
   release~ : Bool = false,
+  opt_size~ : Bool = false,
   min_os~ : String = "",
   min_glibc~ : String = "2.28",
   android_min_sdk~ : Int32 = 26,
@@ -32,7 +34,8 @@ pub fn BuildPlan::new(
     project_dir,
     entry_pkg,
     target,
-    release,
+    release: release || opt_size,
+    opt_size,
     min_os,
     min_glibc,
     android_min_sdk,
@@ -249,6 +252,13 @@ pub fn build_shim_manifest(
         common.push("-isysroot")
         common.push(sdk_or_ndk_path)
       }
+      let compile_flags : Array[String] = if !plan.release {
+        ["-g"]
+      } else if plan.opt_size {
+        ["-ffunction-sections", "-fdata-sections", "-Os"]
+      } else {
+        ["-ffunction-sections", "-fdata-sections"]
+      }
       let link_flags : Array[String] = if ar_bin != "/usr/bin/ar" {
         let sdk_ver = read_apple_sdk_version(sdk_or_ndk_path)
         if !sdk_ver.is_empty() {
@@ -259,6 +269,10 @@ pub fn build_shim_manifest(
       } else {
         []
       }
+      if plan.release {
+        link_flags.push("-Wl,-dead_strip")
+      }
+      let strip_flags : Array[String] = if plan.opt_size { ["-O2"] } else { [] }
       {
         target_id: triple_id,
         dumpmachine: dm,
@@ -266,10 +280,10 @@ pub fn build_shim_manifest(
         ar_bin,
         cc_prefix_args: [],
         common_flags: common,
-        compile_flags: [],
+        compile_flags,
         runtime_c_flags: [],
         link_flags,
-        strip_flags: [],
+        strip_flags,
         strip_flag_pairs: [],
         stub_libs: [],
         ccache_bin: effective_ccache,
@@ -289,7 +303,13 @@ pub fn build_shim_manifest(
         common.push("-isysroot")
         common.push(sdk_or_ndk_path)
       }
-      let compile_flags : Array[String] = []
+      let compile_flags : Array[String] = if !plan.release {
+        ["-g"]
+      } else if plan.opt_size {
+        ["-ffunction-sections", "-fdata-sections", "-Os"]
+      } else {
+        ["-ffunction-sections", "-fdata-sections"]
+      }
       if compat_header_path.length() > 0 {
         compile_flags.push("-isystem")
         compile_flags.push(compat_header_path)
@@ -312,6 +332,14 @@ pub fn build_shim_manifest(
       } else {
         []
       }
+      if plan.release {
+        link_flags.push("-Wl,-dead_strip")
+      }
+      let strip_flags : Array[String] = if plan.opt_size {
+        ["libbacktrace.a", "-O2"]
+      } else {
+        ["libbacktrace.a"]
+      }
       {
         target_id: triple_id,
         dumpmachine: dm,
@@ -322,7 +350,7 @@ pub fn build_shim_manifest(
         compile_flags,
         runtime_c_flags: [],
         link_flags,
-        strip_flags: ["libbacktrace.a"],
+        strip_flags,
         strip_flag_pairs: [],
         stub_libs: [],
         ccache_bin: effective_ccache,
@@ -342,6 +370,20 @@ pub fn build_shim_manifest(
       } else {
         []
       }
+      let android_compile : Array[String] = if !plan.release {
+        ["-g", "-funwind-tables", "-ffunction-sections", "-fdata-sections"]
+      } else if plan.opt_size {
+        [
+          "-g1", "-funwind-tables", "-ffunction-sections", "-fdata-sections", "-Os",
+        ]
+      } else {
+        ["-g1", "-funwind-tables", "-ffunction-sections", "-fdata-sections"]
+      }
+      let android_strip : Array[String] = if plan.opt_size {
+        ["-rdynamic", "libbacktrace.a", "-O2"]
+      } else {
+        ["-rdynamic", "libbacktrace.a"]
+      }
       {
         target_id: triple_id,
         dumpmachine: dm,
@@ -349,14 +391,12 @@ pub fn build_shim_manifest(
         ar_bin,
         cc_prefix_args: [],
         common_flags: ["-fPIC"],
-        compile_flags: [
-          "-g1", "-funwind-tables", "-ffunction-sections", "-fdata-sections",
-        ],
+        compile_flags: android_compile,
         runtime_c_flags: [],
         link_flags: [
           "-Wl,-z,max-page-size=16384", "-Wl,--gc-sections", "-Wl,--icf=safe", "-Wl,--build-id=sha1",
         ],
-        strip_flags: ["-rdynamic", "libbacktrace.a"],
+        strip_flags: android_strip,
         strip_flag_pairs: ["-arch"],
         stub_libs: plan.stub_libs,
         ccache_bin: effective_ccache,
@@ -380,6 +420,29 @@ pub fn build_shim_manifest(
       } else {
         []
       }
+      let linux_compile : Array[String] = [
+        "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
+      ]
+      if !plan.release {
+        linux_compile.push("-g")
+      } else if plan.opt_size {
+        linux_compile.push("-Os")
+      }
+      let linux_link : Array[String] = [
+        "-fno-sanitize=undefined", "-Wl,-rpath,$ORIGIN", "-Wl,-rpath,$ORIGIN/../lib",
+      ]
+      if plan.release {
+        linux_link.push("-Wl,--gc-sections")
+      }
+      if is_zig_path(cc_bin) {
+        linux_link.push("-lunwind")
+      }
+      let linux_strip : Array[String] = [
+        "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE", "libbacktrace.a",
+      ]
+      if plan.opt_size {
+        linux_strip.push("-O2")
+      }
       {
         target_id: triple_id,
         dumpmachine: @Shim.target_dumpmachine(plan.target),
@@ -387,16 +450,10 @@ pub fn build_shim_manifest(
         ar_bin,
         cc_prefix_args,
         common_flags: [],
-        compile_flags: [
-          "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
-        ],
+        compile_flags: linux_compile,
         runtime_c_flags: [],
-        link_flags: [
-          "-fno-sanitize=undefined", "-Wl,-rpath,$ORIGIN", "-Wl,-rpath,$ORIGIN/../lib",
-        ],
-        strip_flags: [
-          "-rdynamic", "-DMOONBIT_ALLOW_STACKTRACE", "libbacktrace.a",
-        ],
+        link_flags: linux_link,
+        strip_flags: linux_strip,
         strip_flag_pairs: ["-arch"],
         stub_libs: plan.stub_libs,
         ccache_bin: effective_ccache,
@@ -433,7 +490,15 @@ pub fn build_shim_manifest(
             "-isystem",
             join_path(sdk_or_ndk_path, "sdk/include/shared"),
           ],
-          compile_flags: ["-ffunction-sections", "-fdata-sections"],
+          compile_flags: {
+            let cf : Array[String] = ["-ffunction-sections", "-fdata-sections"]
+            if !plan.release {
+              cf.push("-g")
+            } else if plan.opt_size {
+              cf.push("-Os")
+            }
+            cf
+          },
           runtime_c_flags: [],
           link_flags: {
             let win_links : Array[String] = [
@@ -448,9 +513,15 @@ pub fn build_shim_manifest(
             }
             win_links
           },
-          strip_flags: [
-            "-lm", "-lpthread", "-ldl", "-rdynamic", "libbacktrace.a",
-          ],
+          strip_flags: {
+            let sf : Array[String] = [
+              "-lm", "-lpthread", "-ldl", "-rdynamic", "libbacktrace.a",
+            ]
+            if plan.opt_size {
+              sf.push("-O2")
+            }
+            sf
+          },
           strip_flag_pairs: ["-arch"],
           stub_libs: plan.stub_libs,
           ccache_bin: effective_ccache,
@@ -466,9 +537,17 @@ pub fn build_shim_manifest(
           ar_bin,
           cc_prefix_args: ["cc", "-target", zig_triple],
           common_flags: [],
-          compile_flags: [
-            "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
-          ],
+          compile_flags: {
+            let cf : Array[String] = [
+              "-ffunction-sections", "-fdata-sections", "-fno-sanitize=undefined",
+            ]
+            if !plan.release {
+              cf.push("-g")
+            } else if plan.opt_size {
+              cf.push("-Os")
+            }
+            cf
+          },
           runtime_c_flags: [
             "-D_MSC_VER=1930", "-D_MSC_EXTENSIONS", "-D__CRT__NO_INLINE=1", "-DSO_REUSE_MULTICASTPORT=0x3007",
             "-fms-extensions", "-Wno-unknown-pragmas",
@@ -806,20 +885,137 @@ fn read_root_pkg_stem(project_dir : String) -> String {
 }
 
 ///|
-async fn find_built_artifact(
+let android_exports_map_content : String =
+  #|{
+  #|  global:
+  #|    JNI_OnLoad*;
+  #|    JNI_OnUnload*;
+  #|    Java_*;
+  #|    ANativeActivity_onCreate*;
+  #|  local:
+  #|    *;
+  #|};
+  #|
+
+///|
+async fn ensure_android_exports_map() -> String {
+  let map_path = join_path(cache_root_dir(), "android-exports.map")
+  @fs.mkdir(cache_root_dir(), recursive=true, allow_existing=true) catch {
+    _ => return ""
+  }
+  let cur = @fs.read_text(map_path) catch { _ => "" }
+  if cur == android_exports_map_content {
+    return map_path
+  }
+  @fs.write_text(
+    map_path,
+    android_exports_map_content,
+    create_mode=CreateOrTruncate,
+  ) catch {
+    _ => return ""
+  }
+  map_path
+}
+
+///|
+fn archive_stem_name(path : String) -> String {
+  let norm = path.replace(old="\\", new="/")
+  let base = match norm.rev_find("/") {
+    Some(i) => norm.clamped_view(start=i + 1, end=norm.length()).to_owned()
+    None => norm
+  }
+  if base.has_suffix(".a") && base.length() > 2 {
+    base.clamped_view(start=0, end=base.length() - 2).to_owned()
+  } else {
+    base
+  }
+}
+
+///|
+async fn link_android_foreign_archive(
+  cc_bin : String,
+  archive_path : String,
+  stub_libs : Array[String],
+) -> (Bool, String, String) {
+  let stem = archive_stem_name(archive_path)
+  let out_dir = parent_dir(archive_path).unwrap_or(".")
+  let lib_name = if stem.has_prefix("lib") {
+    "\{stem}.so"
+  } else {
+    "lib\{stem}.so"
+  }
+  let so_out = join_path(out_dir, lib_name)
+  let exports_map = ensure_android_exports_map()
+
+  let make_args = fn(wrap_panic : Bool) -> Array[String] {
+    let args : Array[String] = [
+      "-shared", "-o", so_out, "-Wl,--whole-archive", archive_path, "-Wl,--no-whole-archive",
+    ]
+    if wrap_panic {
+      args.push("-Wl,--wrap=moonbit_panic")
+    }
+    if !exports_map.is_empty() {
+      args.push("-Wl,--version-script=\{exports_map}")
+    } else {
+      args.push("-Wl,--export-dynamic")
+    }
+    args.push("-Wl,--no-undefined")
+    args.push("-Wl,-z,max-page-size=16384")
+    args.push("-Wl,--gc-sections")
+    args.push("-Wl,--icf=safe")
+    args.push("-Wl,--build-id=sha1")
+    for s in stub_libs {
+      args.push(s)
+    }
+    args.push("-llog")
+    args.push("-landroid")
+    args.push("-lm")
+    args.push("-ldl")
+    args
+  }
+
+  let res1 = @process.run(
+    cc_bin,
+    make_args(true)[:],
+    stdin=@process.Empty,
+    stdout=@process.Collect,
+    stderr=@process.Collect,
+    accepted_exit_code=_ => true,
+  ) catch {
+    err => return (false, "", "failed to invoke Android NDK linker: \{err}")
+  }
+  if res1.exit_code == 0 {
+    return (true, so_out, "")
+  }
+  let err1 = res1.stderr_text() catch { _ => "" }
+  // Fallback for non-opraying/jni Android foreign_library packages without __wrap_moonbit_panic
+  if err1.contains("__wrap_moonbit_panic") {
+    let res2 = @process.run(
+      cc_bin,
+      make_args(false)[:],
+      stdin=@process.Empty,
+      stdout=@process.Collect,
+      stderr=@process.Collect,
+      accepted_exit_code=_ => true,
+    ) catch {
+      err => return (false, "", "failed to invoke Android NDK linker: \{err}")
+    }
+    if res2.exit_code == 0 {
+      return (true, so_out, "")
+    }
+    let err2 = res2.stderr_text() catch { _ => "" }
+    return (false, "", "Android NDK link failed: \{err2.trim()}")
+  }
+  (false, "", "Android NDK link failed: \{err1.trim()}")
+}
+
+///|
+async fn find_built_artifact_with_ext(
   project_dir : String,
-  target_dir : String,
-  backend : String,
-  release : Bool,
+  build_root : String,
+  ext : String,
   entry_pkg : String,
 ) -> String {
-  let profile = if release { "release" } else { "debug" }
-  let build_root = join_path(target_dir, "\{backend}/\{profile}/build")
-  let exists = @fs.exists(build_root) catch { _ => false }
-  if !exists {
-    return ""
-  }
-  let ext = if backend == "js" { ".js" } else { ".exe" }
   let clean_entry = entry_pkg.trim().to_owned()
   let preferred_stem = if clean_entry == "." || clean_entry.length() == 0 {
     read_root_pkg_stem(project_dir)
@@ -869,6 +1065,31 @@ async fn find_built_artifact(
   } else {
     ""
   }
+}
+
+///|
+async fn find_built_artifact(
+  project_dir : String,
+  target_dir : String,
+  backend : String,
+  release : Bool,
+  entry_pkg : String,
+  allow_archive~ : Bool = false,
+) -> String {
+  let profile = if release { "release" } else { "debug" }
+  let build_root = join_path(target_dir, "\{backend}/\{profile}/build")
+  let exists = @fs.exists(build_root) catch { _ => false }
+  if !exists {
+    return ""
+  }
+  let ext = if backend == "js" { ".js" } else { ".exe" }
+  let found = find_built_artifact_with_ext(
+    project_dir, build_root, ext, entry_pkg,
+  )
+  if !found.is_empty() || !allow_archive || backend != "native" {
+    return found
+  }
+  find_built_artifact_with_ext(project_dir, build_root, ".a", entry_pkg)
 }
 
 ///|
@@ -1248,16 +1469,29 @@ pub async fn execute_build(
       )
   }
 
-  let artifact_path = if res.exit_code == 0 {
+  let is_android = plan.target is (AndroidArm64 | AndroidX86_64)
+  let mut artifact_path = if res.exit_code == 0 {
     find_built_artifact(
       plan.project_dir,
       target_dir,
       "native",
       plan.release,
       plan.entry_pkg,
+      allow_archive=is_android,
     )
   } else {
     ""
+  }
+  if res.exit_code == 0 && is_android && artifact_path.has_suffix(".a") {
+    let (link_ok, linked_so, link_err) = link_android_foreign_archive(
+      cc_bin,
+      artifact_path,
+      plan.stub_libs,
+    )
+    if !link_ok {
+      return failed_result(plan.target, target_dir, 1, link_err)
+    }
+    artifact_path = linked_so
   }
   let ok = res.exit_code == 0 && !artifact_path.is_empty()
   let error_msg = if ok {

@@ -33,6 +33,7 @@ test "BuildPlan validation" {
     entry_pkg: ".",
     target: @Shim.TargetTriple::MacosArm64,
     release: true,
+    opt_size: false,
     min_os: "14.0",
     min_glibc: "2.28",
     android_min_sdk: 26,
@@ -63,6 +64,7 @@ test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
     entry_pkg: ".",
     target: @Shim.TargetTriple::MacosArm64,
     release: true,
+    opt_size: false,
     min_os: "14.0",
     min_glibc: "2.28",
     android_min_sdk: 26,
@@ -79,13 +81,50 @@ test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
   assert_eq(mac_m.common_flags, [
     "-target", "arm64-apple-macos14.0", "-isysroot", "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
   ])
+  assert_true(mac_m.link_flags.contains("-Wl,-dead_strip"))
   assert_eq(mac_m.ccache_bin, "/usr/bin/ccache")
+
+  let mac_dbg = @Build.build_shim_manifest(
+    @Build.BuildPlan::new(
+      project_dir="/ws/app",
+      entry_pkg=".",
+      target=@Shim.TargetTriple::MacosArm64,
+      release=false,
+      min_os="14.0",
+    ),
+    "/Library/Developer/CommandLineTools/usr/bin/clang",
+    "/usr/bin/ar",
+    "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+    "/usr/bin/ccache",
+    "",
+  )
+  assert_true(mac_dbg.compile_flags.contains("-g"))
+  assert_false(mac_dbg.link_flags.contains("-Wl,-dead_strip"))
+
+  let mac_size = @Build.build_shim_manifest(
+    @Build.BuildPlan::new(
+      project_dir="/ws/app",
+      entry_pkg=".",
+      target=@Shim.TargetTriple::MacosArm64,
+      opt_size=true,
+      min_os="14.0",
+    ),
+    "/Library/Developer/CommandLineTools/usr/bin/clang",
+    "/usr/bin/ar",
+    "/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk",
+    "/usr/bin/ccache",
+    "",
+  )
+  assert_true(mac_size.compile_flags.contains("-Os"))
+  assert_true(mac_size.strip_flags.contains("-O2"))
+  assert_true(mac_size.link_flags.contains("-Wl,-dead_strip"))
 
   let android_plan : @Build.BuildPlan = {
     project_dir: "/ws/app",
     entry_pkg: ".",
     target: @Shim.TargetTriple::AndroidArm64,
     release: true,
+    opt_size: false,
     min_os: "",
     min_glibc: "2.28",
     android_min_sdk: 26,
@@ -110,6 +149,7 @@ test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
     entry_pkg: ".",
     target: @Shim.TargetTriple::LinuxX86_64,
     release: true,
+    opt_size: false,
     min_os: "",
     min_glibc: "2.28",
     android_min_sdk: 26,
@@ -124,6 +164,8 @@ test "build_shim_manifest for macos-arm64, android-arm64, linux-x86_64" {
   assert_eq(linux_m.target_id, "linux-x86_64")
   assert_eq(linux_m.dumpmachine, "x86_64-unknown-linux-gnu")
   assert_eq(linux_m.cc_prefix_args, ["cc", "-target", "x86_64-linux-gnu.2.28"])
+  assert_true(linux_m.link_flags.contains("-Wl,--gc-sections"))
+  assert_true(linux_m.link_flags.contains("-lunwind"))
   assert_true(linux_m.strip_flags.contains("-rdynamic"))
   assert_eq(linux_m.stub_libs, ["/cache/stubs/libgtk-4.so.1"])
 

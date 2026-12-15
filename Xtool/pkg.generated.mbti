@@ -51,12 +51,12 @@ pub(all) struct XtoolContext {
   out_dir : String
   use_ccache : Bool
 }
-pub async fn XtoolContext::build(Self, @Shim.TargetTriple, release? : Bool, stub_libs? : Array[String], quiet? : Bool) -> @Build.BuildResult raise XtoolError
+pub async fn XtoolContext::build(Self, @Shim.TargetTriple, release? : Bool, opt_size? : Bool, stub_libs? : Array[String], quiet? : Bool) -> @Build.BuildResult raise XtoolError
 pub async fn XtoolContext::devices() -> Array[@Devices.DeviceInfo]
 pub async fn XtoolContext::doctor(target_filter? : String?) -> @Doctor.DoctorReport
 pub fn XtoolContext::generate_cap_scope(Self) -> String raise XtoolError
 pub async fn XtoolContext::load(project_dir~ : String, manifest_path? : String, out_dir? : String, xtool_exe? : String, use_ccache? : Bool) -> Self raise XtoolError
-pub async fn XtoolContext::pack(Self, @Shim.TargetTriple, format? : String, release? : Bool, skip_codesign? : Bool, stub_libs? : Array[String], quiet? : Bool) -> PackSummary raise XtoolError
+pub async fn XtoolContext::pack(Self, @Shim.TargetTriple, format? : String, release? : Bool, opt_size? : Bool, strip_symbols? : Bool?, skip_codesign? : Bool, stub_libs? : Array[String], quiet? : Bool) -> PackSummary raise XtoolError
 pub async fn XtoolContext::sdks() -> Array[@Sdk.SdkEntry]
 pub fn XtoolContext::sign_apple(String, identifier? : String?, hardened_runtime? : Bool) -> @Sign.AppleVerifyReport raise XtoolError
 pub async fn XtoolContext::symbolize(String, String, symbolizer_bin? : String?) -> Array[@Symbolize.CrashFrame] raise XtoolError

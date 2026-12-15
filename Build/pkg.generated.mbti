@@ -54,6 +54,7 @@ pub(all) struct BuildPlan {
   entry_pkg : String
   target : @Shim.TargetTriple
   release : Bool
+  opt_size : Bool
   min_os : String
   min_glibc : String
   android_min_sdk : Int32
@@ -61,7 +62,7 @@ pub(all) struct BuildPlan {
   stub_libs : Array[String]
   use_ccache : Bool
 }
-pub fn BuildPlan::new(project_dir~ : String, entry_pkg~ : String, target~ : @Shim.TargetTriple, release? : Bool, min_os? : String, min_glibc? : String, android_min_sdk? : Int32, windows_subsystem? : String, stub_libs? : Array[String], use_ccache? : Bool) -> Self
+pub fn BuildPlan::new(project_dir~ : String, entry_pkg~ : String, target~ : @Shim.TargetTriple, release? : Bool, opt_size? : Bool, min_os? : String, min_glibc? : String, android_min_sdk? : Int32, windows_subsystem? : String, stub_libs? : Array[String], use_ccache? : Bool) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct BuildResult {
