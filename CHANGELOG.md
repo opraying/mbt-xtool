@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.0] - 2026-12-15
+
+_Changes since `0875eb900cf7b341e12fd454ed6a456922362ee2`_
+
+### Features
+
+- feat!: add sidecar build.log, full SHA-256, per-stage timings, strip/icon/ccache caching, and parallel execution (`794eb35`)
+
 ## [0.5.0] - 2026-12-15
 
 _Changes since `a3214a628ef84d3fa6b0b1fe6a5085cc537217d7`_
@@ -87,6 +95,7 @@ _Milestone xtool-v010: unpublished._
 - Zero-Docker packagers for Apple (`.app`/`.ipa` + cross-platform `apple-codesign`), Android (16 KiB page-aligned `.apk`), Linux (`.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs), Windows (`.zip`/Deflate `.msix`, pure-Rust PE `.rsrc` manifest merge, WinUI 3 `self-contained`/`framework`/`framework-bootstrap` via `sdk install winappsdk`), and `web`.
 - Holt `HOLTHBC1` shell injector (`xtool inject`), watch-classify dev loop (`xtool dev`), crash symbolizer, capability codegen (`xtool cap-gen`), device discovery, and host toolchain diagnostics.
 - Pure-MoonBit `scripts/prebuild.mbtx` resolving prebuilt `xtool_core` static archives (`core-v0.1.0`) with SHA-256 verification so registry consumers do not require Rust.
+
 
 
 
