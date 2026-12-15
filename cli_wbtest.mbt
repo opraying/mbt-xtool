@@ -140,14 +140,15 @@ test "argparse CLI parses --variant, --notarize, and --win Authenticode options"
   assert_eq(m_opt(nsub, "keychain-profile"), "notary-ci")
 
   guard cmd.parse_outcome(argv=[
-      "sign", "app.exe", "--win", "--p12", "cert.pfx", "--tsa", "http://tsa1", "--tsa",
-      "http://tsa2",
+      "sign", "app.exe", "--win", "--p12", "cert.pfx", "--cert-sha1", "AABBCCDD",
+      "--tsa", "http://tsa1", "--tsa", "http://tsa2",
     ])
     is Parsed(wm) else {
     fail("expected parsed sign --win")
   }
   guard wm.subcommand is Some(("sign", wsub)) else { fail("expected sign sub") }
   assert_eq(m_flag(wsub, "win"), true)
+  assert_eq(m_opt(wsub, "cert-sha1"), "AABBCCDD")
   assert_eq(m_opts(wsub, "tsa"), ["http://tsa1", "http://tsa2"])
 }
 

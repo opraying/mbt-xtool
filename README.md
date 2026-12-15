@@ -17,7 +17,7 @@ irm https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.ps
 ## Commands
 
 ```bash
-# Inspect host toolchains, 9-target BUILD/PACK/RUN readiness matrix, and connected devices
+# Inspect host toolchains, 11-target BUILD/PACK/RUN readiness matrix, Keychain identities, and connected devices
 mx doctor [--target <triple>] [--json]
 mx devices [--json]
 
@@ -41,20 +41,30 @@ mx build -t <target[,target...]> [--variant <name>] [--release] [--size] [--json
 mx pack -t <target[,target...]> [-f <fmt>] [--variant <name>] [--release] [--size] [--json]
 mx pack -t macos-universal [-f app|dmg|pkg] [--release] [--json]
 
-# Sign, notarize (Apple), Authenticode-sign (Windows), inject Holt shell, watch, run, symbolize & cap-gen
+# Sign, notarize (Apple), Authenticode-sign (Windows), GPG-sign (Linux), inject Holt shell, watch, run, symbolize & cap-gen
 mx sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
-mx sign <artifact> --notarize [--keychain-profile <p> | --apple-id <id> --team-id <t>]
-mx sign <artifact> --win [--p12 <cert.pfx>] [--tsa <url>]
+mx sign <artifact> --notarize [--keychain-profile <p> | --notary-key-id <id> --notary-issuer <uuid>]
+mx sign <artifact> --win [--p12 <cert.pfx> | --cert-sha1 <thumbprint>] [--tsa <url>]
 mx sign <artifact> --gpg [--gpg-key <id>] [--detached]
-mx inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--winappsdk-dir <dir>] [--winappsdk-mode self-contained|framework|framework-bootstrap] [--winappsdk-profile ui|full] [--json]
-mx dev -t <target> [--poll-ms <ms>] [--once]
+mx inject --shell <bin> --target <macos|ios|linux-arm64|windows-arm64|android-arm64|...> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--winappsdk-dir <dir>] [--winappsdk-mode self-contained|framework|framework-bootstrap] [--winappsdk-profile ui|full] [--json]
+mx dev -t <target> [--variant <name>] [--poll-ms <ms>] [--once]
 mx run -t <target> [-d <device_id>] [--variant <name>] [--release] [-- <app-args...>]
 mx symbolize <crash.log> --binary <path> [--json]
 mx cap-gen [--manifest <mbt-app.toml>] [--variant <name>] [--out <caps_gen.mbt>]
 mx version
 ```
 
-For full per-host × per-target build, pack, sign, and deploy support details and verification evidence, see [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md).
+## Signing & Credentials Environment Variables
+
+Secrets are always preferred via environment variables or system keychains/stores (never leaked to child `argv` or error logs):
+
+- **Apple signing & `.pkg`**: `MX_APPLE_SIGN_IDENTITY`, `MX_APPLE_INSTALLER_SIGN_IDENTITY`, `MX_APPLE_MOBILEPROVISION`, `MX_APPLE_P12`, `MX_APPLE_P12_PASSWORD`, `MX_APPLE_CERT_PEM`, `MX_APPLE_KEY_PEM`
+- **Apple notarization**: `MX_NOTARY_PROFILE` or `MX_NOTARY_KEY_ID` + `MX_NOTARY_ISSUER` (+ `MX_NOTARY_KEY`, or auto-discovered `AuthKey_<key_id>.p8` in `~/.appstoreconnect/private_keys/`; also accepts `APP_STORE_CONNECT_*` fallbacks)
+- **Android release keystore**: `MX_ANDROID_KEYSTORE`, `MX_ANDROID_KEYSTORE_PASS` (`MX_KEYSTORE_PASSWORD`), `MX_ANDROID_KEY_ALIAS`, `MX_ANDROID_KEY_PASS` (defaults to reusing `~/.android/debug.keystore` for debug builds)
+- **Windows Authenticode**: `MX_WINDOWS_SIGN_COMMAND` (HSM `%1`), `MX_WINDOWS_CERT_PATH` (`MX_WINDOWS_PFX`), `MX_WINDOWS_CERT_PASSWORD` (`MX_WINDOWS_PFX_PASSWORD`), `MX_WINDOWS_CERT_SHA1` (Windows Certificate Store)
+- **Linux GPG**: `MX_GPG_KEY` (uses system `gpg-agent`)
+
+For the full **3 Hosts × 12 Targets** cross-compilation/packaging matrix, credentials specification, and verification ledger, see [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md).
 
 ## Library Usage (`opraying/xtool/*`)
 

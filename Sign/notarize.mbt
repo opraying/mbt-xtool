@@ -14,8 +14,45 @@ pub(all) struct AppleNotarizeSpec {
 }
 
 ///|
+/// Searches Apple's standard `AuthKey_<key_id>.p8` private key locations
+/// (`./private_keys`, `~/.appstoreconnect/private_keys`, `~/.private_keys`, `~/private_keys`).
+pub fn discover_apple_auth_key_p8(key_id : String) -> String? {
+  let kid = key_id.trim().to_owned()
+  if kid.is_empty() ||
+    kid.contains("/") ||
+    kid.contains("\\") ||
+    kid.contains("..") {
+    return None
+  }
+  let fname = "AuthKey_\{kid}.p8"
+  let dirs : Array[String] = ["private_keys"]
+  let home_opt = match @env.get_env_var("HOME") {
+    Some(h) if !h.trim().is_empty() => Some(h.trim().to_owned())
+    _ =>
+      match @env.get_env_var("USERPROFILE") {
+        Some(h) if !h.trim().is_empty() => Some(h.trim().to_owned())
+        _ => None
+      }
+  }
+  if home_opt is Some(home) {
+    for
+      rel in [".appstoreconnect/private_keys", ".private_keys", "private_keys"] {
+      dirs.push(join_path(home, rel))
+    }
+  }
+  for dir in dirs {
+    let cand = join_path(dir, fname)
+    if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+      return Some(cand)
+    }
+  }
+  None
+}
+
+///|
 /// Constructs an `AppleNotarizeSpec`, falling back to `MX_NOTARY_PROFILE`,
-/// `MX_NOTARY_KEY`, `MX_NOTARY_KEY_ID`, and `MX_NOTARY_ISSUER` env vars.
+/// `MX_NOTARY_KEY` (`APP_STORE_CONNECT_PRIVATE_KEY` or Apple standard `AuthKey_<key_id>.p8`),
+/// `MX_NOTARY_KEY_ID` (`APP_STORE_CONNECT_KEY_ID`), and `MX_NOTARY_ISSUER` (`APP_STORE_CONNECT_ISSUER_ID`).
 pub fn AppleNotarizeSpec::new(
   artifact_path : String,
   keychain_profile~ : String? = None,
@@ -30,24 +67,47 @@ pub fn AppleNotarizeSpec::new(
       _ => None
     }
   }
+  let resolved_key_id = match key_id {
+    Some(v) if !v.is_empty() => Some(v)
+    _ =>
+      match env_opt("MX_NOTARY_KEY_ID") {
+        Some(v) => Some(v)
+        None => env_opt("APP_STORE_CONNECT_KEY_ID")
+      }
+  }
+  let resolved_issuer = match issuer_id {
+    Some(v) if !v.is_empty() => Some(v)
+    _ =>
+      match env_opt("MX_NOTARY_ISSUER") {
+        Some(v) => Some(v)
+        None => env_opt("APP_STORE_CONNECT_ISSUER_ID")
+      }
+  }
+  let resolved_key_path = match key_path {
+    Some(v) if !v.is_empty() => Some(v)
+    _ =>
+      match env_opt("MX_NOTARY_KEY") {
+        Some(v) => Some(v)
+        None =>
+          match env_opt("APP_STORE_CONNECT_PRIVATE_KEY") {
+            Some(v) => Some(v)
+            None =>
+              match resolved_key_id {
+                Some(kid) => discover_apple_auth_key_p8(kid)
+                None => None
+              }
+          }
+      }
+  }
   {
     artifact_path,
     keychain_profile: match keychain_profile {
       Some(v) if !v.is_empty() => Some(v)
       _ => env_opt("MX_NOTARY_PROFILE")
     },
-    key_path: match key_path {
-      Some(v) if !v.is_empty() => Some(v)
-      _ => env_opt("MX_NOTARY_KEY")
-    },
-    key_id: match key_id {
-      Some(v) if !v.is_empty() => Some(v)
-      _ => env_opt("MX_NOTARY_KEY_ID")
-    },
-    issuer_id: match issuer_id {
-      Some(v) if !v.is_empty() => Some(v)
-      _ => env_opt("MX_NOTARY_ISSUER")
-    },
+    key_path: resolved_key_path,
+    key_id: resolved_key_id,
+    issuer_id: resolved_issuer,
     staple,
   }
 }

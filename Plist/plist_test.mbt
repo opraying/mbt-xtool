@@ -131,6 +131,11 @@ test "Plist parses CMS-wrapped .mobileprovision and validates wildcard bundle ID
   assert_eq(prof.is_app_store(), false)
   assert_eq(prof.matches_bundle_id("com.opraying.verxstudio"), true)
   assert_eq(prof.matches_bundle_id("com.other.app"), false)
+  // Wildcard profile application-identifier expands to concrete TEAMID.<bundle_id>
+  assert_eq(
+    prof.resolved_app_id("com.opraying.verxstudio"),
+    "ABCDE12345.com.opraying.verxstudio",
+  )
 }
 
 ///|

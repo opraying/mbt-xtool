@@ -43,11 +43,23 @@ pub fn AppleSignSpec::new(
   hardened_runtime~ : Bool = false,
   timestamp_url~ : String? = None,
 ) -> AppleSignSpec {
+  let effective_p12_pass = match p12_password {
+    Some(v) if !v.is_empty() => Some(v)
+    _ =>
+      if p12_path is Some(p) && !p.trim().is_empty() {
+        match @env.get_env_var("MX_APPLE_P12_PASSWORD") {
+          Some(v) if !v.is_empty() => Some(v)
+          _ => None
+        }
+      } else {
+        None
+      }
+  }
   {
     path,
     identity,
     p12_path,
-    p12_password,
+    p12_password: effective_p12_pass,
     cert_pem_path,
     key_pem_path,
     entitlements_path,

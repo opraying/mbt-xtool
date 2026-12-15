@@ -1624,6 +1624,7 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
       target_path,
       pfx_path=m_opt_some(m, "p12"),
       pfx_password=m_opt_some(m, "password"),
+      cert_sha1=m_opt_some(m, "cert-sha1"),
       timestamp_urls=m_opts(m, "tsa"),
       sign_command=m_opt_some(m, "sign-command"),
     )
@@ -1646,10 +1647,32 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
   let verify_only = m_flag(m, "verify")
   let notarize = m_flag(m, "notarize")
   let staple = !m_flag(m, "no-staple")
-  let p12_path = m_opt_some(m, "p12")
-  let p12_password = m_opt_some(m, "password")
-  let cert_pem_path = m_opt_some(m, "cert-pem")
-  let key_pem_path = m_opt_some(m, "key-pem")
+  fn sign_env_opt(k : String) -> String? {
+    match @env.get_env_var(k) {
+      Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
+      _ => None
+    }
+  }
+  let p12_path = match m_opt_some(m, "p12") {
+    Some(v) => Some(v)
+    None => sign_env_opt("MX_APPLE_P12")
+  }
+  let p12_password = match m_opt_some(m, "password") {
+    Some(v) => Some(v)
+    None =>
+      match @env.get_env_var("MX_APPLE_P12_PASSWORD") {
+        Some(v) if !v.is_empty() => Some(v)
+        _ => None
+      }
+  }
+  let cert_pem_path = match m_opt_some(m, "cert-pem") {
+    Some(v) => Some(v)
+    None => sign_env_opt("MX_APPLE_CERT_PEM")
+  }
+  let key_pem_path = match m_opt_some(m, "key-pem") {
+    Some(v) => Some(v)
+    None => sign_env_opt("MX_APPLE_KEY_PEM")
+  }
   let entitlements_path = m_opt_some(m, "entitlements")
   let identifier = m_opt_some(m, "identifier")
   let hardened_runtime = m_flag(m, "hardened")

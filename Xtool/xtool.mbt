@@ -493,6 +493,59 @@ fn load_plist_overrides(
 }
 
 ///|
+fn non_empty_env_str(key : String) -> String? {
+  match @env.get_env_var(key) {
+    Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
+    _ => None
+  }
+}
+
+///|
+fn resolve_apple_signing_identity(manifest_signing : String) -> String? {
+  match non_empty_env_str("MX_APPLE_SIGN_IDENTITY") {
+    Some(v) => Some(v)
+    None =>
+      if manifest_signing.trim().is_empty() {
+        None
+      } else {
+        Some(manifest_signing.trim().to_owned())
+      }
+  }
+}
+
+///|
+fn resolve_android_keystore_from_env() -> (String?, String, String, String) raise XtoolError {
+  match non_empty_env_str("MX_ANDROID_KEYSTORE") {
+    None => (None, "android", "androiddebugkey", "android")
+    Some(ks_path) => {
+      let ks_pass = match @env.get_env_var("MX_ANDROID_KEYSTORE_PASS") {
+        Some(v) if !v.is_empty() => v
+        _ =>
+          match @env.get_env_var("MX_KEYSTORE_PASSWORD") {
+            Some(v) if !v.is_empty() => v
+            _ =>
+              raise XtoolError(
+                "MX_ANDROID_KEYSTORE is set, but MX_ANDROID_KEYSTORE_PASS (or MX_KEYSTORE_PASSWORD) is missing",
+              )
+          }
+      }
+      let key_alias = match non_empty_env_str("MX_ANDROID_KEY_ALIAS") {
+        Some(a) => a
+        None =>
+          raise XtoolError(
+            "MX_ANDROID_KEYSTORE is set, but MX_ANDROID_KEY_ALIAS is missing",
+          )
+      }
+      let key_pass = match @env.get_env_var("MX_ANDROID_KEY_PASS") {
+        Some(v) if !v.is_empty() => v
+        _ => ks_pass
+      }
+      (Some(ks_path), ks_pass, key_alias, key_pass)
+    }
+  }
+}
+
+///|
 fn copy_tree_for_stage_inner(
   src : String,
   dst : String,
@@ -1341,13 +1394,10 @@ pub async fn XtoolContext::pack(
         }
         None => None
       }
-      let signing_id : String? = if self.manifest.apple.signing
-        .trim()
-        .is_empty() {
-        None
-      } else {
-        Some(self.manifest.apple.signing.trim().to_owned())
-      }
+      let signing_id = resolve_apple_signing_identity(
+        self.manifest.apple.signing,
+      )
+      let installer_id = non_empty_env_str("MX_APPLE_INSTALLER_SIGN_IDENTITY")
       let spec = @Pack.MacosPackSpec::new(
         app_name=self.manifest.app.name,
         exec_name=self.manifest.app.slug,
@@ -1401,6 +1451,7 @@ pub async fn XtoolContext::pack(
           res.artifact_path,
           join_path(self.out_dir, tid),
           pkg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-\{tid}.pkg",
+          installer_identity=if skip_codesign { None } else { installer_id },
         ) catch {
           err => raise XtoolError("Pack macos pkg failed: \{err}")
         }
@@ -1425,12 +1476,55 @@ pub async fn XtoolContext::pack(
           None
         }
       }
+      let mobileprovision_path : String? = if target == IosArm64 {
+        let mp_raw = match non_empty_env_str("MX_APPLE_MOBILEPROVISION") {
+          Some(v) => v
+          None => self.manifest.apple.ios.mobileprovision.trim().to_owned()
+        }
+        if !mp_raw.is_empty() {
+          let abs = if is_abs_path(mp_raw) {
+            mp_raw
+          } else {
+            join_path(self.project_dir, mp_raw)
+          }
+          Some(abs)
+        } else {
+          None
+        }
+      } else {
+        None
+      }
+      let ios_ent_overrides : Map[String, @Manifest.TomlValue] = Map([])
+      for k, v in self.manifest.apple.ios.entitlements {
+        ios_ent_overrides[k] = v
+      }
+      if mobileprovision_path is Some(mp_path) &&
+        (@CoreFfi.fs_is_file(mp_path) catch { _ => false }) {
+        let mp_bytes = @CoreFfi.fs_read_bytes(mp_path) catch { _ => b"" }
+        if !mp_bytes.is_empty() {
+          if (Ok(@Plist.parse_mobileprovision(mp_bytes)) catch { e => Err(e) })
+            is Ok(prof) {
+            if ios_ent_overrides.get("application-identifier") is None {
+              let resolved_id = prof.resolved_app_id(self.manifest.app.id)
+              if !resolved_id.is_empty() {
+                ios_ent_overrides["application-identifier"] = @Manifest.TStr(
+                  resolved_id,
+                )
+              }
+            }
+            if ios_ent_overrides.get("com.apple.developer.team-identifier")
+              is None &&
+              !prof.team_ids.is_empty() {
+              ios_ent_overrides["com.apple.developer.team-identifier"] = @Manifest.TStr(
+                prof.team_ids[0],
+              )
+            }
+          }
+        }
+      }
       let ent_stage = join_path(self.out_dir, ".entitlements_\{tid}.plist")
       let ent_path : String? = match
-        render_entitlements_plist(
-          caps.apple_entitlements,
-          self.manifest.apple.ios.entitlements,
-        ) {
+        render_entitlements_plist(caps.apple_entitlements, ios_ent_overrides) {
         Some(plist_xml) => {
           @CoreFfi.fs_mkdir_all(self.out_dir) catch {
             _ => ()
@@ -1447,21 +1541,8 @@ pub async fn XtoolContext::pack(
         self.manifest.apple.ios.info_plist_merge,
         self.manifest.apple.ios.info_plist,
       )
-      let mobileprovision_path : String? = if target == IosArm64 &&
-        !self.manifest.apple.ios.mobileprovision.trim().is_empty() {
-        let mp_raw = self.manifest.apple.ios.mobileprovision.trim().to_owned()
-        let abs = if is_abs_path(mp_raw) {
-          mp_raw
-        } else {
-          join_path(self.project_dir, mp_raw)
-        }
-        Some(abs)
-      } else {
-        None
-      }
-      let ios_signing_id : String? = if target == IosArm64 &&
-        !self.manifest.apple.signing.trim().is_empty() {
-        Some(self.manifest.apple.signing.trim().to_owned())
+      let ios_signing_id : String? = if target == IosArm64 {
+        resolve_apple_signing_identity(self.manifest.apple.signing)
       } else {
         None
       }
@@ -1557,6 +1638,7 @@ pub async fn XtoolContext::pack(
         self.manifest.android.target_sdk,
         android_host_stage,
       )
+      let (keystore_path, keystore_pass, key_alias, key_pass) = resolve_android_keystore_from_env()
       let spec = @Pack.AndroidPackSpec::new(
         app_name=self.manifest.app.name,
         package_id=pkg_id,
@@ -1574,6 +1656,10 @@ pub async fn XtoolContext::pack(
         java_inputs~,
         icon_png~,
         assets_dir~,
+        keystore_path~,
+        keystore_pass~,
+        key_alias~,
+        key_pass~,
       )
       let is_aab = fmt_override == "aab" || fmt_override == "android-aab"
       let res = if is_aab {
@@ -2012,13 +2098,10 @@ pub async fn XtoolContext::pack_macos_universal(
   }
   record_stage("merge", @CoreFfi.monotonic_ms() - merge_t0)
 
-  let uni_signing_id : String? = if self.manifest.apple.signing
-    .trim()
-    .is_empty() {
-    None
-  } else {
-    Some(self.manifest.apple.signing.trim().to_owned())
-  }
+  let uni_signing_id = resolve_apple_signing_identity(
+    self.manifest.apple.signing,
+  )
+  let uni_installer_id = non_empty_env_str("MX_APPLE_INSTALLER_SIGN_IDENTITY")
   if !skip_codesign {
     let sign_t0 = @CoreFfi.monotonic_ms()
     emit_phase("sign")
@@ -2084,6 +2167,7 @@ pub async fn XtoolContext::pack_macos_universal(
       merged,
       uni_dir,
       pkg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-macos-universal.pkg",
+      installer_identity=if skip_codesign { None } else { uni_installer_id },
     ) catch {
       err => raise XtoolError("pack macos-universal pkg failed: \{err}")
     }

@@ -96,6 +96,7 @@ pub(all) struct ProvisionProfileInfo {
 }
 pub fn ProvisionProfileInfo::is_app_store(Self) -> Bool
 pub fn ProvisionProfileInfo::matches_bundle_id(Self, String) -> Bool
+pub fn ProvisionProfileInfo::resolved_app_id(Self, String) -> String
 
 // Type aliases
 

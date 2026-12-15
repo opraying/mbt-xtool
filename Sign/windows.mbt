@@ -24,8 +24,9 @@ pub fn default_rfc3161_tsas() -> Array[String] {
 }
 
 ///|
-/// Constructs a `WindowsSignSpec`, falling back to `MX_WINDOWS_SIGN_COMMAND`
-/// and default RFC 3161 timestamp servers.
+/// Constructs a `WindowsSignSpec`, falling back to `MX_WINDOWS_SIGN_COMMAND`,
+/// `MX_WINDOWS_CERT_PATH` (`MX_WINDOWS_PFX`), `MX_WINDOWS_CERT_PASSWORD`
+/// (`MX_WINDOWS_PFX_PASSWORD`), `MX_WINDOWS_CERT_SHA1`, and default RFC 3161 TSAs.
 pub fn WindowsSignSpec::new(
   path : String,
   pfx_path~ : String? = None,
@@ -35,13 +36,38 @@ pub fn WindowsSignSpec::new(
   timestamp_urls~ : Array[String] = [],
   sign_command~ : String? = None,
 ) -> WindowsSignSpec {
+  fn win_env_opt(names : Array[String]) -> String? {
+    for n in names {
+      match @env.get_env_var(n) {
+        Some(v) if !v.trim().is_empty() => return Some(v.trim().to_owned())
+        _ => ()
+      }
+    }
+    None
+  }
   let effective_cmd = match sign_command {
     Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
+    _ => win_env_opt(["MX_WINDOWS_SIGN_COMMAND"])
+  }
+  let effective_pfx = match pfx_path {
+    Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
+    _ => win_env_opt(["MX_WINDOWS_CERT_PATH", "MX_WINDOWS_PFX"])
+  }
+  let effective_pass = match pfx_password {
+    Some(v) if !v.is_empty() => Some(v)
     _ =>
-      match @env.get_env_var("MX_WINDOWS_SIGN_COMMAND") {
-        Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
-        _ => None
+      match @env.get_env_var("MX_WINDOWS_CERT_PASSWORD") {
+        Some(v) if !v.is_empty() => Some(v)
+        _ =>
+          match @env.get_env_var("MX_WINDOWS_PFX_PASSWORD") {
+            Some(v) if !v.is_empty() => Some(v)
+            _ => None
+          }
       }
+  }
+  let effective_sha1 = match cert_sha1 {
+    Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
+    _ => win_env_opt(["MX_WINDOWS_CERT_SHA1"])
   }
   let tsas = if timestamp_urls.is_empty() {
     default_rfc3161_tsas()
@@ -50,9 +76,9 @@ pub fn WindowsSignSpec::new(
   }
   {
     path,
-    pfx_path,
-    pfx_password,
-    cert_sha1,
+    pfx_path: effective_pfx,
+    pfx_password: effective_pass,
+    cert_sha1: effective_sha1,
     description,
     timestamp_urls: tsas,
     sign_command: effective_cmd,

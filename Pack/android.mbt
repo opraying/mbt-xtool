@@ -464,7 +464,22 @@ fn resolve_keystore(
   }
   let cache_dir = match spec.keystore_cache_dir {
     Some(d) if !d.is_empty() => d
-    _ =>
+    _ => {
+      // Reuse standard Android Studio ~/.android/debug.keystore if it already exists
+      for home_env in ["HOME", "USERPROFILE"] {
+        match @env.get_env_var(home_env) {
+          Some(home) if !home.trim().is_empty() => {
+            let std_ks = join_path(
+              home.trim().to_owned(),
+              ".android/debug.keystore",
+            )
+            if (@CoreFfi.fs_is_file(std_ks) catch { _ => false }) {
+              return std_ks
+            }
+          }
+          _ => ()
+        }
+      }
       match @env.get_env_var("XDG_CACHE_HOME") {
         Some(xdg) if !xdg.is_empty() => join_path(xdg, "mbt/xtool")
         _ =>
@@ -483,6 +498,7 @@ fn resolve_keystore(
               }
           }
       }
+    }
   }
   @CoreFfi.fs_mkdir_all(cache_dir) catch {
     err => raise PackError("mkdir keystore cache '\{cache_dir}': \{err}")

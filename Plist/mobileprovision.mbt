@@ -157,6 +157,30 @@ pub fn ProvisionProfileInfo::matches_bundle_id(
 }
 
 ///|
+/// Expands wildcard `application-identifier` (`TEAMID.*` or `TEAMID.com.foo.*`)
+/// to the concrete `TEAMID.<bundle_id>` required by Apple device codesigning.
+pub fn ProvisionProfileInfo::resolved_app_id(
+  self : ProvisionProfileInfo,
+  bundle_id : String,
+) -> String {
+  let pat_full = self.app_id_pattern.trim().to_owned()
+  match pat_full.find(".") {
+    Some(dot) => {
+      let team = pat_full.clamped_view(start=0, end=dot).to_owned()
+      let pat = pat_full
+        .clamped_view(start=dot + 1, end=pat_full.length())
+        .to_owned()
+      if pat.has_suffix("*") && !team.is_empty() {
+        "\{team}.\{bundle_id}"
+      } else {
+        pat_full
+      }
+    }
+    None => pat_full
+  }
+}
+
+///|
 /// Returns true when the profile targets App Store / TestFlight distribution
 /// (neither device-list limited nor enterprise `ProvisionsAllDevices`).
 pub fn ProvisionProfileInfo::is_app_store(self : ProvisionProfileInfo) -> Bool {

@@ -226,5 +226,23 @@ test "sign_windows custom sign_command safely handles spaces and shell metachara
   ignore(@Sign.sign_windows(spec2))
   assert_eq(@CoreFfi.fs_read_text(out_capture2), "\{evil_path}|\{evil_path}")
 
+  // Verify discover_apple_auth_key_p8 rejects traversal key IDs and finds ./private_keys/AuthKey_<id>.p8
+  assert_eq(@Sign.discover_apple_auth_key_p8("../evil"), None)
+  let p8_dir = "private_keys"
+  let test_kid = "MXTESTKEY99"
+  let p8_path = "\{p8_dir}/AuthKey_\{test_kid}.p8"
+  let dir_existed = @CoreFfi.fs_is_dir(p8_dir) catch { _ => false }
+  @CoreFfi.fs_mkdir_all(p8_dir)
+  @CoreFfi.fs_write_text(
+    p8_path,
+    "-----BEGIN PRIVATE KEY-----\nDUMMY\n",
+    mode=384,
+  )
+  assert_eq(@Sign.discover_apple_auth_key_p8(test_kid), Some(p8_path))
+  let _ = @CoreFfi.fs_remove_all(p8_path) catch { _ => () }
+  if !dir_existed {
+    let _ = @CoreFfi.fs_remove_all(p8_dir) catch { _ => () }
+  }
+
   @CoreFfi.fs_remove_all(base)
 }

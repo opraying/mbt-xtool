@@ -611,6 +611,37 @@ async fn probe_apple_tools(host_os : String) -> Array[ProbeItem] {
         detail: "codesign not found in PATH",
       })
   }
+  if host_os == "macos" && is_executable_file("/usr/bin/security") {
+    let (code, out, _) = run_cmd("/usr/bin/security", [
+      "find-identity", "-v", "-p", "codesigning",
+    ])
+    if code == 0 {
+      let mut valid_count = 0
+      for raw in out.split("\n") {
+        let line = raw.trim().to_owned()
+        if line.contains(") ") && line.contains("\"") {
+          valid_count += 1
+        }
+      }
+      let env_hint = if non_empty_env("MX_APPLE_SIGN_IDENTITY") is Some(_) {
+        " (MX_APPLE_SIGN_IDENTITY set)"
+      } else {
+        ""
+      }
+      items.push({
+        name: "apple-keychain-identities",
+        category: "apple",
+        ok: valid_count > 0,
+        path: "/usr/bin/security",
+        version: "\{valid_count} valid",
+        detail: if valid_count > 0 {
+          "Keychain codesigning identities available\{env_hint}"
+        } else {
+          "No valid codesigning identity in Keychain (ad-hoc signing still works; set MX_APPLE_P12 or install Apple cert for distribution)"
+        },
+      })
+    }
+  }
   items
 }
 

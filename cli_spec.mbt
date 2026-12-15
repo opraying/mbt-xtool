@@ -564,14 +564,24 @@ fn build_cli_command() -> @argparse.Command {
         options=[
           @argparse.OptionArg(
             "p12",
-            about="PKCS#12 (.p12 / .pfx) signing identity file",
+            about="PKCS#12 (.p12 / .pfx) signing identity file (or MX_APPLE_P12 / MX_WINDOWS_CERT_PATH)",
           ),
           @argparse.OptionArg(
             "password",
-            about="Password for .p12 / .pfx archive",
+            about="Password for .p12 / .pfx archive (prefer MX_APPLE_P12_PASSWORD / MX_WINDOWS_CERT_PASSWORD env vars)",
           ),
-          @argparse.OptionArg("cert-pem", about="PEM certificate path"),
-          @argparse.OptionArg("key-pem", about="PEM private key path"),
+          @argparse.OptionArg(
+            "cert-sha1",
+            about="Windows Certificate Store SHA-1 thumbprint for signtool /sha1 (or MX_WINDOWS_CERT_SHA1)",
+          ),
+          @argparse.OptionArg(
+            "cert-pem",
+            about="PEM certificate path (or MX_APPLE_CERT_PEM)",
+          ),
+          @argparse.OptionArg(
+            "key-pem",
+            about="PEM private key path (or MX_APPLE_KEY_PEM)",
+          ),
           @argparse.OptionArg("entitlements", about="Entitlements plist path"),
           @argparse.OptionArg(
             "identifier",

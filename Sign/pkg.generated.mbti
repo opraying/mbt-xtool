@@ -8,6 +8,8 @@ import {
 // Values
 pub fn default_rfc3161_tsas() -> Array[String]
 
+pub fn discover_apple_auth_key_p8(String) -> String?
+
 pub fn notarize_apple(AppleNotarizeSpec) -> AppleNotarizeReport raise SignError
 
 pub fn sign_android_apk(apk_path~ : String, keystore_path~ : String, keystore_pass~ : String, key_alias~ : String, key_pass~ : String, apksigner_path? : String?) -> String raise SignError
