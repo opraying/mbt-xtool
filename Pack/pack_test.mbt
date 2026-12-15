@@ -1371,6 +1371,12 @@ test "pack_web, pack_workerd, pack_node, pack_bun, and pack_hermes run Oxc + Rol
   let html = @CoreFfi.fs_read_text(web_out.artifact_path)
   assert_true(html.contains("<link rel=\"stylesheet\" href=\"./multiweb.0."))
   assert_true(@CoreFfi.fs_is_file("\{base}/out_web/_headers"))
+  assert_true(@CoreFfi.fs_is_file("\{base}/out_web/web.manifest.json"))
+  let web_manifest_txt = @CoreFfi.fs_read_text(
+    "\{base}/out_web/web.manifest.json",
+  )
+  assert_true(web_manifest_txt.contains("\"entry\": \"multiweb."))
+  assert_true(web_manifest_txt.contains("\"format\": \"esm\""))
   let headers = @CoreFfi.fs_read_text("\{base}/out_web/_headers")
   assert_true(headers.contains("Cross-Origin-Opener-Policy: same-origin"))
 

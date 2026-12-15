@@ -4,7 +4,7 @@
 
 | Target (`-t`) | Aliases | Default Format | `mx pack` Output | `mx run` / `mx dev` |
 | :--- | :--- | :--- | :--- | :--- |
-| `web` | `browser`, `wasm` | `esm` | Content-hashed `.js` + `.css` + auto-discovered `index.html` + `manifest.webmanifest` + optional `_headers` (`COOP`/`COEP`) / `.zip` | Local static HTTP server (`[web].dev_port`, auto `COOP`/`COEP`) + watch repack |
+| `web` | `browser`, `wasm` | `esm` | Content-hashed `.js` + auto/lazy chunks + `web.manifest.json` (for SSG/SSR) + `.css` + auto-discovered `index.html` (`<link rel="modulepreload">`) + `manifest.webmanifest` + optional `_headers` (`COOP`/`COEP`) / `.zip` | Local static HTTP server (`[web].dev_port`, auto `COOP`/`COEP`) + watch repack |
 | `workerd` | `cf-worker`, `cloudflare`, `worker` | `esm` | Single-file `worker.mjs` (zero unresolved deps, `conditions: ["workerd","worker","browser"]`) + generated `wrangler.toml` (`nodejs_compat`) | `wrangler dev --local` + watch restart |
 | `node` | `nodejs` | `esm` / `cjs` | `<slug>.mjs` (or `.cjs`) + `package.json` (`node:*` kept external) | `node <artifact>` + watch restart |
 | `bun` | `bytecode` | `esm` | `<slug>.js` + AOT `<slug>.js.jsc` bytecode (plus lazy chunk `.js.jsc` + `chunks.manifest.json` when split; `-f esm` for plain `.mjs`) | `bun run <artifact>` + watch restart |

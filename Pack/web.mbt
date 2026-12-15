@@ -336,13 +336,28 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
 
   let extra_files : Array[String] = [hashed_js_path]
   let mut preload_links = ""
+  let preload_chunk_names : Array[Json] = []
+  let lazy_chunk_names : Array[Json] = []
+  let manifest_chunks : Array[Json] = []
   for ch in emitted_chunks {
     let ch_path = match ch.output_path {
       Some(p) if !p.is_empty() => p
       _ => join_path(spec.out_dir, ch.file_name)
     }
     extra_files.push(ch_path)
-    if !ch.is_lazy {
+    let ch_sha = @CoreFfi.sha256_file(ch_path) catch { _ => "" }
+    manifest_chunks.push(
+      Json::object({
+        "file": Json::string(ch.file_name),
+        "is_lazy": Json::boolean(ch.is_lazy),
+        "sha256": Json::string(ch_sha),
+        "bytes": Json::number(ch.bytes.to_double()),
+      }),
+    )
+    if ch.is_lazy {
+      lazy_chunk_names.push(Json::string(ch.file_name))
+    } else {
+      preload_chunk_names.push(Json::string(ch.file_name))
       preload_links = preload_links +
         "  <link rel=\"modulepreload\" href=\"./\{html_escape(ch.file_name)}\" />\n"
     }
@@ -364,6 +379,7 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
   }
 
   let mut css_links = preload_links
+  let css_names : Array[Json] = []
   for idx, raw_css in spec.css_files {
     let css_src = raw_css.trim().to_owned()
     if css_src.is_empty() {
@@ -387,9 +403,32 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
       err => raise PackError("copy CSS '\{abs_css}': \{err}")
     }
     extra_files.push(css_dst)
+    css_names.push(Json::string(css_name))
     css_links = css_links +
       "  <link rel=\"stylesheet\" href=\"./\{html_escape(css_name)}\" />\n"
   }
+
+  // Emit `web.manifest.json` so SSG / SSR HTML generators can consume content-hashed
+  // entry scripts, static modulepreload chunks, lazy route chunks, and CSS files cleanly.
+  let web_manifest = Json::object({
+    "version": Json::number(1.0),
+    "format": Json::string(web_opts.format),
+    "entry": Json::string(hashed_js_name),
+    "entry_sha256": Json::string(js_sha),
+    "preload_chunks": Json::array(preload_chunk_names),
+    "lazy_chunks": Json::array(lazy_chunk_names),
+    "css": Json::array(css_names),
+    "chunks": Json::array(manifest_chunks),
+  })
+  let web_manifest_path = join_path(spec.out_dir, "web.manifest.json")
+  @CoreFfi.fs_write_text(
+    web_manifest_path,
+    web_manifest.stringify(indent=2) + "\n",
+    mode=420,
+  ) catch {
+    err => raise PackError("write web.manifest.json: \{err}")
+  }
+  extra_files.push(web_manifest_path)
 
   let mut wasm_meta = ""
   if spec.wasm_path is Some(wp) && !wp.is_empty() {
