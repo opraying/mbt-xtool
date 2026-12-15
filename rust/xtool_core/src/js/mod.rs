@@ -3,7 +3,11 @@
 #[cfg(feature = "js-bundler")]
 mod bundle;
 #[cfg(feature = "js-bundler")]
+mod ctor_factory;
+#[cfg(feature = "js-bundler")]
 mod icf;
+#[cfg(feature = "js-bundler")]
+mod inline_fns;
 #[cfg(feature = "js-bundler")]
 mod lower_esm;
 #[cfg(feature = "js-bundler")]
@@ -52,6 +56,9 @@ pub extern "C" fn xtool_js_capabilities(out_len: *mut usize) -> *mut u8 {
                 "bigint_wrap_fold",
                 "icf_fold",
                 "private_props",
+                "ctor_to_factory",
+                "const_pool_dedup",
+                "inline_fns",
                 "bigint_const_hoist",
                 "lower_esm_script",
                 "mangle_internal_props",
@@ -391,6 +398,15 @@ function $panic() { throw new Error("panic"); }
         assert!(!out.code.contains("999983n === 0n"), "{}", out.code);
         assert!(out.code.contains("const __mx_bi_0="), "{}", out.code);
         assert!(out.code.contains("BigInt.asUintN(64, BigInt.asIntN(64, "), "{}", out.code);
+
+        // Verify power-of-2 modulo-zero algebraic reduction:
+        // `BigInt.asUintN(64, BigInt.asIntN(64, x) % 2n) === 0n` -> `((x) & 1n) === 0n`
+        let mod2 = "function f(x){return BigInt.asUintN(64, BigInt.asIntN(64, x) % 2n) === 0n;} console.log(f(4n));";
+        let mut p2 = ResolvedPasses::for_runtime(JsRuntime::Web, true, None);
+        p2.minify = false;
+        let out2 = optimize_source(mod2, "mod2.js", &p2).expect("mod2");
+        assert!(out2.code.contains("& 1n) === 0n"), "{}", out2.code);
+        assert!(!out2.code.contains("asIntN"), "{}", out2.code);
     }
 
     #[test]
@@ -520,6 +536,8 @@ console.log(
 "#;
         let mut passes = ResolvedPasses::for_runtime(JsRuntime::Web, true, None);
         passes.minify = false;
+        passes.ctor_to_factory = false;
+        passes.inline_fns = false;
         let out = optimize_source(src, "icf.js", &passes).expect("optimize");
         assert!(out.stats.fns_folded >= 3, "expected >=3 ICF folds: {:?}", out.stats);
         assert!(out.stats.forwarders_inlined >= 2, "expected >=2 forwarders: {:?}", out.stats);
@@ -531,5 +549,31 @@ console.log(
         assert!(!out.code.contains(".grow_at"), "private snake_case field should be mangled: {}", out.code);
         assert!(out.code.contains(".extern_field"), "FFI field must never be mangled: {}", out.code);
         assert!(out.code.contains(".val += `bounds check failed`"), "{}", out.code);
+    }
+
+    #[test]
+    fn lowers_ctors_to_factories_dedups_consts_and_inlines_helpers() {
+        let src = r#"
+function _M0TP2SV(str, start, end) { this.str = str; this.start = start; this.end = end; }
+function _M0DT3Opt(v) { this._0 = v; }
+_M0DT3Opt.prototype.$tag = 1;
+var _M0K1 = new _M0TP2SV("bg-", 0, 3);
+var _M0K2 = new _M0TP2SV("bg-", 0, 3);
+var _M0K3 = new _M0TP2SV("text-", 0, 5);
+function _M0FP5addOne(x) { return (x + 1) | 0; }
+function _M0FP4onlyOnce(a, b) { return _M0FP5addOne(a) + b | 0; }
+console.log(_M0K1.str, _M0K2.str, _M0K3.str, new _M0DT3Opt(_M0FP4onlyOnce(10, 20)).$tag);
+"#;
+        let mut passes = ResolvedPasses::for_runtime(JsRuntime::Web, true, None);
+        passes.minify = false;
+        let out = optimize_source(src, "cf.js", &passes).expect("optimize");
+        assert_eq!(out.stats.ctors_lowered, 2, "{:?}", out.stats);
+        assert!(out.stats.new_calls_dropped >= 4, "{:?}", out.stats);
+        assert_eq!(out.stats.consts_deduped, 1, "{:?}", out.stats);
+        assert!(out.stats.fns_inlined >= 2, "{:?}", out.stats);
+        assert!(!out.code.contains("new _M0TP2SV"), "{}", out.code);
+        assert!(!out.code.contains(".prototype.$tag"), "{}", out.code);
+        assert!(!out.code.contains("var _M0K2"), "{}", out.code);
+        assert!(!out.code.contains("function _M0FP4onlyOnce"), "{}", out.code);
     }
 }

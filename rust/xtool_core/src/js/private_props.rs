@@ -368,6 +368,53 @@ pub fn mangle_private_struct_props(
                     *prop_freq.entry(f).or_insert(0) += 1;
                 }
             }
+        } else if let Statement::VariableDeclaration(vdecl) = stmt {
+            // Pure MoonBit top-level `var _M0... = _M0...(...)` (e.g. memoized UI components)
+            // should be probed with FFI-global detection rather than blindly tainting all fields.
+            // Direct `var _M0... = (...) => ...` / `function(...)` initializers are `extern "js"`
+            // helpers and always taint every snake_case property they access.
+            let is_pure_m0_val_init = vdecl.declarations.iter().all(|d| {
+                let is_m0_name = matches!(
+                    &d.id,
+                    oxc_ast::ast::BindingPattern::BindingIdentifier(bi)
+                        if bi.name.as_str().starts_with("_M0")
+                );
+                let is_direct_extern_fn = d.init.as_ref().is_some_and(|init| {
+                    matches!(
+                        init.without_parentheses(),
+                        Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                    )
+                });
+                is_m0_name && !is_direct_extern_fn
+            });
+            if is_pure_m0_val_init {
+                let mut probe = FnProbe {
+                    touches_ffi_global: false,
+                    this_assigned_snakes: Vec::new(),
+                    all_prop_names: Vec::new(),
+                    snake_prop_uses: Vec::new(),
+                    string_taints: Vec::new(),
+                    nested_fn_depth: 0,
+                };
+                probe.visit_variable_declaration(vdecl);
+                all_prop_names.extend(probe.all_prop_names);
+                unsafe_props.extend(probe.string_taints);
+                if probe.touches_ffi_global {
+                    unsafe_props.extend(probe.snake_prop_uses);
+                } else {
+                    for f in probe.snake_prop_uses {
+                        *prop_freq.entry(f).or_insert(0) += 1;
+                    }
+                }
+            } else {
+                let mut scan = TopLevelTaintScan {
+                    all_prop_names: HashSet::new(),
+                    unsafe_props: HashSet::new(),
+                };
+                scan.visit_statement(stmt);
+                all_prop_names.extend(scan.all_prop_names);
+                unsafe_props.extend(scan.unsafe_props);
+            }
         } else {
             // Anything outside a pure `_M0*` FunctionDeclaration (including `var _M0... = () => ...`
             // extern "js" helpers, entry.mjs, and top-level scripts) taints all snake_case props it touches.

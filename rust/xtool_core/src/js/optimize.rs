@@ -41,7 +41,9 @@ use oxc_span::{GetSpan, SourceType};
 use serde::{Deserialize, Serialize};
 use string_wizard::{Hires, MagicString, SourceMapOptions};
 
+use super::ctor_factory;
 use super::icf;
+use super::inline_fns;
 use super::lower_esm::{self, Edit};
 use super::private_props;
 
@@ -95,6 +97,9 @@ pub struct JsPassOptions {
     pub bigint_wrap_fold: Option<bool>,
     pub icf_fold: Option<bool>,
     pub private_props: Option<bool>,
+    pub ctor_to_factory: Option<bool>,
+    pub const_pool_dedup: Option<bool>,
+    pub inline_fns: Option<bool>,
     pub bigint_const_hoist: Option<bool>,
     pub lower_esm_script: Option<bool>,
     pub minify: Option<bool>,
@@ -113,6 +118,9 @@ pub struct ResolvedPasses {
     pub bigint_wrap_fold: bool,
     pub icf_fold: bool,
     pub private_props: bool,
+    pub ctor_to_factory: bool,
+    pub const_pool_dedup: bool,
+    pub inline_fns: bool,
     pub bigint_const_hoist: bool,
     pub lower_esm_script: bool,
     pub minify: bool,
@@ -136,6 +144,9 @@ impl ResolvedPasses {
                 bigint_wrap_fold: true,
                 icf_fold: release,
                 private_props: release,
+                ctor_to_factory: release,
+                const_pool_dedup: release,
+                inline_fns: release,
                 bigint_const_hoist: true,
                 lower_esm_script: true,
                 minify: release,
@@ -151,6 +162,9 @@ impl ResolvedPasses {
                 bigint_wrap_fold: true,
                 icf_fold: false,
                 private_props: false,
+                ctor_to_factory: false,
+                const_pool_dedup: false,
+                inline_fns: false,
                 bigint_const_hoist: false,
                 lower_esm_script: false,
                 minify: false,
@@ -166,6 +180,9 @@ impl ResolvedPasses {
                 bigint_wrap_fold: true,
                 icf_fold: release,
                 private_props: release,
+                ctor_to_factory: release,
+                const_pool_dedup: release,
+                inline_fns: release,
                 bigint_const_hoist: false,
                 lower_esm_script: false,
                 minify: release,
@@ -197,6 +214,15 @@ impl ResolvedPasses {
             }
             if let Some(v) = ov.private_props {
                 passes.private_props = v;
+            }
+            if let Some(v) = ov.ctor_to_factory {
+                passes.ctor_to_factory = v;
+            }
+            if let Some(v) = ov.const_pool_dedup {
+                passes.const_pool_dedup = v;
+            }
+            if let Some(v) = ov.inline_fns {
+                passes.inline_fns = v;
             }
             if let Some(v) = ov.bigint_const_hoist {
                 passes.bigint_const_hoist = v;
@@ -232,6 +258,11 @@ pub struct OptimizeStats {
     pub fns_folded: usize,
     pub forwarders_inlined: usize,
     pub private_props_mangled: usize,
+    pub ctors_lowered: usize,
+    pub new_calls_dropped: usize,
+    pub consts_deduped: usize,
+    pub fns_inlined: usize,
+    pub calls_inlined: usize,
     pub bigint_consts_hoisted: usize,
     pub esm_lowered: bool,
     pub minified: bool,
@@ -247,6 +278,11 @@ impl OptimizeStats {
         self.fns_folded += other.fns_folded;
         self.forwarders_inlined += other.forwarders_inlined;
         self.private_props_mangled += other.private_props_mangled;
+        self.ctors_lowered += other.ctors_lowered;
+        self.new_calls_dropped += other.new_calls_dropped;
+        self.consts_deduped += other.consts_deduped;
+        self.fns_inlined += other.fns_inlined;
+        self.calls_inlined += other.calls_inlined;
         self.bigint_consts_hoisted += other.bigint_consts_hoisted;
         self.esm_lowered = self.esm_lowered || other.esm_lowered;
         self.minified = self.minified || other.minified;
@@ -377,6 +413,14 @@ fn eval_const_bigint(expr: &Expression<'_>, source: &str) -> Option<i128> {
             UnaryOperator::UnaryPlus => eval_const_bigint(&u.argument, source),
             _ => None,
         },
+        Expression::CallExpression(call) => {
+            let (kind, arg) = match_bigint_wrap64(call)?;
+            let inner = eval_const_bigint(arg, source)?;
+            match kind {
+                BigIntWrapKind::Uint64 => Some((inner as u64) as i128),
+                BigIntWrapKind::Int64 => Some((inner as i64) as i128),
+            }
+        }
         _ => None,
     }
 }
@@ -741,6 +785,97 @@ struct BigIntFoldPass<'s> {
 }
 
 impl<'a> Visit<'a> for BigIntFoldPass<'_> {
+    fn visit_binary_expression(&mut self, bin: &oxc_ast::ast::BinaryExpression<'a>) {
+        // Algebraic reduction for MoonBit 64-bit modulo-zero tests:
+        //   `BigInt.asUintN(64, BigInt.asIntN(64, x) % 2n) === 0n` -> `((x) & 1n) === 0n`
+        //   `BigInt.asUintN(64, lhs % C) === 0n` (0 < |C| < 2^63)  -> `((lhs) % C) === 0n`
+        if matches!(
+            bin.operator,
+            BinaryOperator::StrictEquality | BinaryOperator::StrictInequality
+        ) {
+            let zero_and_other = if eval_const_bigint(&bin.right, self.source) == Some(0) {
+                Some(&bin.left)
+            } else if eval_const_bigint(&bin.left, self.source) == Some(0) {
+                Some(&bin.right)
+            } else {
+                None
+            };
+            if let Some(other) = zero_and_other {
+                if let Expression::CallExpression(outer_call) = other.without_parentheses() {
+                    if let Some((_, mut cur)) = match_bigint_wrap64(outer_call) {
+                        cur = cur.without_parentheses();
+                        while let Expression::CallExpression(ic) = cur {
+                            if let Some((_, next)) = match_bigint_wrap64(ic) {
+                                cur = next.without_parentheses();
+                            } else {
+                                break;
+                            }
+                        }
+                        if let Expression::BinaryExpression(rem) = cur {
+                            if rem.operator == BinaryOperator::Remainder {
+                                if let Some(c) = eval_const_bigint(&rem.right, self.source) {
+                                    let abs_c = c.abs();
+                                    let op_str = bin.operator.as_str();
+                                    if abs_c > 1
+                                        && abs_c < (1i128 << 63)
+                                        && (abs_c & (abs_c - 1)) == 0
+                                    {
+                                        // Power-of-two divisor: `(asIntN(64, x) % 2^k) === 0n`
+                                        // is exact-equivalent to `(x & (2^k - 1)) === 0n`.
+                                        let mut base = rem.left.without_parentheses();
+                                        let mut stripped = 1usize;
+                                        while let Expression::CallExpression(lc) = base {
+                                            if let Some((_, next)) = match_bigint_wrap64(lc) {
+                                                base = next.without_parentheses();
+                                                stripped += 1;
+                                            } else {
+                                                break;
+                                            }
+                                        }
+                                        let mut nested_folded = 0usize;
+                                        let (base_str, _) = render_bigint_expr(
+                                            base,
+                                            self.source,
+                                            true,
+                                            0,
+                                            &mut nested_folded,
+                                        );
+                                        let mask = abs_c - 1;
+                                        self.edits.push(Edit {
+                                            start: bin.span.start,
+                                            end: bin.span.end,
+                                            text: format!("(({base_str}) & {mask}n) {op_str} 0n"),
+                                        });
+                                        self.stats.bigint_wraps_folded += stripped + nested_folded;
+                                        return;
+                                    } else if abs_c > 0 && abs_c < (1i128 << 63) {
+                                        let mut nested_folded = 0usize;
+                                        let (lhs_str, _) = render_bigint_expr(
+                                            &rem.left,
+                                            self.source,
+                                            false,
+                                            0,
+                                            &mut nested_folded,
+                                        );
+                                        let rhs_str = rem.right.span().source_text(self.source);
+                                        self.edits.push(Edit {
+                                            start: bin.span.start,
+                                            end: bin.span.end,
+                                            text: format!("(({lhs_str}) % ({rhs_str})) {op_str} 0n"),
+                                        });
+                                        self.stats.bigint_wraps_folded += 1 + nested_folded;
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        walk::walk_binary_expression(self, bin);
+    }
+
     fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
         if match_bigint_wrap64(call).is_some() {
             let mut folded = 0usize;
@@ -1095,6 +1230,32 @@ pub fn optimize_source(
         stats.private_props_mangled += count;
     }
 
+    // Sub-pass B4: constructor -> own-$tag object-literal factory lowering
+    if passes.ctor_to_factory {
+        let (lowered, cf_stats) =
+            ctor_factory::run_ctor_to_factory(&current, filename, source_type_for(filename))?;
+        current = lowered;
+        stats.ctors_lowered += cf_stats.ctors_lowered;
+        stats.new_calls_dropped += cf_stats.new_calls_dropped;
+    }
+
+    // Sub-pass B5: immutable top-level constant pool deduplication
+    if passes.const_pool_dedup {
+        let (deduped, count) =
+            ctor_factory::run_const_pool_dedup(&current, filename, source_type_for(filename))?;
+        current = deduped;
+        stats.consts_deduped += count;
+    }
+
+    // Sub-pass B6: SWC/Closure-style hygienic single-return function inlining
+    if passes.inline_fns {
+        let (inlined, inl_stats) =
+            inline_fns::run_inline_fns(&current, filename, source_type_for(filename))?;
+        current = inlined;
+        stats.fns_inlined += inl_stats.fns_inlined;
+        stats.calls_inlined += inl_stats.calls_inlined;
+    }
+
     // Sub-pass C: lower_esm_script
     let mut final_map: Option<String> = None;
     if passes.lower_esm_script {
@@ -1145,6 +1306,9 @@ pub fn optimize_source(
         || stats.fns_folded > 0
         || stats.forwarders_inlined > 0
         || stats.private_props_mangled > 0
+        || stats.ctors_lowered > 0
+        || stats.consts_deduped > 0
+        || stats.fns_inlined > 0
         || stats.bigint_consts_hoisted > 0
     {
         let allocator = Allocator::default();
