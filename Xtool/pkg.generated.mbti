@@ -79,6 +79,8 @@ pub(all) struct PackSummary {
   build_stderr : String
   build_ms : Int64
   pack_ms : Int64
+  stage_timings : Array[(String, Int64)]
+  build_log_path : String
 }
 pub fn PackSummary::to_json(Self) -> String
 
@@ -98,8 +100,8 @@ pub async fn XtoolContext::doctor(target_filter? : String?) -> @Doctor.DoctorRep
 pub fn XtoolContext::generate_cap_scope(Self) -> String raise XtoolError
 pub async fn XtoolContext::load(project_dir~ : String, manifest_path? : String, out_dir? : String, xtool_exe? : String, use_ccache? : Bool, variant? : String) -> Self raise XtoolError
 pub fn XtoolContext::notarize_apple(@Sign.AppleNotarizeSpec) -> @Sign.AppleNotarizeReport raise XtoolError
-pub async fn XtoolContext::pack(Self, @Shim.TargetTriple, format? : String, release? : Bool, opt_size? : Bool, strip_symbols? : Bool?, skip_codesign? : Bool, stub_libs? : Array[String], quiet? : Bool, on_phase? : ((String) -> Unit)?) -> PackSummary raise XtoolError
-pub async fn XtoolContext::pack_macos_universal(Self, format? : String, release? : Bool, opt_size? : Bool, strip_symbols? : Bool?, skip_codesign? : Bool, quiet? : Bool, on_phase? : ((String) -> Unit)?) -> PackSummary raise XtoolError
+pub async fn XtoolContext::pack(Self, @Shim.TargetTriple, format? : String, release? : Bool, opt_size? : Bool, strip_symbols? : Bool?, skip_codesign? : Bool, stub_libs? : Array[String], quiet? : Bool, on_phase? : ((String) -> Unit)?, on_stage_done? : ((String, Int64) -> Unit)?) -> PackSummary raise XtoolError
+pub async fn XtoolContext::pack_macos_universal(Self, format? : String, release? : Bool, opt_size? : Bool, strip_symbols? : Bool?, skip_codesign? : Bool, quiet? : Bool, on_phase? : ((String) -> Unit)?, on_stage_done? : ((String, Int64) -> Unit)?) -> PackSummary raise XtoolError
 pub async fn XtoolContext::sdks() -> Array[@Sdk.SdkEntry]
 pub fn XtoolContext::sign_apple(String, identifier? : String?, hardened_runtime? : Bool) -> @Sign.AppleVerifyReport raise XtoolError
 pub fn XtoolContext::sign_linux(@Sign.LinuxSignSpec) -> String raise XtoolError

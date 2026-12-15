@@ -24,6 +24,7 @@ pub fn pack_macos_dmg(
   dmg_name~ : String = "",
   volume_name~ : String = "",
   codesign_identity~ : String? = None,
+  fast_compression~ : Bool = false,
 ) -> PackOutput raise PackError {
   if !(@CoreFfi.fs_is_file("/usr/bin/hdiutil") catch { _ => false }) {
     raise PackError(
@@ -70,13 +71,21 @@ pub fn pack_macos_dmg(
   let _ = @CoreFfi.fs_remove_all(dmg_path) catch { _ => () }
 
   // Retry hdiutil up to 3 times to handle transient macOS Spotlight/resource-busy errors.
+  let hdi_args : Array[String] = if fast_compression {
+    [
+      "create", "-volname", vol, "-srcfolder", stage_dir, "-ov", "-format", "UDZO",
+      "-imagekey", "zlib-level=1", dmg_path,
+    ]
+  } else {
+    [
+      "create", "-volname", vol, "-srcfolder", stage_dir, "-ov", "-format", "ULFO",
+      dmg_path,
+    ]
+  }
   let mut created = false
   let mut last_err = ""
   for _ in 0..<3 {
-    let res = @CoreFfi.exec("/usr/bin/hdiutil", [
-      "create", "-volname", vol, "-srcfolder", stage_dir, "-ov", "-format", "ULFO",
-      dmg_path,
-    ]) catch {
+    let res = @CoreFfi.exec("/usr/bin/hdiutil", hdi_args) catch {
       err => {
         last_err = "\{err}"
         continue

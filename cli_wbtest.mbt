@@ -159,7 +159,6 @@ test "CLI formatter helpers and new sdk/sign subcommands work cleanly" {
   assert_eq(format_bytes(512L), "512 B")
   assert_eq(format_bytes(2048L), "2.0 KB")
   assert_eq(format_bytes(3L * 1024L * 1024L), "3.0 MB")
-  assert_eq(short_sha256("abcdef0123456789"), "abcdef012345…")
   assert_eq(
     unwrap_error_envelope("XtoolError(Build failed\nline 2)"),
     "Build failed\nline 2",

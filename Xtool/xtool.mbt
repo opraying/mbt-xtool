@@ -35,6 +35,8 @@ pub(all) struct PackSummary {
   build_stderr : String
   build_ms : Int64
   pack_ms : Int64
+  stage_timings : Array[(String, Int64)]
+  build_log_path : String
 }
 
 ///|
@@ -312,6 +314,45 @@ pub async fn XtoolContext::load(
 }
 
 ///|
+fn write_sidecar_build_log(
+  dir : String,
+  stdout : String,
+  stderr : String,
+) -> String {
+  let sb = StringBuilder()
+  let e = stderr.trim().to_owned()
+  let o = stdout.trim().to_owned()
+  if !e.is_empty() {
+    sb.write_string(e)
+    sb.write_char('\n')
+  }
+  if !o.is_empty() {
+    if !e.is_empty() {
+      sb.write_char('\n')
+    }
+    sb.write_string(o)
+    sb.write_char('\n')
+  }
+  let content = sb.to_string()
+  if content.is_empty() || dir.trim().is_empty() {
+    return ""
+  }
+  let _ = @CoreFfi.fs_mkdir_all(dir) catch { _ => () }
+  let log_path = join_path(dir, "build.log")
+  let ok = try {
+    @CoreFfi.fs_write_text(log_path, content, mode=420)
+    true
+  } catch {
+    _ => false
+  }
+  if ok {
+    log_path
+  } else {
+    ""
+  }
+}
+
+///|
 /// Builds the configured entry package for `target` via `@Build.execute_build`.
 pub async fn XtoolContext::build(
   self : XtoolContext,
@@ -365,9 +406,15 @@ pub async fn XtoolContext::build(
     err =>
       raise XtoolError("Build failed for \{@Shim.target_id(target)}: \{err}")
   }
+  let log_path = write_sidecar_build_log(res.target_dir, res.stdout, res.stderr)
   if !res.ok {
+    let suffix = if log_path.is_empty() {
+      ""
+    } else {
+      "\nFull build log: \{log_path}"
+    }
     raise XtoolError(
-      "Build failed for \{@Shim.target_id(target)}: \{res.error_msg}",
+      "Build failed for \{@Shim.target_id(target)}: \{res.error_msg}\{suffix}",
     )
   }
   res
@@ -549,33 +596,46 @@ async fn run_tool_quiet(
 
 ///|
 /// Extracts sidecar debug symbols into `<out_dir>/<tid>/symbols/` and strips a staged copy
-/// of `binary_path` when `should_strip` is true. Never mutates the original `_build` artifact.
+/// of `binary_path` when `should_strip` is true, with a content-addressed SHA-256 cache.
+/// Never mutates the original `_build` artifact. Returns `(path, cleanup_opt, cache_hit)`.
 async fn prepare_pack_binary(
   binary_path : String,
   target : @Shim.TargetTriple,
   slug : String,
   out_dir : String,
   should_strip : Bool,
-) -> (String, String?) noraise {
+) -> (String, String?, Bool) noraise {
   if !should_strip || binary_path.is_empty() {
-    return (binary_path, None)
+    return (binary_path, None, false)
   }
   match target {
-    Web | WindowsX86_64 | WindowsArm64 => return (binary_path, None)
+    Web | WindowsX86_64 | WindowsArm64 => return (binary_path, None, false)
     _ => ()
   }
   let tid = @Shim.target_id(target)
   let target_out = join_path(out_dir, tid)
   let symbols_dir = join_path(target_out, "symbols")
   @CoreFfi.fs_mkdir_all(symbols_dir) catch {
-    _ => return (binary_path, None)
+    _ => return (binary_path, None, false)
+  }
+  let cache_sha_path = join_path(symbols_dir, ".strip-\{slug}.sha256")
+  let cached_bin = join_path(symbols_dir, "\{slug}.stripped")
+  let src_sha = @CoreFfi.sha256_file(binary_path) catch { _ => "" }
+  if !src_sha.is_empty() &&
+    (@CoreFfi.fs_is_file(cached_bin) catch { _ => false }) {
+    let prev_sha = (@CoreFfi.fs_read_text(cache_sha_path) catch { _ => "" })
+      .trim()
+      .to_owned()
+    if prev_sha == src_sha {
+      return (cached_bin, None, true)
+    }
   }
   let staged = join_path(target_out, ".pack_bin_\{slug}")
   @CoreFfi.fs_remove_all(staged) catch {
     _ => ()
   }
   @CoreFfi.fs_copy_file(binary_path, staged, mode=493) catch {
-    _ => return (binary_path, None)
+    _ => return (binary_path, None, false)
   }
   match target {
     MacosArm64 | MacosX86_64 | IosArm64 | IosSimArm64 => {
@@ -593,7 +653,15 @@ async fn prepare_pack_binary(
         is Some(lstrip) {
         let _ = run_tool_quiet(lstrip, ["--strip-unneeded", staged])
       }
-      (staged, Some(staged))
+      if !src_sha.is_empty() {
+        let _ = @CoreFfi.fs_copy_file(staged, cached_bin, mode=493) catch {
+          _ => ()
+        }
+        let _ = @CoreFfi.fs_write_text(cache_sha_path, src_sha, mode=420) catch {
+          _ => ()
+        }
+      }
+      (staged, Some(staged), false)
     }
     LinuxX86_64 | LinuxArm64 => {
       let sym_out = join_path(symbols_dir, "\{slug}.debug")
@@ -609,7 +677,15 @@ async fn prepare_pack_binary(
             let _ = run_tool_quiet(sbin, ["--strip-unneeded", staged])
           }
       }
-      (staged, Some(staged))
+      if !src_sha.is_empty() {
+        let _ = @CoreFfi.fs_copy_file(staged, cached_bin, mode=493) catch {
+          _ => ()
+        }
+        let _ = @CoreFfi.fs_write_text(cache_sha_path, src_sha, mode=420) catch {
+          _ => ()
+        }
+      }
+      (staged, Some(staged), false)
     }
     AndroidArm64 | AndroidX86_64 => {
       let lib_slug = slug.replace_all(old="-", new="_")
@@ -642,9 +718,17 @@ async fn prepare_pack_binary(
       if strip_bin is Some(sb) {
         let _ = run_tool_quiet(sb, ["--strip-unneeded", staged])
       }
-      (staged, Some(staged))
+      if !src_sha.is_empty() {
+        let _ = @CoreFfi.fs_copy_file(staged, cached_bin, mode=493) catch {
+          _ => ()
+        }
+        let _ = @CoreFfi.fs_write_text(cache_sha_path, src_sha, mode=420) catch {
+          _ => ()
+        }
+      }
+      (staged, Some(staged), false)
     }
-    _ => (binary_path, None)
+    _ => (binary_path, None, false)
   }
 }
 
@@ -870,10 +954,19 @@ pub async fn XtoolContext::pack(
   stub_libs~ : Array[String] = [],
   quiet~ : Bool = false,
   on_phase~ : ((String) -> Unit)? = None,
+  on_stage_done~ : ((String, Int64) -> Unit)? = None,
 ) -> PackSummary raise XtoolError {
+  let stage_timings : Array[(String, Int64)] = []
   let emit_phase = fn(phase : String) { if on_phase is Some(cb) { cb(phase) } }
+  let record_stage = fn(name : String, ms : Int64) {
+    stage_timings.push((name, ms))
+    if on_stage_done is Some(cb) {
+      cb(name, ms)
+    }
+  }
   let effective_release = release || opt_size
-  let should_strip = strip_symbols.unwrap_or(effective_release)
+  let should_strip = strip_symbols.unwrap_or(effective_release) &&
+    !(target is (Web | WindowsX86_64 | WindowsArm64))
   let caps = @Manifest.map_capabilities(
     self.manifest.capabilities.allow,
     self.manifest.capabilities.reasons,
@@ -1006,6 +1099,8 @@ pub async fn XtoolContext::pack(
     let hres = @Holt.inject_shell(inject_spec) catch {
       err => raise XtoolError("Pack holt-guest failed: \{err}")
     }
+    let h_ms = @CoreFfi.monotonic_ms() - h_t0
+    record_stage("inject", h_ms)
     return {
       target: tid,
       format: hres.format,
@@ -1017,7 +1112,9 @@ pub async fn XtoolContext::pack(
       build_stdout: "",
       build_stderr: "",
       build_ms: 0L,
-      pack_ms: @CoreFfi.monotonic_ms() - h_t0,
+      pack_ms: h_ms,
+      stage_timings,
+      build_log_path: "",
     }
   }
 
@@ -1085,20 +1182,27 @@ pub async fn XtoolContext::pack(
     stub_libs=effective_stub_libs,
     quiet~,
   )
+  record_stage("build", bres.elapsed_ms)
   @CoreFfi.fs_remove_all(win_res_stage) catch {
     _ => ()
   }
   let pack_t0 = @CoreFfi.monotonic_ms()
+  let strip_t0 = @CoreFfi.monotonic_ms()
   if should_strip {
     emit_phase("strip")
   }
-  let (pack_bin_path, staged_bin_cleanup) = prepare_pack_binary(
+  let (pack_bin_path, staged_bin_cleanup, strip_cached) = prepare_pack_binary(
     bres.artifact_path,
     target,
     self.manifest.app.slug,
     self.out_dir,
     should_strip,
   )
+  if should_strip {
+    let strip_label = if strip_cached { "strip (cached)" } else { "strip" }
+    record_stage(strip_label, @CoreFfi.monotonic_ms() - strip_t0)
+  }
+  let bundle_t0 = @CoreFfi.monotonic_ms()
   emit_phase("bundle")
 
   let pout : @Pack.PackOutput = match target {
@@ -1173,26 +1277,36 @@ pub async fn XtoolContext::pack(
       }
       if format.trim().to_lower() == "dmg" ||
         format.trim().to_lower() == "macos-dmg" {
+        record_stage("bundle", @CoreFfi.monotonic_ms() - bundle_t0)
+        let dmg_t0 = @CoreFfi.monotonic_ms()
         emit_phase("dmg")
-        @Pack.pack_macos_dmg(
+        let d_out = @Pack.pack_macos_dmg(
           res.artifact_path,
           join_path(self.out_dir, tid),
           dmg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-\{tid}.dmg",
           volume_name=self.manifest.app.name,
+          fast_compression=!effective_release,
         ) catch {
           err => raise XtoolError("Pack macos dmg failed: \{err}")
         }
+        record_stage("dmg", @CoreFfi.monotonic_ms() - dmg_t0)
+        d_out
       } else if format.trim().to_lower() == "pkg" ||
         format.trim().to_lower() == "macos-pkg" {
+        record_stage("bundle", @CoreFfi.monotonic_ms() - bundle_t0)
+        let pkg_t0 = @CoreFfi.monotonic_ms()
         emit_phase("pkg")
-        @Pack.pack_macos_pkg(
+        let p_out = @Pack.pack_macos_pkg(
           res.artifact_path,
           join_path(self.out_dir, tid),
           pkg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-\{tid}.pkg",
         ) catch {
           err => raise XtoolError("Pack macos pkg failed: \{err}")
         }
+        record_stage("pkg", @CoreFfi.monotonic_ms() - pkg_t0)
+        p_out
       } else {
+        record_stage("bundle", @CoreFfi.monotonic_ms() - bundle_t0)
         res
       }
     }
@@ -1545,11 +1659,26 @@ pub async fn XtoolContext::pack(
       }
     }
   }
+  let mut has_bundle_stage = false
+  for st in stage_timings {
+    if st.0 == "bundle" {
+      has_bundle_stage = true
+      break
+    }
+  }
+  if !has_bundle_stage {
+    record_stage("bundle", @CoreFfi.monotonic_ms() - bundle_t0)
+  }
   if staged_bin_cleanup is Some(sb) {
     @CoreFfi.fs_remove_all(sb) catch {
       _ => ()
     }
   }
+  let build_log_path = write_sidecar_build_log(
+    join_path(self.out_dir, tid),
+    bres.stdout,
+    bres.stderr,
+  )
   {
     target: tid,
     format: pout.format,
@@ -1562,6 +1691,8 @@ pub async fn XtoolContext::pack(
     build_stderr: bres.stderr,
     build_ms: bres.elapsed_ms,
     pack_ms: @CoreFfi.monotonic_ms() - pack_t0,
+    stage_timings,
+    build_log_path,
   }
 }
 
@@ -1675,28 +1806,71 @@ pub async fn XtoolContext::pack_macos_universal(
   skip_codesign~ : Bool = false,
   quiet~ : Bool = false,
   on_phase~ : ((String) -> Unit)? = None,
+  on_stage_done~ : ((String, Int64) -> Unit)? = None,
 ) -> PackSummary raise XtoolError {
+  let stage_timings : Array[(String, Int64)] = []
   let emit_phase = fn(phase : String) { if on_phase is Some(cb) { cb(phase) } }
-  emit_phase("build-arm64")
-  let arm = self.pack(
-    MacosArm64,
-    format="app",
-    release~,
-    opt_size~,
-    strip_symbols~,
-    skip_codesign=true,
-    quiet~,
-  )
-  emit_phase("build-x86_64")
-  let x64 = self.pack(
-    MacosX86_64,
-    format="app",
-    release~,
-    opt_size~,
-    strip_symbols~,
-    skip_codesign=true,
-    quiet~,
-  )
+  let record_stage = fn(name : String, ms : Int64) {
+    stage_timings.push((name, ms))
+    if on_stage_done is Some(cb) {
+      cb(name, ms)
+    }
+  }
+  let par_t0 = @CoreFfi.monotonic_ms()
+  emit_phase("build-universal")
+  let mut arm_res : Result[PackSummary, XtoolError]? = None
+  let mut x64_res : Result[PackSummary, XtoolError]? = None
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      arm_res = Some(
+        Ok(
+          self.pack(
+            MacosArm64,
+            format="app",
+            release~,
+            opt_size~,
+            strip_symbols~,
+            skip_codesign=true,
+            quiet~,
+          ),
+        ) catch {
+          err => Err(err)
+        },
+      )
+    })
+    group.spawn_bg(() => {
+      x64_res = Some(
+        Ok(
+          self.pack(
+            MacosX86_64,
+            format="app",
+            release~,
+            opt_size~,
+            strip_symbols~,
+            skip_codesign=true,
+            quiet~,
+          ),
+        ) catch {
+          err => Err(err)
+        },
+      )
+    })
+  }) catch {
+    err => raise XtoolError("macos-universal parallel build failed: \{err}")
+  }
+  let arm = match arm_res {
+    Some(Ok(v)) => v
+    Some(Err(e)) => raise e
+    None => raise XtoolError("macos-arm64 build task did not complete")
+  }
+  let x64 = match x64_res {
+    Some(Ok(v)) => v
+    Some(Err(e)) => raise e
+    None => raise XtoolError("macos-x86_64 build task did not complete")
+  }
+  let par_ms = @CoreFfi.monotonic_ms() - par_t0
+  record_stage("build-universal", par_ms)
+
   let merge_t0 = @CoreFfi.monotonic_ms()
   emit_phase("merge")
   let uni_dir = join_path(self.out_dir, "macos-universal")
@@ -1712,7 +1886,10 @@ pub async fn XtoolContext::pack_macos_universal(
   ) catch {
     err => raise XtoolError("merge macos-universal failed: \{err}")
   }
+  record_stage("merge", @CoreFfi.monotonic_ms() - merge_t0)
+
   if !skip_codesign {
+    let sign_t0 = @CoreFfi.monotonic_ms()
     emit_phase("sign")
     let spec = @Sign.AppleSignSpec::new(
       merged,
@@ -1723,27 +1900,35 @@ pub async fn XtoolContext::pack_macos_universal(
     let _ = @Sign.sign_apple(spec) catch {
       err => raise XtoolError("sign macos-universal failed: \{err}")
     }
+    record_stage("sign", @CoreFfi.monotonic_ms() - sign_t0)
   }
   let fmt = format.trim().to_owned().to_lower()
   let pout : @Pack.PackOutput = if fmt == "dmg" || fmt == "macos-dmg" {
+    let dmg_t0 = @CoreFfi.monotonic_ms()
     emit_phase("dmg")
-    @Pack.pack_macos_dmg(
+    let out = @Pack.pack_macos_dmg(
       merged,
       uni_dir,
       dmg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-macos-universal.dmg",
       volume_name=self.manifest.app.name,
+      fast_compression=!(release || opt_size),
     ) catch {
       err => raise XtoolError("pack macos-universal dmg failed: \{err}")
     }
+    record_stage("dmg", @CoreFfi.monotonic_ms() - dmg_t0)
+    out
   } else if fmt == "pkg" || fmt == "macos-pkg" {
+    let pkg_t0 = @CoreFfi.monotonic_ms()
     emit_phase("pkg")
-    @Pack.pack_macos_pkg(
+    let out = @Pack.pack_macos_pkg(
       merged,
       uni_dir,
       pkg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-macos-universal.pkg",
     ) catch {
       err => raise XtoolError("pack macos-universal pkg failed: \{err}")
     }
+    record_stage("pkg", @CoreFfi.monotonic_ms() - pkg_t0)
+    out
   } else {
     let bin = join_path(
       join_path(merged, "Contents/MacOS"),
@@ -1757,6 +1942,11 @@ pub async fn XtoolContext::pack_macos_universal(
       extra_files: [],
     }
   }
+  let combined_out = arm.build_stdout + "\n" + x64.build_stdout
+  let combined_err = arm.build_stderr + "\n" + x64.build_stderr
+  let build_log_path = write_sidecar_build_log(
+    uni_dir, combined_out, combined_err,
+  )
   {
     target: "macos-universal",
     format: pout.format,
@@ -1765,10 +1955,12 @@ pub async fn XtoolContext::pack_macos_universal(
     sha256: pout.sha256,
     slug: self.manifest.app.slug,
     bundle_id: self.manifest.app.id,
-    build_stdout: arm.build_stdout + "\n" + x64.build_stdout,
-    build_stderr: arm.build_stderr + "\n" + x64.build_stderr,
-    build_ms: arm.build_ms + x64.build_ms,
-    pack_ms: arm.pack_ms + x64.pack_ms + (@CoreFfi.monotonic_ms() - merge_t0),
+    build_stdout: combined_out,
+    build_stderr: combined_err,
+    build_ms: par_ms,
+    pack_ms: @CoreFfi.monotonic_ms() - merge_t0,
+    stage_timings,
+    build_log_path,
   }
 }
 

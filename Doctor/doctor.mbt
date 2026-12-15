@@ -1181,42 +1181,50 @@ pub async fn run_doctor(target_filter : String?) -> DoctorReport {
   let host_os = detect_host_os()
   let host_arch = detect_host_arch()
   let home = home_dir()
+  let mut moon_work = ""
+  let mut core_items : Array[ProbeItem] = []
+  let mut apple_items : Array[ProbeItem] = []
+  let mut android_items : Array[ProbeItem] = []
+  let mut linux_items : Array[ProbeItem] = []
+  let mut llvm_items : Array[ProbeItem] = []
+  let mut win_items : Array[ProbeItem] = []
+
+  let do_apple = should_probe_category(target_filter, "apple") &&
+    (host_os == "macos" || target_filter is Some(_))
+  let do_android = should_probe_category(target_filter, "android")
+  let do_linux = should_probe_category(target_filter, "linux")
+  let do_llvm = should_probe_category(target_filter, "llvm")
+  let do_win = should_probe_category(target_filter, "windows")
+
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      let (mw, items) = probe_core_tools(home)
+      moon_work = mw
+      core_items = items
+    })
+    if do_apple {
+      group.spawn_bg(() => apple_items = probe_apple_tools(host_os))
+    }
+    if do_android {
+      group.spawn_bg(() => android_items = probe_android_tools(home))
+    }
+    if do_linux {
+      group.spawn_bg(() => linux_items = probe_linux_cross_tools())
+    }
+    if do_llvm {
+      group.spawn_bg(() => llvm_items = probe_llvm_tools())
+    }
+    if do_win {
+      group.spawn_bg(() => win_items = probe_windows_tools(home))
+    }
+  })
+
   let probes : Array[ProbeItem] = []
-
-  let (moon_work, core_items) = probe_core_tools(home)
-  for item in core_items {
-    probes.push(item)
-  }
-
-  if should_probe_category(target_filter, "apple") {
-    // Only auto-probe Apple on Darwin unless specifically filtered to apple/macos/ios
-    if host_os == "macos" || target_filter is Some(_) {
-      for item in probe_apple_tools(host_os) {
-        probes.push(item)
-      }
-    }
-  }
-
-  if should_probe_category(target_filter, "android") {
-    for item in probe_android_tools(home) {
-      probes.push(item)
-    }
-  }
-
-  if should_probe_category(target_filter, "linux") {
-    for item in probe_linux_cross_tools() {
-      probes.push(item)
-    }
-  }
-
-  if should_probe_category(target_filter, "llvm") {
-    for item in probe_llvm_tools() {
-      probes.push(item)
-    }
-  }
-
-  if should_probe_category(target_filter, "windows") {
-    for item in probe_windows_tools(home) {
+  for
+    batch in [
+      core_items, apple_items, android_items, linux_items, llvm_items, win_items,
+    ] {
+    for item in batch {
       probes.push(item)
     }
   }

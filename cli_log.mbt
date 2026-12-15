@@ -210,15 +210,6 @@ fn dir_size_bytes(path : String, depth : Int32) -> Int64 {
 }
 
 ///|
-fn short_sha256(sha : String) -> String {
-  if sha.length() <= 12 {
-    sha
-  } else {
-    sha[:12].to_owned() + "…"
-  }
-}
-
-///|
 fn CliLogger::banner(
   self : CliLogger,
   cmd : String,
@@ -392,6 +383,7 @@ fn CliLogger::emit_build_diagnostics(
   self : CliLogger,
   stdout : String,
   stderr : String,
+  log_path~ : String = "",
 ) -> Unit {
   if self.json || self.quiet {
     return
@@ -400,16 +392,23 @@ fn CliLogger::emit_build_diagnostics(
   if combined.is_empty() {
     return
   }
-  if self.verbose > 0 {
-    self.print_gutter(combined, max_lines=200)
-    return
-  }
   let warns = count_compiler_warnings(combined)
-  if warns > 0 {
+  if !log_path.is_empty() {
+    let warn_note = if warns > 0 {
+      let plural = if warns == 1 { "warning" } else { "warnings" }
+      "  \{self.yellow("(\{warns} \{plural})")}"
+    } else {
+      ""
+    }
+    self.kv("log", "\{log_path}\{warn_note}")
+  } else if warns > 0 && self.verbose <= 0 {
     let plural = if warns == 1 { "warning" } else { "warnings" }
     eprintln(
-      "    \{self.yellow("⚠")} \{self.dim("\{warns} compiler \{plural} hidden (pass -v to inspect)")}",
+      "    \{self.yellow("⚠")} \{self.dim("\{warns} compiler \{plural} (pass -v to view inline)")}",
     )
+  }
+  if self.verbose > 0 {
+    self.print_gutter(combined, max_lines=200)
   }
 }
 
@@ -549,9 +548,15 @@ fn CliLogger::print_pack_summary(
   }
   self.kv("artifact", "\{s.artifact_path}\{size_tag}")
   if !s.sha256.is_empty() {
-    self.kv("sha256", self.dim(short_sha256(s.sha256)))
+    self.kv("sha256", s.sha256)
   }
-  if s.build_ms > 0L || s.pack_ms > 0L {
+  if !s.stage_timings.is_empty() {
+    let parts : Array[String] = []
+    for st in s.stage_timings {
+      parts.push("\{st.0} \{format_duration_ms(st.1)}")
+    }
+    self.kv("stages", self.dim(parts.join(" · ")))
+  } else if s.build_ms > 0L || s.pack_ms > 0L {
     self.kv(
       "timing",
       self.dim(
@@ -559,7 +564,11 @@ fn CliLogger::print_pack_summary(
       ),
     )
   }
-  self.emit_build_diagnostics(s.build_stdout, s.build_stderr)
+  self.emit_build_diagnostics(
+    s.build_stdout,
+    s.build_stderr,
+    log_path=s.build_log_path,
+  )
 }
 
 ///|

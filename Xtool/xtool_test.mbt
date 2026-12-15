@@ -125,6 +125,8 @@ test "format_build_results_json and format_pack_summaries_json emit valid JSON" 
     build_stderr: "",
     build_ms: 0L,
     pack_ms: 0L,
+    stage_timings: [],
+    build_log_path: "",
   }
   assert_true(@json.valid(summary.to_json()))
 

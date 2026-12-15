@@ -55,7 +55,7 @@ pub fn pack_linux_targz(LinuxPackSpec) -> PackOutput raise PackError
 
 pub fn pack_macos_app(MacosPackSpec) -> PackOutput raise PackError
 
-pub fn pack_macos_dmg(String, String, dmg_name? : String, volume_name? : String, codesign_identity? : String?) -> PackOutput raise PackError
+pub fn pack_macos_dmg(String, String, dmg_name? : String, volume_name? : String, codesign_identity? : String?, fast_compression? : Bool) -> PackOutput raise PackError
 
 pub fn pack_macos_pkg(String, String, pkg_name? : String, installer_identity? : String?) -> PackOutput raise PackError
 

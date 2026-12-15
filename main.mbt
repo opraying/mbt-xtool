@@ -489,19 +489,15 @@ async fn cmd_build(
   )
   let total_steps = targets.length()
   let results : Array[@Build.BuildResult] = []
-  for idx, target in targets {
+  if total_steps == 1 {
+    let target = targets[0]
     let tid = @Shim.target_id(target)
-    log.step_live(
-      idx + 1,
-      total_steps,
-      "Compiling",
-      "\{tid} (\{mode_label})…",
-    )
+    log.step_live(1, 1, "Compiling", "\{tid} (\{mode_label})…")
     let res = ctx.build(target, release~, opt_size~, stub_libs~, quiet=true) catch {
       err => log.fail("\{err}")
     }
     results.push(res)
-    log.step_done(idx + 1, total_steps, "Compiled", tid, res.elapsed_ms)
+    log.step_done(1, 1, "Compiled", tid, res.elapsed_ms)
     let sz = dir_size_bytes(res.artifact_path, 0)
     let sz_tag = if sz >= 0L {
       "  \{log.dim("(\{format_bytes(sz)})")}"
@@ -509,7 +505,62 @@ async fn cmd_build(
       ""
     }
     log.kv("binary", "\{res.artifact_path}\{sz_tag}")
-    log.emit_build_diagnostics(res.stdout, res.stderr)
+    let lp = join_path(res.target_dir, "build.log")
+    let has_log = @CoreFfi.fs_is_file(lp) catch { _ => false }
+    log.emit_build_diagnostics(
+      res.stdout,
+      res.stderr,
+      log_path=if has_log { lp } else { "" },
+    )
+  } else {
+    let t0 = @CoreFfi.monotonic_ms()
+    log.info("build", "compiling \{total_steps} targets in parallel…")
+    let slots : Array[Result[@Build.BuildResult, @Xtool.XtoolError]?] = Array::make(
+      total_steps,
+      None,
+    )
+    @async.with_task_group(group => {
+      for idx, target in targets {
+        group.spawn_bg(() => {
+          slots[idx] = Some(
+            Ok(ctx.build(target, release~, opt_size~, stub_libs~, quiet=true)) catch {
+              err => Err(err)
+            },
+          )
+        })
+      }
+    }) catch {
+      err => log.fail("Parallel build failed: \{err}")
+    }
+    for idx, slot in slots {
+      let tid = @Shim.target_id(targets[idx])
+      match slot {
+        Some(Ok(res)) => {
+          results.push(res)
+          log.step_done(idx + 1, total_steps, "Compiled", tid, res.elapsed_ms)
+          let sz = dir_size_bytes(res.artifact_path, 0)
+          let sz_tag = if sz >= 0L {
+            "  \{log.dim("(\{format_bytes(sz)})")}"
+          } else {
+            ""
+          }
+          log.kv("binary", "\{res.artifact_path}\{sz_tag}")
+          let lp = join_path(res.target_dir, "build.log")
+          let has_log = @CoreFfi.fs_is_file(lp) catch { _ => false }
+          log.emit_build_diagnostics(
+            res.stdout,
+            res.stderr,
+            log_path=if has_log { lp } else { "" },
+          )
+        }
+        Some(Err(err)) => log.fail("\{err}")
+        None => log.fail("Build task for \{tid} did not complete")
+      }
+    }
+    log.ok(
+      "built",
+      "\{total_steps} targets in \{format_duration_ms(@CoreFfi.monotonic_ms() - t0)}",
+    )
   }
   if log.json {
     println(@Xtool.format_build_results_json(results))
@@ -585,10 +636,20 @@ async fn cmd_pack(
       meta="macos-universal · \{mode_label} · \{fmt_tag}",
     )
     let t0 = @CoreFfi.monotonic_ms()
-    let total_steps = if format_override == "dmg" || format_override == "pkg" {
-      5
+    let has_wrap = format_override == "dmg" ||
+      format_override == "macos-dmg" ||
+      format_override == "pkg" ||
+      format_override == "macos-pkg"
+    let total_steps = if has_wrap {
+      if skip_codesign {
+        3
+      } else {
+        4
+      }
+    } else if skip_codesign {
+      2
     } else {
-      4
+      3
     }
     let summary = ctx.pack_macos_universal(
       format=format_override,
@@ -599,19 +660,36 @@ async fn cmd_pack(
       quiet=true,
       on_phase=Some(fn(phase) {
         match phase {
-          "build-arm64" =>
-            log.step_live(1, total_steps, "Building", "macos-arm64…")
-          "build-x86_64" =>
-            log.step_live(2, total_steps, "Building", "macos-x86_64…")
+          "build-universal" =>
+            log.step_live(
+              1, total_steps, "Building", "macos-arm64 + macos-x86_64 in parallel…",
+            )
           "merge" =>
-            log.step_live(3, total_steps, "Merging", "lipo universal binary…")
+            log.step_live(2, total_steps, "Merging", "lipo universal binary…")
           "sign" =>
-            log.step_live(4, total_steps, "Signing", "universal .app bundle…")
-          "dmg" =>
-            log.step_live(total_steps, total_steps, "Imaging", "LZFSE .dmg…")
+            log.step_live(3, total_steps, "Signing", "universal .app bundle…")
+          "dmg" => log.step_live(total_steps, total_steps, "Imaging", ".dmg…")
           "pkg" =>
             log.step_live(
               total_steps, total_steps, "Packaging", "installer .pkg…",
+            )
+          _ => ()
+        }
+      }),
+      on_stage_done=Some(fn(stage, ms) {
+        match stage {
+          "build-universal" =>
+            log.step_done(
+              1, total_steps, "Built", "macos-arm64 + macos-x86_64", ms,
+            )
+          "merge" =>
+            log.step_done(2, total_steps, "Merged", "lipo universal binary", ms)
+          "sign" =>
+            log.step_done(3, total_steps, "Signed", "universal .app bundle", ms)
+          "dmg" => log.step_done(total_steps, total_steps, "Imaged", ".dmg", ms)
+          "pkg" =>
+            log.step_done(
+              total_steps, total_steps, "Packaged", "installer .pkg", ms,
             )
           _ => ()
         }
@@ -637,14 +715,20 @@ async fn cmd_pack(
     meta="\{mode_label} · \{targets.length()} target(s)",
   )
 
-  for target in targets {
+  if targets.length() == 1 {
+    let target = targets[0]
     let tid = @Shim.target_id(target)
     let t0 = @CoreFfi.monotonic_ms()
     let has_wrap = format_override == "dmg" ||
       format_override == "macos-dmg" ||
       format_override == "pkg" ||
       format_override == "macos-pkg"
-    let total_steps = if has_wrap { 3 } else { 2 }
+    let will_strip = strip_symbols.unwrap_or(release || opt_size) &&
+      !(target is (Web | WindowsX86_64 | WindowsArm64))
+    let total_steps = 2 +
+      (if will_strip { 1 } else { 0 }) +
+      (if has_wrap { 1 } else { 0 })
+    let bundle_idx = if will_strip { 3 } else { 2 }
     let summary = ctx.pack(
       target,
       format=format_override,
@@ -666,14 +750,55 @@ async fn cmd_pack(
           "strip" =>
             log.step_live(2, total_steps, "Stripping", "debug symbols…")
           "bundle" =>
-            log.step_live(2, total_steps, "Bundling", "\{tid} (\{fmt_tag})…")
+            log.step_live(
+              bundle_idx,
+              total_steps,
+              "Bundling",
+              "\{tid} (\{fmt_tag})…",
+            )
           "inject" =>
             log.step_live(1, 1, "Injecting", "Holt guest into \{tid} shell…")
           "dmg" =>
-            log.step_live(3, total_steps, "Imaging", "LZFSE .dmg disk image…")
+            log.step_live(total_steps, total_steps, "Imaging", ".dmg image…")
           "pkg" =>
             log.step_live(
-              3, total_steps, "Packaging", "macOS .pkg installer…",
+              total_steps, total_steps, "Packaging", "macOS .pkg installer…",
+            )
+          _ => ()
+        }
+      }),
+      on_stage_done=Some(fn(stage, ms) {
+        match stage {
+          "build" =>
+            log.step_done(
+              1,
+              total_steps,
+              "Compiled",
+              "\{tid} (\{mode_label})",
+              ms,
+            )
+          "strip" =>
+            log.step_done(
+              2, total_steps, "Stripped", "debug symbols -> symbols/", ms,
+            )
+          "strip (cached)" =>
+            log.step_done(
+              2, total_steps, "Stripped", "debug symbols (cached)", ms,
+            )
+          "bundle" =>
+            log.step_done(
+              bundle_idx,
+              total_steps,
+              "Bundled",
+              "\{tid} (\{fmt_tag})",
+              ms,
+            )
+          "inject" => log.step_done(1, 1, "Injected", "Holt guest (\{tid})", ms)
+          "dmg" =>
+            log.step_done(total_steps, total_steps, "Imaged", "macOS .dmg", ms)
+          "pkg" =>
+            log.step_done(
+              total_steps, total_steps, "Packaged", "macOS .pkg installer", ms,
             )
           _ => ()
         }
@@ -685,6 +810,60 @@ async fn cmd_pack(
     log.print_pack_summary(summary, @CoreFfi.monotonic_ms() - t0)
     outputs.push(
       (summary.target, summary.artifact_path, summary.slug, summary.bundle_id),
+    )
+  } else {
+    let t0 = @CoreFfi.monotonic_ms()
+    log.info("pack", "packaging \{targets.length()} targets in parallel…")
+    let slots : Array[(Result[@Xtool.PackSummary, @Xtool.XtoolError]?, Int64)] = Array::make(
+      targets.length(),
+      (None, 0L),
+    )
+    @async.with_task_group(group => {
+      for idx, target in targets {
+        group.spawn_bg(() => {
+          let st0 = @CoreFfi.monotonic_ms()
+          let res = Ok(
+            ctx.pack(
+              target,
+              format=format_override,
+              release~,
+              opt_size~,
+              strip_symbols~,
+              skip_codesign~,
+              stub_libs~,
+              quiet=true,
+            ),
+          ) catch {
+            err => Err(err)
+          }
+          slots[idx] = (Some(res), @CoreFfi.monotonic_ms() - st0)
+        })
+      }
+    }) catch {
+      err => log.fail("Parallel pack failed: \{err}")
+    }
+    for idx, pair in slots {
+      let tid = @Shim.target_id(targets[idx])
+      match pair.0 {
+        Some(Ok(summary)) => {
+          summaries.push(summary)
+          log.print_pack_summary(summary, pair.1)
+          outputs.push(
+            (
+              summary.target,
+              summary.artifact_path,
+              summary.slug,
+              summary.bundle_id,
+            ),
+          )
+        }
+        Some(Err(err)) => log.fail("\{err}")
+        None => log.fail("Pack task for \{tid} did not complete")
+      }
+    }
+    log.ok(
+      "packed",
+      "\{targets.length()} targets in \{format_duration_ms(@CoreFfi.monotonic_ms() - t0)}",
     )
   }
   if log.json {

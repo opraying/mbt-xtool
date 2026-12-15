@@ -159,7 +159,14 @@ pub fn build_cc_argv(
   expanded.append(manifest.cc_prefix_args[:])
   expanded.append(manifest.common_flags[:])
   if is_compile_only {
-    expanded.append(manifest.compile_flags[:])
+    for f in manifest.compile_flags {
+      // Omit project-specific -ffile-prefix-map when compiling MoonBit stdlib runtime
+      // sources so ccache hits 100% across all projects sharing the same target triple.
+      if is_runtime_c && f.has_prefix("-ffile-prefix-map=") {
+        continue
+      }
+      expanded.push(f)
+    }
     if is_runtime_c {
       expanded.append(manifest.runtime_c_flags[:])
     }

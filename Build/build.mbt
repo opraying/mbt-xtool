@@ -1479,6 +1479,14 @@ pub async fn execute_build(
     }
     // Prevent external ccache wrapping the shim; the shim wraps ccache internally after target flag expansion.
     extra_env["MOON_CC_WRAPPER"] = ""
+    if plan.use_ccache {
+      if @env.get_env_var("CCACHE_NOHASHDIR") is None {
+        extra_env["CCACHE_NOHASHDIR"] = "1"
+      }
+      if @env.get_env_var("CCACHE_SLOPPINESS") is None {
+        extra_env["CCACHE_SLOPPINESS"] = "file_macro,time_macros,pch_defines"
+      }
+    }
   }
 
   let args : Array[String] = ["build"]

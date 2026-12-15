@@ -539,71 +539,89 @@ pub async fn list_devices() -> Array[DeviceInfo] {
     arch: "wasm32",
   })
 
-  if discover_adb_bin(home) is Some(adb) {
-    let (code, stdout) = run_cmd(adb, ["devices", "-l"])
-    if code == 0 {
-      let android_devs = parse_adb_devices_output(stdout)
-      for d in android_devs {
-        let arch = if d.arch.length() == 0 && d.state == "ready" {
-          let (pcode, pout) = run_cmd(adb, [
-            "-s",
-            d.id,
-            "shell",
-            "getprop",
-            "ro.product.cpu.abi",
-          ])
-          if pcode == 0 {
-            normalize_android_abi(first_line(pout))
-          } else {
-            ""
+  let mut android_out : Array[DeviceInfo] = []
+  let mut sim_out_list : Array[DeviceInfo] = []
+  let mut apple_phys_out : Array[DeviceInfo] = []
+
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      if discover_adb_bin(home) is Some(adb) {
+        let (code, stdout) = run_cmd(adb, ["devices", "-l"])
+        if code == 0 {
+          let android_devs = parse_adb_devices_output(stdout)
+          let resolved : Array[DeviceInfo] = []
+          for d in android_devs {
+            let arch = if d.arch.length() == 0 && d.state == "ready" {
+              let (pcode, pout) = run_cmd(adb, [
+                "-s",
+                d.id,
+                "shell",
+                "getprop",
+                "ro.product.cpu.abi",
+              ])
+              if pcode == 0 {
+                normalize_android_abi(first_line(pout))
+              } else {
+                ""
+              }
+            } else {
+              d.arch
+            }
+            resolved.push({ ..d, arch, })
           }
-        } else {
-          d.arch
+          android_out = resolved
         }
-        out.push({ ..d, arch, })
       }
-    }
-  }
-
-  if @async.platform is MacOS {
-    let (sim_code, sim_out) = run_cmd("xcrun", [
-      "simctl", "list", "devices", "booted", "-j",
-    ])
-    if sim_code == 0 {
-      for d in parse_simctl_devices_json(sim_out) {
-        let arch = if d.arch.length() > 0 { d.arch } else { host_arch }
-        out.push({ ..d, arch, })
-      }
-    }
-
-    let (dev_code, dev_out) = run_cmd("xcrun", [
-      "devicectl", "list", "devices", "--timeout", "2",
-    ])
-    let mut apple_phys : Array[DeviceInfo] = []
-    if dev_code == 0 {
-      apple_phys = parse_devicectl_output(dev_out)
-    }
-    if apple_phys.is_empty() {
-      if find_in_path("idevice_id") is Some(idevice_bin) {
-        let (id_code, id_out) = run_cmd(idevice_bin, ["-l"])
-        if id_code == 0 {
-          for raw_line in id_out.split("\n") {
-            let udid = raw_line.trim().to_owned()
-            if udid.length() > 0 {
-              apple_phys.push({
-                id: udid,
-                name: "iOS Device (\{udid})",
-                platform: "ios",
-                kind: "device",
-                state: "ready",
-                arch: "arm64",
-              })
+    })
+    if @async.platform is MacOS {
+      group.spawn_bg(() => {
+        let (sim_code, sim_out) = run_cmd("xcrun", [
+          "simctl", "list", "devices", "booted", "-j",
+        ])
+        if sim_code == 0 {
+          let list : Array[DeviceInfo] = []
+          for d in parse_simctl_devices_json(sim_out) {
+            let arch = if d.arch.length() > 0 { d.arch } else { host_arch }
+            list.push({ ..d, arch, })
+          }
+          sim_out_list = list
+        }
+      })
+      group.spawn_bg(() => {
+        let (dev_code, dev_out) = run_cmd("xcrun", [
+          "devicectl", "list", "devices", "--timeout", "2",
+        ])
+        let mut apple_phys : Array[DeviceInfo] = []
+        if dev_code == 0 {
+          apple_phys = parse_devicectl_output(dev_out)
+        }
+        if apple_phys.is_empty() {
+          if find_in_path("idevice_id") is Some(idevice_bin) {
+            let (id_code, id_out) = run_cmd(idevice_bin, ["-l"])
+            if id_code == 0 {
+              for raw_line in id_out.split("\n") {
+                let udid = raw_line.trim().to_owned()
+                if udid.length() > 0 {
+                  apple_phys.push({
+                    id: udid,
+                    name: "iOS Device (\{udid})",
+                    platform: "ios",
+                    kind: "device",
+                    state: "ready",
+                    arch: "arm64",
+                  })
+                }
+              }
             }
           }
         }
-      }
+        apple_phys_out = apple_phys
+      })
     }
-    for d in apple_phys {
+  })
+
+  for batch in [android_out, sim_out_list, apple_phys_out] {
+    for d in batch {
       out.push(d)
     }
   }

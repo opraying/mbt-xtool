@@ -168,8 +168,45 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
     let slug = sanitize_slug(spec.app_name)
     let icns_name = "\{slug}.icns"
     let icns_dst = join_path(resources_dir, icns_name)
-    generate_icons(IconGenerateSpec::new(src_png=png, icns_path=Some(icns_dst)))
-    |> ignore
+    let mut used_cache = false
+    let png_sha = @CoreFfi.sha256_file(png) catch { _ => "" }
+    if !png_sha.is_empty() {
+      let cache_base = match @env.get_env_var("XDG_CACHE_HOME") {
+        Some(v) if !v.is_empty() => join_path(v, "mbt/xtool/icons")
+        _ =>
+          match @env.get_env_var("HOME") {
+            Some(h) if !h.is_empty() => join_path(h, ".cache/mbt/xtool/icons")
+            _ => ""
+          }
+      }
+      if !cache_base.is_empty() {
+        let cached_icns = join_path(cache_base, "\{png_sha}.icns")
+        if (@CoreFfi.fs_is_file(cached_icns) catch { _ => false }) {
+          if (Ok(@CoreFfi.fs_copy_file(cached_icns, icns_dst, mode=420)) catch {
+              _ => Err(())
+            })
+            is Ok(_) {
+            used_cache = true
+          }
+        } else {
+          let _ = @CoreFfi.fs_mkdir_all(cache_base) catch { _ => () }
+          generate_icons(
+            IconGenerateSpec::new(src_png=png, icns_path=Some(icns_dst)),
+          )
+          |> ignore
+          let _ = @CoreFfi.fs_copy_file(icns_dst, cached_icns, mode=420) catch {
+            _ => ()
+          }
+          used_cache = true
+        }
+      }
+    }
+    if !used_cache {
+      generate_icons(
+        IconGenerateSpec::new(src_png=png, icns_path=Some(icns_dst)),
+      )
+      |> ignore
+    }
     extra_files.push(icns_dst)
     { ..spec, icon_file: Some(icns_name), }
   } else {

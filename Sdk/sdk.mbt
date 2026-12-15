@@ -848,18 +848,21 @@ async fn probe_llvm_sdks() -> Array[SdkEntry] {
 /// Probes readiness of Apple, Android, Linux, Windows, and LLVM cross-compilation SDKs/tools.
 pub async fn list_sdks() -> Array[SdkEntry] {
   let home = home_dir()
+  let mut apple_items : Array[SdkEntry] = []
+  let mut android_items : Array[SdkEntry] = []
+  let mut lin_win_items : Array[SdkEntry] = []
+  let mut llvm_items : Array[SdkEntry] = []
+  @async.with_task_group(group => {
+    group.spawn_bg(() => apple_items = probe_apple_sdks(home))
+    group.spawn_bg(() => android_items = probe_android_sdks(home))
+    group.spawn_bg(() => lin_win_items = probe_linux_and_windows_sdks(home))
+    group.spawn_bg(() => llvm_items = probe_llvm_sdks())
+  })
   let entries : Array[SdkEntry] = []
-  for item in probe_apple_sdks(home) {
-    entries.push(item)
-  }
-  for item in probe_android_sdks(home) {
-    entries.push(item)
-  }
-  for item in probe_linux_and_windows_sdks(home) {
-    entries.push(item)
-  }
-  for item in probe_llvm_sdks() {
-    entries.push(item)
+  for batch in [apple_items, android_items, lin_win_items, llvm_items] {
+    for item in batch {
+      entries.push(item)
+    }
   }
   entries
 }
