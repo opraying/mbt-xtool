@@ -29,6 +29,8 @@ pub fn inspect_elf_needed_libs(String) -> Array[String]
 
 pub fn map_soname_to_deb_pkg(String) -> String?
 
+pub fn merge_macos_universal(String, String, String, String) -> String raise PackError
+
 pub fn normalize_win32_dpi_awareness(String) -> String
 
 pub fn pack_android_apk(AndroidPackSpec) -> PackOutput raise PackError
@@ -46,6 +48,8 @@ pub fn pack_linux_rpm(LinuxPackSpec) -> PackOutput raise PackError
 pub fn pack_linux_targz(LinuxPackSpec) -> PackOutput raise PackError
 
 pub fn pack_macos_app(MacosPackSpec) -> PackOutput raise PackError
+
+pub fn pack_macos_dmg(String, String, dmg_name? : String, volume_name? : String, codesign_identity? : String?) -> PackOutput raise PackError
 
 pub fn pack_web(WebPackSpec) -> PackOutput raise PackError
 

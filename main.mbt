@@ -270,6 +270,7 @@ async fn cmd_check(
   let manifest_arg = m_opt(m, "manifest")
   let out_dir_arg = m_opt(m, "out")
   let strict = m_flag(m, "strict")
+  let variant = m_opt(m, "variant")
   let (project_dir, manifest_path) = resolve_project_and_manifest(
     project_arg, manifest_arg,
   )
@@ -279,6 +280,7 @@ async fn cmd_check(
     manifest_path~,
     out_dir=out_dir_arg,
     xtool_exe=self_exe,
+    variant~,
   ) catch {
     err => log.fail("Load context failed: \{err}", code=2)
   }
@@ -453,6 +455,7 @@ async fn cmd_build(
   let use_ccache = !m_flag(m, "no-ccache")
   let project_arg = m_opt(m, "project")
   let manifest_arg = m_opt(m, "manifest")
+  let variant = m_opt(m, "variant")
   let stub_libs = m_opts(m, "stub-lib")
 
   let (project_dir, manifest_path) = resolve_project_and_manifest(
@@ -467,6 +470,7 @@ async fn cmd_build(
     manifest_path~,
     xtool_exe=self_exe,
     use_ccache~,
+    variant~,
   ) catch {
     err => log.fail("Load context failed: \{err}", code=2)
   }
@@ -518,6 +522,7 @@ async fn cmd_pack(
   let project_arg = m_opt(m, "project")
   let manifest_arg = m_opt(m, "manifest")
   let out_dir_arg = m_opt(m, "out")
+  let variant = m_opt(m, "variant")
   let skip_codesign = m_flag(m, "skip-codesign")
   let use_ccache = !m_flag(m, "no-ccache")
   let stub_libs = m_opts(m, "stub-lib")
@@ -535,6 +540,7 @@ async fn cmd_pack(
     out_dir=out_dir_arg,
     xtool_exe=self_exe,
     use_ccache~,
+    variant~,
   ) catch {
     err => log.fail("Load context failed: \{err}", code=2)
   }
@@ -1138,7 +1144,36 @@ async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
 ///|
 fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
   let target_path = m_opt(m, "artifact")
+  if m_flag(m, "win") ||
+    target_path.to_lower().has_suffix(".exe") ||
+    target_path.to_lower().has_suffix(".msix") {
+    let spec = @Sign.WindowsSignSpec::new(
+      target_path,
+      pfx_path=m_opt_some(m, "p12"),
+      pfx_password=m_opt_some(m, "password"),
+      timestamp_urls=m_opts(m, "tsa"),
+      sign_command=m_opt_some(m, "sign-command"),
+    )
+    let signed = @Sign.sign_windows(spec) catch {
+      err => log.fail("Windows signing failed: \{err}")
+    }
+    if log.json {
+      println(
+        Json::object({
+          "ok": Json::boolean(true),
+          "platform": Json::string("windows"),
+          "path": Json::string(signed),
+        }).stringify(indent=2),
+      )
+    } else {
+      log.ok("signed-win", signed)
+    }
+    return
+  }
+
   let verify_only = m_flag(m, "verify")
+  let notarize = m_flag(m, "notarize")
+  let staple = !m_flag(m, "no-staple")
   let p12_path = m_opt_some(m, "p12")
   let p12_password = m_opt_some(m, "password")
   let cert_pem_path = m_opt_some(m, "cert-pem")
@@ -1153,7 +1188,7 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
   } else {
     "adhoc"
   }
-  if !verify_only {
+  if !verify_only && !target_path.to_lower().has_suffix(".dmg") {
     let spec = @Sign.AppleSignSpec::new(
       target_path,
       identity~,
@@ -1169,6 +1204,41 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
       err => log.fail("sign failed: \{err}")
     }
     log.ok("signed", res)
+  }
+  if notarize {
+    let nspec = @Sign.AppleNotarizeSpec::new(
+      target_path,
+      keychain_profile=m_opt_some(m, "keychain-profile"),
+      key_path=m_opt_some(m, "notary-key"),
+      key_id=m_opt_some(m, "notary-key-id"),
+      issuer_id=m_opt_some(m, "notary-issuer"),
+      staple~,
+    )
+    log.info(
+      "notarize",
+      "submitting '\{target_path}' to Apple Notary Service...",
+    )
+    let nrep = @Sign.notarize_apple(nspec) catch {
+      err => log.fail("notarization failed: \{err}")
+    }
+    if log.json {
+      println(
+        Json::object({
+          "ok": Json::boolean(true),
+          "submission_id": Json::string(nrep.submission_id),
+          "status": Json::string(nrep.status),
+          "stapled": Json::boolean(nrep.stapled),
+        }).stringify(indent=2),
+      )
+      return
+    }
+    log.ok(
+      "notarized",
+      "id=\{nrep.submission_id} status=\{nrep.status} stapled=\{nrep.stapled}",
+    )
+    if target_path.to_lower().has_suffix(".dmg") {
+      return
+    }
   }
   let info = @Sign.verify_apple(target_path) catch {
     err => log.fail("verify failed: \{err}")

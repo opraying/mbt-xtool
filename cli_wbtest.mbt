@@ -114,3 +114,39 @@ test "CliLogger respects NO_COLOR, --no-color, CLICOLOR_FORCE, and --json" {
     true,
   )
 }
+
+///|
+test "argparse CLI parses --variant, --notarize, and --win Authenticode options" {
+  let cmd = build_cli_command()
+  guard cmd.parse_outcome(argv=[
+      "pack", "-t", "macos-arm64", "-f", "dmg", "--variant", "beta", "--release",
+    ])
+    is Parsed(pm) else {
+    fail("expected parsed pack dmg + variant")
+  }
+  guard pm.subcommand is Some(("pack", psub)) else { fail("expected pack sub") }
+  assert_eq(m_opt(psub, "format"), "dmg")
+  assert_eq(m_opt(psub, "variant"), "beta")
+
+  guard cmd.parse_outcome(argv=[
+      "sign", "App.dmg", "--notarize", "--keychain-profile", "notary-ci", "--no-staple",
+    ])
+    is Parsed(nm) else {
+    fail("expected parsed sign --notarize")
+  }
+  guard nm.subcommand is Some(("sign", nsub)) else { fail("expected sign sub") }
+  assert_eq(m_flag(nsub, "notarize"), true)
+  assert_eq(m_flag(nsub, "no-staple"), true)
+  assert_eq(m_opt(nsub, "keychain-profile"), "notary-ci")
+
+  guard cmd.parse_outcome(argv=[
+      "sign", "app.exe", "--win", "--p12", "cert.pfx", "--tsa", "http://tsa1", "--tsa",
+      "http://tsa2",
+    ])
+    is Parsed(wm) else {
+    fail("expected parsed sign --win")
+  }
+  guard wm.subcommand is Some(("sign", wsub)) else { fail("expected sign sub") }
+  assert_eq(m_flag(wsub, "win"), true)
+  assert_eq(m_opts(wsub, "tsa"), ["http://tsa1", "http://tsa2"])
+}

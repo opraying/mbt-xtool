@@ -241,6 +241,7 @@ pub async fn XtoolContext::load(
   out_dir~ : String = "",
   xtool_exe~ : String = "",
   use_ccache~ : Bool = true,
+  variant~ : String = "",
 ) -> XtoolContext raise XtoolError {
   let cwd = @env.current_dir().unwrap_or(".")
   let abs_proj = if project_dir.trim().is_empty() {
@@ -264,8 +265,15 @@ pub async fn XtoolContext::load(
     }
   }
 
-  let manifest = @Manifest.load_manifest(resolved_manifest) catch {
+  let base_manifest = @Manifest.load_manifest(resolved_manifest) catch {
     err => raise XtoolError("Manifest error: \{err}")
+  }
+  let manifest = if variant.trim().is_empty() {
+    base_manifest
+  } else {
+    base_manifest.apply_variant(variant) catch {
+      err => raise XtoolError("Variant error: \{err}")
+    }
   }
 
   let resolved_out = if out_dir.trim().is_empty() {
@@ -1079,9 +1087,11 @@ pub async fn XtoolContext::pack(
     MacosArm64 | MacosX86_64 => {
       if !fmt_override.is_empty() &&
         fmt_override != "app" &&
-        fmt_override != "macos-app" {
+        fmt_override != "macos-app" &&
+        fmt_override != "dmg" &&
+        fmt_override != "macos-dmg" {
         raise XtoolError(
-          "Unsupported macOS pack format '\{format}' (expected 'app')",
+          "Unsupported macOS pack format '\{format}' (expected 'app' or 'dmg')",
         )
       }
       let extra_plist_keys : Map[String, String] = Map([])
@@ -1141,7 +1151,18 @@ pub async fn XtoolContext::pack(
           _ => ()
         }
       }
-      res
+      if format.trim().to_lower() == "dmg" {
+        @Pack.pack_macos_dmg(
+          res.artifact_path,
+          join_path(self.out_dir, tid),
+          dmg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-\{tid}.dmg",
+          volume_name=self.manifest.app.name,
+        ) catch {
+          err => raise XtoolError("Pack macos dmg failed: \{err}")
+        }
+      } else {
+        res
+      }
     }
     IosArm64 | IosSimArm64 => {
       let assets_car : String? = if self.manifest.apple.prebuilt_assets_car.is_empty() {
@@ -1573,6 +1594,26 @@ pub async fn XtoolContext::devices() -> Array[@Devices.DeviceInfo] {
 /// Probes cross-compilation SDKs, sysroots, and stubs installed on the host.
 pub async fn XtoolContext::sdks() -> Array[@Sdk.SdkEntry] {
   @Sdk.list_sdks()
+}
+
+///|
+/// Submits a macOS `.app`, `.dmg`, `.pkg`, or `.zip` to Apple Notary Service and staples.
+pub fn XtoolContext::notarize_apple(
+  spec : @Sign.AppleNotarizeSpec,
+) -> @Sign.AppleNotarizeReport raise XtoolError {
+  @Sign.notarize_apple(spec) catch {
+    err => raise XtoolError("Apple notarization failed: \{err}")
+  }
+}
+
+///|
+/// Signs a Windows `.exe`, `.dll`, or `.msix` via HSM command, signtool, or osslsigncode.
+pub fn XtoolContext::sign_windows(
+  spec : @Sign.WindowsSignSpec,
+) -> String raise XtoolError {
+  @Sign.sign_windows(spec) catch {
+    err => raise XtoolError("Windows signing failed: \{err}")
+  }
 }
 
 ///|

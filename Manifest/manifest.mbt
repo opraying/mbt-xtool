@@ -13,6 +13,7 @@ pub(all) struct AppSection {
   copyright : String
   icon : String
   assets : Array[String]
+  channel : String
 }
 
 ///|
@@ -120,6 +121,18 @@ pub(all) struct WebSection {
 }
 
 ///|
+
+///|
+/// Build variant overrides declared under `[variant.<name>]` in `mbt-app.toml`.
+#derive(Debug, Eq)
+pub(all) struct VariantConfig {
+  id_suffix : String
+  name_suffix : String
+  version_suffix : String
+  channel : String
+}
+
+///|
 #derive(Debug, Eq)
 pub(all) struct AppManifest {
   schema_version : Int32
@@ -131,6 +144,7 @@ pub(all) struct AppManifest {
   linux : LinuxSection
   windows : WindowsSection
   web : WebSection
+  variants : Map[String, VariantConfig]
 }
 
 ///|
@@ -346,7 +360,7 @@ fn parse_app_section(
 ) -> AppSection raise ManifestError {
   check_allowed_keys("app", tbl, [
     "name", "slug", "id", "version", "build_number", "publisher", "copyright", "icon",
-    "assets",
+    "assets", "channel",
   ])
   let name = match tbl.get("name") {
     Some(v) => expect_str("app", "name", v)
@@ -390,6 +404,15 @@ fn parse_app_section(
   for a in assets {
     check_safe_rel_target(a, "'app.assets'")
   }
+  let channel = get_opt_str("app", tbl, "channel", "direct")
+    .trim()
+    .to_owned()
+    .to_lower()
+  if channel != "direct" && channel != "store" {
+    raise ManifestError(
+      "Invalid 'app.channel' '\{channel}'; expected \"direct\" or \"store\"",
+    )
+  }
   {
     name: trimmed_name,
     slug,
@@ -400,6 +423,7 @@ fn parse_app_section(
     copyright,
     icon,
     assets,
+    channel,
   }
 }
 
@@ -730,11 +754,88 @@ fn parse_web_section(
 }
 
 ///|
+fn parse_variants_section(
+  tbl : Map[String, TomlValue],
+) -> Map[String, VariantConfig] raise ManifestError {
+  let out : Map[String, VariantConfig] = Map([])
+  for vname, raw in tbl {
+    let sub = expect_table("variant.\{vname}", raw)
+    check_allowed_keys("variant.\{vname}", sub, [
+      "id_suffix", "name_suffix", "version_suffix", "channel",
+    ])
+    let channel = get_opt_str("variant.\{vname}", sub, "channel", "")
+      .trim()
+      .to_owned()
+      .to_lower()
+    if !channel.is_empty() && channel != "direct" && channel != "store" {
+      raise ManifestError(
+        "Invalid 'variant.\{vname}.channel' '\{channel}'; expected \"direct\" or \"store\"",
+      )
+    }
+    out[vname] = {
+      id_suffix: get_opt_str("variant.\{vname}", sub, "id_suffix", ""),
+      name_suffix: get_opt_str("variant.\{vname}", sub, "name_suffix", ""),
+      version_suffix: get_opt_str("variant.\{vname}", sub, "version_suffix", ""),
+      channel,
+    }
+  }
+  out
+}
+
+///|
+/// Applies a named `[variant.<name>]` overlay to `AppManifest`.
+pub fn AppManifest::apply_variant(
+  self : AppManifest,
+  name : String,
+) -> AppManifest raise ManifestError {
+  let clean = name.trim().to_owned()
+  if clean.is_empty() {
+    return self
+  }
+  guard self.variants.get(clean) is Some(v) else {
+    let available : Array[String] = self.variants.keys().collect()
+    available.sort()
+    let avail_str = if available.is_empty() {
+      "(none defined)"
+    } else {
+      available.join(", ")
+    }
+    raise ManifestError(
+      "Unknown build variant '\{clean}'; defined [variant.*]: \{avail_str}",
+    )
+  }
+  let new_id = "\{self.app.id}\{v.id_suffix}"
+  let new_name = "\{self.app.name}\{v.name_suffix}"
+  let new_ver = "\{self.app.version}\{v.version_suffix}"
+  let new_channel = if v.channel.is_empty() {
+    self.app.channel
+  } else {
+    v.channel
+  }
+  let new_android_id = if self.android.application_id.is_empty() {
+    ""
+  } else {
+    "\{self.android.application_id}\{v.id_suffix}"
+  }
+  {
+    ..self,
+    app: {
+      ..self.app,
+      name: new_name,
+      id: new_id,
+      version: new_ver,
+      channel: new_channel,
+    },
+    android: { ..self.android, application_id: new_android_id, },
+  }
+}
+
+///|
 pub fn parse_manifest(toml_src : String) -> AppManifest raise ManifestError {
   let root = parse_toml(toml_src)
   check_allowed_keys("", root, [
     "schema_version", "app", "entry", "capabilities", "apple", "android", "linux",
-    "windows", "web",
+    "windows", "web", "variant",
   ])
   let schema_version = match root.get("schema_version") {
     Some(TInt(1)) => 1
@@ -765,6 +866,8 @@ pub fn parse_manifest(toml_src : String) -> AppManifest raise ManifestError {
   let windows = parse_windows_section(windows_tbl)
   let web_tbl = get_opt_table("web", root, "web")
   let web = parse_web_section(web_tbl)
+  let variant_tbl = get_opt_table("variant", root, "variant")
+  let variants = parse_variants_section(variant_tbl)
   {
     schema_version,
     app,
@@ -775,6 +878,7 @@ pub fn parse_manifest(toml_src : String) -> AppManifest raise ManifestError {
     linux,
     windows,
     web,
+    variants,
   }
 }
 

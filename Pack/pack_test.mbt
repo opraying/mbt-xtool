@@ -666,7 +666,9 @@ test "render_ios_info_plist, pack_ios_app, and pack_ios_ipa" {
   let icon_png = "\{base}/icon.png"
   @CoreFfi.fs_write_bytes(icon_png, test_png_bytes)
   let prov_path = "\{base}/dev.mobileprovision"
-  @CoreFfi.fs_write_text(prov_path, "<plist/>")
+  @CoreFfi.fs_write_text(
+    prov_path, "CMS_HDR<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>Name</key><string>TestDev</string><key>UUID</key><string>00000000-0000-0000-0000-000000000001</string><key>Entitlements</key><dict><key>application-identifier</key><string>TEAM123456.dev.opraying.*</string></dict></dict></plist>CMS_SIG",
+  )
   let car_path = "\{base}/Assets.car"
   @CoreFfi.fs_write_text(car_path, "BOMStore")
   let asset_path = "\{base}/config.json"

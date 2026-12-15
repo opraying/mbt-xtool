@@ -114,6 +114,10 @@ fn build_cli_command() -> @argparse.Command {
             short='o',
             about="Packaged artifact directory to audit (default: dist)",
           ),
+          @argparse.OptionArg(
+            "variant",
+            about="Apply named [variant.<name>] overlay from mbt-app.toml",
+          ),
         ],
       ),
       @argparse.Command(
@@ -312,6 +316,10 @@ fn build_cli_command() -> @argparse.Command {
             about="Explicit path to mbt-app.toml",
           ),
           @argparse.OptionArg(
+            "variant",
+            about="Apply named [variant.<name>] overlay from mbt-app.toml",
+          ),
+          @argparse.OptionArg(
             "stub-lib",
             action=Append,
             about="Override Linux ELF stub library directory (repeatable)",
@@ -361,7 +369,7 @@ fn build_cli_command() -> @argparse.Command {
           @argparse.OptionArg(
             "format",
             short='f',
-            about="Output package format (app, ipa, apk, deb, rpm, appimage, tar.gz, zip, msix, web)",
+            about="Output package format (app, dmg, ipa, apk, deb, rpm, appimage, tar.gz, zip, msix, web)",
           ),
           @argparse.OptionArg(
             "project",
@@ -377,6 +385,10 @@ fn build_cli_command() -> @argparse.Command {
             "out",
             short='o',
             about="Output directory for packed artifacts (default: dist)",
+          ),
+          @argparse.OptionArg(
+            "variant",
+            about="Apply named [variant.<name>] overlay from mbt-app.toml",
           ),
           @argparse.OptionArg(
             "stub-lib",
@@ -494,23 +506,38 @@ fn build_cli_command() -> @argparse.Command {
       ),
       @argparse.Command(
         "sign",
-        about="Cross-platform Apple Mach-O/.app signing & verification",
+        about="Cross-platform Apple signing/notarization and Windows Authenticode signing",
         flags=[
           @argparse.FlagArg(
             "verify",
-            about="Verify signature and LC_BUILD_VERSION without re-signing",
+            about="Verify Apple signature and LC_BUILD_VERSION without re-signing",
           ),
           @argparse.FlagArg(
             "hardened",
             about="Enable macOS hardened runtime flag",
           ),
+          @argparse.FlagArg(
+            "notarize",
+            about="Submit Apple artifact to xcrun notarytool and staple ticket",
+          ),
+          @argparse.FlagArg(
+            "no-staple",
+            about="Skip xcrun stapler staple after notarization",
+          ),
+          @argparse.FlagArg(
+            "win",
+            about="Sign a Windows .exe/.dll/.msix using Authenticode (signtool/osslsigncode/HSM)",
+          ),
         ],
         options=[
           @argparse.OptionArg(
             "p12",
-            about="PKCS#12 (.p12) signing identity file",
+            about="PKCS#12 (.p12 / .pfx) signing identity file",
           ),
-          @argparse.OptionArg("password", about="Password for .p12 archive"),
+          @argparse.OptionArg(
+            "password",
+            about="Password for .p12 / .pfx archive",
+          ),
           @argparse.OptionArg("cert-pem", about="PEM certificate path"),
           @argparse.OptionArg("key-pem", about="PEM private key path"),
           @argparse.OptionArg("entitlements", about="Entitlements plist path"),
@@ -519,11 +546,36 @@ fn build_cli_command() -> @argparse.Command {
             about="Code signing identifier override",
             allow_hyphen_values=true,
           ),
+          @argparse.OptionArg(
+            "keychain-profile",
+            about="Apple notarytool Keychain profile name (or MX_NOTARY_PROFILE)",
+          ),
+          @argparse.OptionArg(
+            "notary-key",
+            about="App Store Connect API .p8 key path (or MX_NOTARY_KEY)",
+          ),
+          @argparse.OptionArg(
+            "notary-key-id",
+            about="App Store Connect API key ID (or MX_NOTARY_KEY_ID)",
+          ),
+          @argparse.OptionArg(
+            "notary-issuer",
+            about="App Store Connect API issuer UUID (or MX_NOTARY_ISSUER)",
+          ),
+          @argparse.OptionArg(
+            "sign-command",
+            about="Custom Windows HSM signing command template with %1 placeholder (or MX_WINDOWS_SIGN_COMMAND)",
+          ),
+          @argparse.OptionArg(
+            "tsa",
+            action=Append,
+            about="RFC 3161 timestamp authority URL (repeatable; defaults to DigiCert/Sectigo/GlobalSign failover)",
+          ),
         ],
         positionals=[
           @argparse.PositionArg(
             "artifact",
-            about="Mach-O binary or .app bundle to sign or verify",
+            about="Mach-O/.app/.dmg/.pkg or Windows .exe/.dll/.msix to sign/notarize",
             num_args=@argparse.ValueRange::single(),
           ),
         ],
@@ -586,6 +638,10 @@ fn build_cli_command() -> @argparse.Command {
             "out",
             short='o',
             about="Output directory for packed artifacts",
+          ),
+          @argparse.OptionArg(
+            "variant",
+            about="Apply named [variant.<name>] overlay from mbt-app.toml",
           ),
           @argparse.OptionArg(
             "stub-lib",

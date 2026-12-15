@@ -277,9 +277,48 @@ pub fn XtoolContext::check(
   findings.push({
     severity: "ok",
     category: "manifest",
-    message: "Loaded '\{self.manifest_path}' (app=\{self.manifest.app.name}, id=\{self.manifest.app.id}, model=\{self.manifest.entry.model})",
+    message: "Loaded '\{self.manifest_path}' (app=\{self.manifest.app.name}, id=\{self.manifest.app.id}, model=\{self.manifest.entry.model}, channel=\{self.manifest.app.channel})",
     hint: "",
   })
+
+  if self.manifest.app.channel == "store" {
+    if self.manifest.app.id.has_prefix("com.example.") {
+      findings.push({
+        severity: "error",
+        category: "store",
+        message: "Placeholder bundle id '\{self.manifest.app.id}' is not valid for store distribution",
+        hint: "Set a real reverse-DNS [app].id before publishing to app stores",
+      })
+    }
+    if self.manifest.entry.macos is Some(_) &&
+      !self.manifest.apple.macos.hardened_runtime {
+      findings.push({
+        severity: "error",
+        category: "store",
+        message: "macOS store builds require [apple.macos].hardened_runtime = true",
+        hint: "Enable hardened_runtime = true in [apple.macos]",
+      })
+    }
+    if self.manifest.entry.android is Some(_) &&
+      self.manifest.android.target_sdk < 35 {
+      findings.push({
+        severity: "error",
+        category: "store",
+        message: "Google Play requires [android].target_sdk >= 35 (got \{self.manifest.android.target_sdk})",
+        hint: "Raise target_sdk to 35 or 36 in [android]",
+      })
+    }
+    if self.manifest.apple.ios.info_plist.get("NSAppTransportSecurity")
+      is Some(TTable(ats)) &&
+      ats.get("NSAllowsArbitraryLoads") is Some(TBool(true)) {
+      findings.push({
+        severity: "warn",
+        category: "store",
+        message: "NSAppTransportSecurity.NSAllowsArbitraryLoads = true triggers Apple App Store review justification",
+        hint: "Restrict ATS exceptions to specific domains or use a non-store variant for local HTTP",
+      })
+    }
+  }
 
   if !self.manifest.app.icon.trim().is_empty() {
     let icon_p = join_path(self.project_dir, self.manifest.app.icon)

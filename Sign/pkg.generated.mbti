@@ -6,9 +6,15 @@ import {
 }
 
 // Values
+pub fn default_rfc3161_tsas() -> Array[String]
+
+pub fn notarize_apple(AppleNotarizeSpec) -> AppleNotarizeReport raise SignError
+
 pub fn sign_android_apk(apk_path~ : String, keystore_path~ : String, keystore_pass~ : String, key_alias~ : String, key_pass~ : String, apksigner_path? : String?) -> String raise SignError
 
 pub fn sign_apple(AppleSignSpec) -> String raise SignError
+
+pub fn sign_windows(WindowsSignSpec) -> String raise SignError
 
 pub fn verify_apple(String) -> AppleVerifyReport raise SignError
 
@@ -20,6 +26,25 @@ pub(all) suberror SignError {
 pub impl Show for SignError
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct AppleNotarizeReport {
+  submission_id : String
+  status : String
+  stapled : Bool
+  log_summary : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct AppleNotarizeSpec {
+  artifact_path : String
+  keychain_profile : String?
+  key_path : String?
+  key_id : String?
+  issuer_id : String?
+  staple : Bool
+}
+pub fn AppleNotarizeSpec::new(String, keychain_profile? : String?, key_path? : String?, key_id? : String?, issuer_id? : String?, staple? : Bool) -> Self
+
 #derive(Eq, @debug.Debug)
 pub(all) struct AppleSignSpec {
   path : String
@@ -46,6 +71,18 @@ pub(all) struct AppleVerifyReport {
   sdk : String
   sdk_warning : String
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct WindowsSignSpec {
+  path : String
+  pfx_path : String?
+  pfx_password : String?
+  cert_sha1 : String?
+  description : String?
+  timestamp_urls : Array[String]
+  sign_command : String?
+}
+pub fn WindowsSignSpec::new(String, pfx_path? : String?, pfx_password? : String?, cert_sha1? : String?, description? : String?, timestamp_urls? : Array[String], sign_command? : String?) -> Self
 
 // Type aliases
 

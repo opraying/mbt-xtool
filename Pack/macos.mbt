@@ -216,6 +216,37 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
       Some(id) if !id.is_empty() => id
       _ => "-"
     }
+    // Inside-out signing: sign nested dylibs/frameworks/plugins/helpers before outer .app
+    for
+      sub_dir_rel in [
+        "Contents/Frameworks", "Contents/PlugIns", "Contents/Helpers",
+      ] {
+      let sub_dir = join_path(app_dir, sub_dir_rel)
+      if (@CoreFfi.fs_is_dir(sub_dir) catch { _ => false }) {
+        let items = @CoreFfi.fs_list_dir(sub_dir) catch { _ => [] }
+        items.sort()
+        for item in items {
+          let item_path = join_path(sub_dir, item)
+          if identity == "-" || identity == "adhoc" {
+            let sub_spec = Json::object({
+              "path": Json::string(item_path),
+              "identity": Json::string("adhoc"),
+              "hardened_runtime": Json::boolean(spec.hardened_runtime),
+            })
+            let _ = @CoreFfi.apple_sign(sub_spec.stringify()) catch { _ => "" }
+          } else if !is_windows_host() &&
+            (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
+            let sub_args : Array[String] = ["--force", "--sign", identity]
+            if spec.hardened_runtime {
+              sub_args.push("--options")
+              sub_args.push("runtime")
+            }
+            sub_args.push(item_path)
+            run_checked("/usr/bin/codesign", sub_args) |> ignore
+          }
+        }
+      }
+    }
     if identity == "-" || identity == "adhoc" {
       let sign_fields : Map[String, Json] = {
         "path": Json::string(app_dir),

@@ -301,6 +301,17 @@ pub fn pack_ios_app(spec : IosPackSpec) -> PackOutput raise PackError {
     if !mp_exists {
       raise PackError("iOS mobileprovision not found: '\{mp}'")
     }
+    let mp_bytes = @CoreFfi.fs_read_bytes(mp) catch {
+      err => raise PackError("read iOS mobileprovision '\{mp}': \{err}")
+    }
+    let prof = @Plist.parse_mobileprovision(mp_bytes) catch {
+      err => raise PackError("invalid iOS mobileprovision '\{mp}': \{err}")
+    }
+    if !prof.matches_bundle_id(spec.bundle_id) {
+      raise PackError(
+        "iOS provisioning profile '\{prof.name}' (pattern '\{prof.app_id_pattern}') does not match bundle_id '\{spec.bundle_id}'",
+      )
+    }
     let mp_dst = join_path(app_dir, "embedded.mobileprovision")
     @CoreFfi.fs_copy_file(mp, mp_dst, mode=420) catch {
       err => raise PackError("copy mobileprovision: \{err}")
@@ -361,6 +372,30 @@ pub fn pack_ios_app(spec : IosPackSpec) -> PackOutput raise PackError {
     let identity = match spec.codesign_identity {
       Some(id) if !id.is_empty() => id
       _ => "-"
+    }
+    // Inside-out signing: sign nested Frameworks/PlugIns before outer iOS .app
+    for sub_dir_rel in ["Frameworks", "PlugIns"] {
+      let sub_dir = join_path(app_dir, sub_dir_rel)
+      if (@CoreFfi.fs_is_dir(sub_dir) catch { _ => false }) {
+        let items = @CoreFfi.fs_list_dir(sub_dir) catch { _ => [] }
+        items.sort()
+        for item in items {
+          let item_path = join_path(sub_dir, item)
+          if identity == "-" || identity == "adhoc" {
+            let sub_spec = Json::object({
+              "path": Json::string(item_path),
+              "identity": Json::string("adhoc"),
+            })
+            let _ = @CoreFfi.apple_sign(sub_spec.stringify()) catch { _ => "" }
+          } else if !is_windows_host() &&
+            (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
+            run_checked("/usr/bin/codesign", [
+              "--force", "--sign", identity, item_path,
+            ])
+            |> ignore
+          }
+        }
+      }
     }
     if identity == "-" || identity == "adhoc" {
       let sign_fields : Map[String, Json] = {

@@ -385,9 +385,15 @@ pub fn build_shim_manifest(
       } else if plan.opt_size {
         [
           "-g1", "-funwind-tables", "-ffunction-sections", "-fdata-sections", "-Os",
+          "-fdebug-compilation-dir=.",
         ]
       } else {
-        ["-g1", "-funwind-tables", "-ffunction-sections", "-fdata-sections"]
+        [
+          "-g1", "-funwind-tables", "-ffunction-sections", "-fdata-sections", "-fdebug-compilation-dir=.",
+        ]
+      }
+      if plan.release && !plan.project_dir.is_empty() {
+        android_compile.push("-ffile-prefix-map=\{plan.project_dir}=.")
       }
       let android_strip : Array[String] = if plan.opt_size {
         ["-rdynamic", "libbacktrace.a", "-O2"]
@@ -435,8 +441,14 @@ pub fn build_shim_manifest(
       ]
       if !plan.release {
         linux_compile.push("-g")
-      } else if plan.opt_size {
-        linux_compile.push("-Os")
+      } else {
+        if plan.opt_size {
+          linux_compile.push("-Os")
+        }
+        linux_compile.push("-fdebug-compilation-dir=.")
+        if !plan.project_dir.is_empty() {
+          linux_compile.push("-ffile-prefix-map=\{plan.project_dir}=.")
+        }
       }
       let linux_link : Array[String] = [
         "-fno-sanitize=undefined", "-Wl,-rpath,$ORIGIN", "-Wl,-rpath,$ORIGIN/../lib",

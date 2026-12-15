@@ -62,7 +62,9 @@ pub(all) struct AppManifest {
   linux : LinuxSection
   windows : WindowsSection
   web : WebSection
+  variants : Map[String, VariantConfig]
 }
+pub fn AppManifest::apply_variant(Self, String) -> Self raise ManifestError
 
 #derive(Eq, @debug.Debug)
 pub(all) struct AppSection {
@@ -75,6 +77,7 @@ pub(all) struct AppSection {
   copyright : String
   icon : String
   assets : Array[String]
+  channel : String
 }
 
 #derive(Eq, @debug.Debug)
@@ -159,6 +162,14 @@ pub(all) enum TomlValue {
   TBool(Bool)
   TArray(Array[TomlValue])
   TTable(Map[String, TomlValue])
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct VariantConfig {
+  id_suffix : String
+  name_suffix : String
+  version_suffix : String
+  channel : String
 }
 
 #derive(Eq, @debug.Debug)
