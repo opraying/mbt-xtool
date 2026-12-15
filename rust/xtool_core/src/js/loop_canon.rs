@@ -120,6 +120,11 @@ struct LoopVarReadScan<'s> {
     has_read: bool,
     has_inner_continue: bool,
     has_unlabeled_break: bool,
+    has_nested_write: bool,
+    /// Minimum `span.end` of any write to `loop_var` (tracks earliest completion of a write).
+    min_write_end: u32,
+    /// Minimum `span.start` of any non-`=` write (e.g. `++v`, `v += ...`, or write inside non-stmt expr).
+    has_complex_write: bool,
     loop_depth: usize,
 }
 
@@ -159,10 +164,45 @@ impl<'a> Visit<'a> for LoopVarReadScan<'_> {
             self.has_unlabeled_break = true;
         }
     }
+    fn visit_assignment_expression(&mut self, assign: &oxc_ast::ast::AssignmentExpression<'a>) {
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = &assign.left {
+            if self.scoping.get_reference(id.reference_id()).symbol_id() == Some(self.loop_var) {
+                if self.loop_depth > 0 {
+                    self.has_nested_write = true;
+                }
+                if assign.operator != AssignmentOperator::Assign {
+                    self.has_complex_write = true;
+                }
+                if assign.span.end < self.min_write_end {
+                    self.min_write_end = assign.span.end;
+                }
+            }
+        }
+        walk::walk_assignment_expression(self, assign);
+    }
+
+    fn visit_update_expression(&mut self, upd: &oxc_ast::ast::UpdateExpression<'a>) {
+        if let oxc_ast::ast::SimpleAssignmentTarget::AssignmentTargetIdentifier(id) = &upd.argument
+        {
+            if self.scoping.get_reference(id.reference_id()).symbol_id() == Some(self.loop_var) {
+                self.has_complex_write = true;
+                if upd.span.end < self.min_write_end {
+                    self.min_write_end = upd.span.end;
+                }
+            }
+        }
+        walk::walk_update_expression(self, upd);
+    }
+
     fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
         let r = self.scoping.get_reference(id.reference_id());
-        if r.symbol_id() == Some(self.loop_var) && r.is_read() {
-            self.has_read = true;
+        if r.symbol_id() == Some(self.loop_var) {
+            if r.is_read() {
+                self.has_read = true;
+            }
+            if r.is_write() && id.span.end < self.min_write_end && self.loop_depth > 0 {
+                self.has_nested_write = true;
+            }
         }
     }
 }
@@ -373,20 +413,35 @@ impl ControlFlowPass<'_> {
             return false;
         }
 
-        // Check `v` is NEVER read inside `if_stmt` (only written for next iteration)
+        // Check `v` is NEVER read inside `if_stmt`, and NO read of `tmp` occurs
+        // after ANY write to `v` (prevents live-range interference such as
+        // `v = tmp + 1; cond = tmp < N;`).
         let mut read_scan = LoopVarReadScan {
             scoping: self.scoping,
             loop_var: v_sym,
             has_read: false,
             has_inner_continue: false,
             has_unlabeled_break: false,
+            has_nested_write: false,
+            min_write_end: u32::MAX,
+            has_complex_write: false,
             loop_depth: 0,
         };
         read_scan.visit_expression(&if_stmt.test);
         for s in &cons_blk.body {
             read_scan.visit_statement(s);
         }
-        if read_scan.has_read {
+        let max_tmp_read_end = cap_scan
+            .ref_spans
+            .iter()
+            .map(|s| s.end)
+            .max()
+            .unwrap_or(0);
+        if read_scan.has_read
+            || read_scan.has_nested_write
+            || read_scan.has_complex_write
+            || max_tmp_read_end > read_scan.min_write_end
+        {
             return false;
         }
 
@@ -405,6 +460,9 @@ impl ControlFlowPass<'_> {
             has_read: false,
             has_inner_continue: false,
             has_unlabeled_break: false,
+            has_nested_write: false,
+            min_write_end: u32::MAX,
+            has_complex_write: false,
             loop_depth: 0,
         };
         for s in &cons_blk.body[..body_len] {

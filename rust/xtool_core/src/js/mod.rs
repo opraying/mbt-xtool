@@ -643,5 +643,27 @@ console.log(_M0FP4scan(5));
         let out2 = optimize_source(local_upd, "local_upd.js", &passes).expect("local_upd");
         assert!(out2.code.contains("while (_tmp < n)"), "{}", out2.code);
         assert!(!out2.code.contains("for (; _tmp < n; _tmp = next_idx)"), "{}", out2.code);
+
+        // Regression test: live-range interference (`_tmp = i + 1; cond = i < 10;`) must NOT replace `i` with `_tmp`!
+        let live_range = r#"
+function _M0FP4lr() {
+  let _tmp = 1, _cond = true, acc = 0;
+  while (true) {
+    const i = _tmp;
+    if (_cond) {
+      acc += i;
+      _tmp = i + 1 | 0;
+      _cond = i < 5;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return acc;
+}
+console.log(_M0FP4lr());
+"#;
+        let out3 = optimize_source(live_range, "live_range.js", &passes).expect("live_range");
+        assert!(out3.code.contains("const i = _tmp"), "live-range interference must keep `i`: {}", out3.code);
     }
 }
