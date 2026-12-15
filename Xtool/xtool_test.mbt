@@ -147,9 +147,13 @@ test "format_build_results_json and format_pack_summaries_json emit valid JSON" 
 
 ///|
 async test "render_entitlements_plist merges capabilities + iOS entries and holt-guest XtoolContext::pack routes to @Holt.inject_shell" {
-  let cap_ent : Map[String, Bool] = {
-    "com.apple.security.network.client": true,
-    "com.apple.security.device.camera": true,
+  let cap_ent : Map[String, @Plist.PlistValue] = {
+    "com.apple.security.network.client": @Plist.PBool(true),
+    "com.apple.security.device.camera": @Plist.PBool(true),
+    "com.apple.developer.nfc.readersession.formats": @Plist.PArray([
+      @Plist.PString("NDEF"),
+      @Plist.PString("TAG"),
+    ]),
   }
   let ios_ent : Map[String, @Manifest.TomlValue] = {
     "aps-environment": @Manifest.TStr("development"),
@@ -160,9 +164,25 @@ async test "render_entitlements_plist merges capabilities + iOS entries and holt
   }
   assert_true(plist.contains("com.apple.security.network.client"))
   assert_true(plist.contains("com.apple.security.device.camera"))
+  assert_true(plist.contains("<string>NDEF</string>"))
   assert_true(plist.contains("aps-environment"))
   assert_true(plist.contains("<string>development</string>"))
+  let reparsed = @Plist.parse_plist_dict(plist)
+  assert_eq(
+    reparsed.get("aps-environment"),
+    Some(@Plist.PString("development")),
+  )
   assert_eq(@Xtool.render_entitlements_plist(Map([]), Map([])), None)
+
+  // Verify detect_ios_scene_delegates_in_source catches ClassDecl::new UISceneDelegate
+  let ios_src =
+    #|let sd = @Objc2Runtime.ClassDecl::new("MyAppSceneDelegate")
+    #|  .conform("UISceneDelegate")
+    #|  .conform("UIWindowSceneDelegate")
+    #|
+  assert_eq(@Xtool.detect_ios_scene_delegates_in_source(ios_src), [
+    "MyAppSceneDelegate",
+  ])
 
   // End-to-end holt-guest XtoolContext::pack routing (macos-arm64 with skip_codesign=true)
   let base = "scratchpad/xtool_holt_guest_pack_test"

@@ -2,12 +2,15 @@
 
 ## Overview
 
-`opraying/xtool` (`mbt-xtool` / `mx`) is a cross-platform native build, packaging, signing, and device deployment toolchain for MoonBit (`opraying/ui-native`, `opraying/verx`) and Holt applications. It can be consumed both as a CLI (`moon install opraying/xtool` or standalone release binary) and as a native MoonBit library (`opraying/xtool/Xtool`).
+`opraying/xtool` (CLI binary: **`mx`**) is a cross-platform native build, packaging, signing, and device deployment toolchain for MoonBit (`opraying/ui-native`, `opraying/verx`) and Holt applications. It can be consumed both as a CLI (standalone `mx` release binary or `moon install opraying/xtool`) and as a native MoonBit library (`opraying/xtool/Xtool`, `opraying/xtool/Xml`, `opraying/xtool/Plist`, `opraying/xtool/Desktop`).
 
 ## Packages
 
-- `opraying/xtool` (`native`): CLI entrypoint (`mbt-xtool` / `mx`) and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatch.
-- `opraying/xtool/Xtool` (`native`): Programmatic MoonBit facade (`version()`, `XtoolContext::load`, `build`, `pack`, `sign_apple`, `inject_holt`, `doctor`, `devices`, `sdks`, `symbolize`, `generate_cap_scope`).
+- `opraying/xtool` (`native`): `mx` CLI entrypoint and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatch.
+- `opraying/xtool/Xtool` (`native`): Programmatic MoonBit facade (`version()`, `XtoolContext::load`, `build`, `pack`, `check`, `sign_apple`, `inject_holt`, `doctor`, `devices`, `sdks`, `symbolize`, `generate_cap_scope`).
+- `opraying/xtool/Xml` (`native`): Standalone pure-MoonBit XML 1.0 parser, typed DOM AST & deterministic serializer.
+- `opraying/xtool/Plist` (`native`): Standalone pure-MoonBit Apple XML Property List (`Info.plist` / `.entitlements`) parser, typed `PlistValue` AST, deep-merge & serializer.
+- `opraying/xtool/Desktop` (`native`): Standalone pure-MoonBit freedesktop.org `.desktop` entry parser, AST & deterministic serializer.
 - `opraying/xtool/Manifest` (`native`): Strict `mbt-app.toml` parser, capability scope mapping, and `cap-gen`.
 - `opraying/xtool/Build` & `opraying/xtool/Shim` (`native`): `MOON_WORK` integration, per-triple `_build/xtool/<triple>` isolation, unified `MOON_CC`/`ar` shim, and inner `ccache`.
 - `opraying/xtool/Pack` (`native`): Zero-Docker packagers for `.app`/`.ipa`, 16 KiB-aligned `.apk`, `.deb`/`.rpm`/`.AppImage`/`.tar.gz`, `.zip`/Deflate `.msix` (including WinUI 3 `self-contained`, `framework`, and `framework-bootstrap` layouts), `web`, and app icon generation.

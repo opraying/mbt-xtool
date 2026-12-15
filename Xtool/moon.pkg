@@ -11,10 +11,12 @@ import {
   "opraying/xtool/Holt",
   "opraying/xtool/Manifest",
   "opraying/xtool/Pack",
+  "opraying/xtool/Plist",
   "opraying/xtool/Sdk",
   "opraying/xtool/Shim",
   "opraying/xtool/Sign",
   "opraying/xtool/Symbolize",
+  "opraying/xtool/Xml",
 }
 
 import {

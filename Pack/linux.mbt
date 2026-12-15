@@ -161,6 +161,218 @@ fn sh_single_quote(s : String) -> String {
 }
 
 ///|
+pub fn map_soname_to_deb_pkg(soname : String) -> String? {
+  match soname.trim().to_owned() {
+    "libgtk-4.so.1" => Some("libgtk-4-1")
+    "libadwaita-1.so.0" => Some("libadwaita-1-0")
+    "libcairo.so.2" => Some("libcairo2")
+    "libcairo-gobject.so.2" => Some("libcairo-gobject2")
+    "libglib-2.0.so.0" => Some("libglib2.0-0")
+    "libgobject-2.0.so.0" => Some("libglib2.0-0")
+    "libgio-2.0.so.0" => Some("libglib2.0-0")
+    "libpango-1.0.so.0" => Some("libpango-1.0-0")
+    "libpangocairo-1.0.so.0" => Some("libpangocairo-1.0-0")
+    "libgdk_pixbuf-2.0.so.0" => Some("libgdk-pixbuf-2.0-0")
+    "libgraphene-1.0.so.0" => Some("libgraphene-1.0-0")
+    "libvulkan.so.1" => Some("libvulkan1")
+    "libasound.so.2" => Some("libasound2 | libasound2t64")
+    "libpulse.so.0" => Some("libpulse0")
+    "libwebkitgtk-6.0.so.4" => Some("libwebkitgtk-6.0-4")
+    "libgstreamer-1.0.so.0" => Some("libgstreamer1.0-0")
+    _ => None
+  }
+}
+
+///|
+fn find_readelf_bin() -> String? {
+  for tool in ["llvm-readelf", "readelf"] {
+    if find_in_path(tool) is Some(p) {
+      return Some(p)
+    }
+  }
+  if @env.get_env_var("DEV_LLVM_BIN") is Some(dir) && !dir.trim().is_empty() {
+    let cand = join_path(dir.trim().to_owned(), "llvm-readelf")
+    if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+      return Some(cand)
+    }
+  }
+  for
+    dir in ["/opt/homebrew/opt/llvm/bin", "/usr/local/opt/llvm/bin", "/usr/bin"] {
+    for tool in ["llvm-readelf", "readelf"] {
+      let cand = join_path(dir, tool)
+      if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+        return Some(cand)
+      }
+    }
+  }
+  if (@CoreFfi.fs_is_dir("/nix/store") catch { _ => false }) {
+    let entries = @CoreFfi.fs_list_dir("/nix/store") catch { _ => [] }
+    for entry in entries {
+      if entry.contains("dev-llvm") || entry.contains("-llvm-") {
+        let cand = join_path(join_path("/nix/store", entry), "bin/llvm-readelf")
+        if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+          return Some(cand)
+        }
+      }
+    }
+  }
+  None
+}
+
+///|
+fn run_readelf(args : Array[String]) -> String {
+  match find_readelf_bin() {
+    Some(bin) => {
+      let res = @CoreFfi.exec(bin, args) catch { _ => return "" }
+      if res.exit_code == 0 {
+        res.stdout
+      } else {
+        ""
+      }
+    }
+    None => ""
+  }
+}
+
+///|
+/// Extracts ELF `DT_NEEDED` shared library SONAMEs via `llvm-readelf -d` / `readelf -d`.
+pub fn inspect_elf_needed_libs(binary_path : String) -> Array[String] {
+  let out = run_readelf(["-d", binary_path])
+  let libs : Array[String] = []
+  for raw in out.split("\n") {
+    let line = raw.trim().to_owned()
+    if !line.contains("(NEEDED)") {
+      continue
+    }
+    match line.find("[") {
+      Some(s) => {
+        let rest = line.clamped_view(start=s + 1, end=line.length()).to_owned()
+        if rest.find("]") is Some(e) {
+          let name = rest.clamped_view(start=0, end=e).trim().to_owned()
+          if !name.is_empty() && !libs.contains(name) {
+            libs.push(name)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  libs
+}
+
+///|
+fn parse_glibc_pair(ver : String) -> (Int32, Int32)? {
+  let parts : Array[String] = ver
+    .trim()
+    .split(".")
+    .map(fn(v) { v.to_owned() })
+    .collect()
+  if parts.length() < 2 {
+    return None
+  }
+  let parse_num = fn(s : String) -> Int32? {
+    if s.is_empty() {
+      return None
+    }
+    let mut acc : Int32 = 0
+    for ch in s {
+      if ch >= '0' && ch <= '9' {
+        acc = acc * 10 + (ch.to_int() - '0'.to_int())
+      } else {
+        return None
+      }
+    }
+    Some(acc)
+  }
+  match (parse_num(parts[0]), parse_num(parts[1])) {
+    (Some(maj), Some(min)) => Some((maj, min))
+    _ => None
+  }
+}
+
+///|
+/// Scans ELF version requirements for the maximum `GLIBC_X.Y` symbol version.
+pub fn inspect_elf_max_glibc(binary_path : String) -> String? {
+  let out = run_readelf(["--version-info", binary_path])
+  if out.is_empty() {
+    return None
+  }
+  let mut best : (Int32, Int32)? = None
+  let mut best_str : String? = None
+  for raw in out.split("\n") {
+    let line = raw.trim().to_owned()
+    if !line.contains("GLIBC_") {
+      continue
+    }
+    match line.find("GLIBC_") {
+      Some(idx) => {
+        let tail = line
+          .clamped_view(start=idx + 6, end=line.length())
+          .to_owned()
+        let vbuf = StringBuilder()
+        for ch in tail {
+          if (ch >= '0' && ch <= '9') || ch == '.' {
+            vbuf.write_char(ch)
+          } else {
+            break
+          }
+        }
+        let vstr = vbuf.to_string()
+        if parse_glibc_pair(vstr) is Some((maj, min)) {
+          let is_newer = match best {
+            None => true
+            Some((bmaj, bmin)) => maj > bmaj || (maj == bmaj && min > bmin)
+          }
+          if is_newer {
+            best = Some((maj, min))
+            best_str = Some(vstr)
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  best_str
+}
+
+///|
+pub fn glibc_exceeds(actual : String, min_glibc : String) -> Bool {
+  match (parse_glibc_pair(actual), parse_glibc_pair(min_glibc)) {
+    (Some((amaj, amin)), Some((mmaj, mmin))) =>
+      amaj > mmaj || (amaj == mmaj && amin > mmin)
+    _ => false
+  }
+}
+
+///|
+pub fn infer_deb_depends_from_elf(
+  binary_path : String,
+  extra_depends : Array[String],
+) -> String {
+  let pkgs : Array[String] = []
+  let add_unique = fn(p : String) {
+    let t = p.trim().to_owned()
+    if !t.is_empty() && !pkgs.contains(t) {
+      pkgs.push(t)
+    }
+  }
+  for dep in extra_depends {
+    add_unique(dep)
+  }
+  let info = @CoreFfi.inspect_elf(binary_path) catch {
+    _ => return pkgs.join(", ")
+  }
+  if info.is_elf {
+    for soname in inspect_elf_needed_libs(binary_path) {
+      if map_soname_to_deb_pkg(soname) is Some(pkg) {
+        add_unique(pkg)
+      }
+    }
+  }
+  pkgs.join(", ")
+}
+
+///|
 pub fn render_linux_desktop(spec : LinuxPackSpec) -> String {
   let exec_name = sanitize_desktop_line(
     if spec.exec_name.is_empty() {
@@ -186,23 +398,25 @@ pub fn render_linux_desktop(spec : LinuxPackSpec) -> String {
   let app_name = sanitize_desktop_line(spec.app_name)
   let desc = sanitize_desktop_line(spec.description)
   let term_str = if spec.terminal { "true" } else { "false" }
-  let buf = StringBuilder()
-  buf.write_string("[Desktop Entry]\n")
-  buf.write_string("Type=Application\n")
-  buf.write_string("Version=1.0\n")
-  buf.write_string("Name=\{app_name}\n")
-  buf.write_string("Comment=\{desc}\n")
-  buf.write_string("Exec=\{exec_name}\n")
+  let entries : Array[(String, String)] = [
+    ("Type", "Application"),
+    ("Version", "1.0"),
+    ("Name", app_name),
+    ("Comment", desc),
+    ("Exec", exec_name),
+  ]
   if resolve_linux_icon(spec) is Some(_) {
-    buf.write_string("Icon=\{icon_name}\n")
+    entries.push(("Icon", icon_name))
   }
-  buf.write_string("Terminal=\{term_str}\n")
-  buf.write_string("Categories=\{cats}\n")
+  entries.push(("Terminal", term_str))
+  entries.push(("Categories", cats))
   let wm_class = sanitize_desktop_line(spec.startup_wm_class)
   if !wm_class.is_empty() {
-    buf.write_string("StartupWMClass=\{wm_class}\n")
+    entries.push(("StartupWMClass", wm_class))
   }
-  buf.to_string()
+  @Desktop.render_desktop(
+    @Desktop.DesktopFile::new([{ name: "Desktop Entry", entries, }]),
+  )
 }
 
 ///|

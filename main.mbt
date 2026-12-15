@@ -45,13 +45,14 @@ async fn default_host_target_raw() -> String {
 ///|
 fn print_usage() -> Unit {
   let usage =
-    #|mbt-xtool (mx) — Cross-platform MoonBit native build & packaging CLI
+    #|mx — Cross-platform MoonBit native build, check & packaging CLI
     #|
     #|Usage:
-    #|  mbt-xtool <command> [options]
+    #|  mx <command> [options]
     #|
     #|Commands:
     #|  doctor [--target <t>] [--json]        Inspect host toolchains, MOON_WORK & SDK readiness
+    #|  check  [-t <t>] [--strict] [--json]   Pre-flight manifest, lifecycle (iOS SceneDelegate, TCC, ELF, WinUI3) & bundle audit
     #|  devices [--json]                      List connected/ready targets (host, Android, iOS, Web)
     #|  sdk list [--json]                     Inspect installed & cached cross-platform SDKs/sysroots
     #|  sdk install <linux-stubs|windows|winappsdk> ...
@@ -71,7 +72,7 @@ fn print_usage() -> Unit {
     #|  cap-gen [--manifest <m>] [--out <f>]  Generate opraying/caps SessionScope MoonBit allowlist
     #|  linux-stubs --mbt-linux <dir> --out <dir> [--arch x86_64|aarch64]
     #|                                        Generate <500KB ELF .so micro-stubs via llvm-ifs
-    #|  version                               Show mbt-xtool and libxtool_core versions
+    #|  version                               Show mx and libxtool_core versions
     #|
     #|Targets (-t / --target):
     #|  macos-arm64, macos-x86_64, ios-arm64, ios-sim-arm64,
@@ -1845,6 +1846,78 @@ async fn cmd_linux_stubs(args : Array[String]) -> Unit {
 }
 
 ///|
+async fn cmd_check(args : Array[String], self_exe : String) -> Unit {
+  let mut target_filter : String? = None
+  let mut project_arg = ""
+  let mut manifest_arg = ""
+  let mut out_dir_arg = ""
+  let mut strict = false
+  let mut json_mode = args.contains("--json")
+  let mut i = 0
+  while i < args.length() {
+    match args[i] {
+      "-t" | "--target" => {
+        if i + 1 >= args.length() {
+          die_json("Missing value for --target", json_mode, code=2)
+        }
+        target_filter = Some(args[i + 1])
+        i += 2
+      }
+      "--project" | "-C" => {
+        if i + 1 >= args.length() {
+          die_json("Missing value for --project", json_mode, code=2)
+        }
+        project_arg = args[i + 1]
+        i += 2
+      }
+      "--manifest" | "-m" => {
+        if i + 1 >= args.length() {
+          die_json("Missing value for --manifest", json_mode, code=2)
+        }
+        manifest_arg = args[i + 1]
+        i += 2
+      }
+      "--out" | "-o" => {
+        if i + 1 >= args.length() {
+          die_json("Missing value for --out", json_mode, code=2)
+        }
+        out_dir_arg = args[i + 1]
+        i += 2
+      }
+      "--strict" => {
+        strict = true
+        i += 1
+      }
+      "--json" => {
+        json_mode = true
+        i += 1
+      }
+      other => die_json("Unknown check option '\{other}'", json_mode, code=2)
+    }
+  }
+  let (project_dir, manifest_path) = resolve_project_and_manifest(
+    project_arg, manifest_arg,
+  )
+  let ctx = @Xtool.XtoolContext::load(
+    project_dir~,
+    manifest_path~,
+    out_dir=out_dir_arg,
+    xtool_exe=self_exe,
+  ) catch {
+    err => die_json("Load context failed: \{err}", json_mode, code=2)
+  }
+  let report = ctx.check(target_filter~)
+  if json_mode {
+    println(report.to_json())
+  } else {
+    println(report.to_text())
+  }
+  if report.error_count() > 0 || (strict && report.warn_count() > 0) {
+    c_exit(1)
+  }
+}
+
+///|
 async fn main {
   let argv = @env.args()
   if @Shim.run_shim_if_invoked(argv) is Some(code) {
@@ -1869,8 +1942,9 @@ async fn main {
   match cmd {
     "-h" | "--help" | "help" => print_usage()
     "-V" | "--version" | "version" =>
-      println("mbt-xtool 0.1.0 (core: \{@CoreFfi.core_version()})")
+      println("mx \{@Xtool.version()} (core: \{@CoreFfi.core_version()})")
     "doctor" => cmd_doctor(rest)
+    "check" => cmd_check(rest, self_exe)
     "devices" => cmd_devices(rest)
     "sdk" => cmd_sdk(rest)
     "new" => cmd_new(rest)
@@ -1886,7 +1960,7 @@ async fn main {
     "cap-gen" => cmd_cap_gen(rest)
     "linux-stubs" => cmd_linux_stubs(rest)
     other => {
-      println("[mbt-xtool] Unknown command '\{other}'\n")
+      println("[mx] Unknown command '\{other}'\n")
       print_usage()
       c_exit(2)
     }

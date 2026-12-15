@@ -1,0 +1,59 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/xtool/Xml"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn escape_xml(String) -> String
+
+pub fn escape_xml_text(String) -> String
+
+pub fn parse_xml(String) -> XmlDoc raise XmlError
+
+pub fn render_xml(XmlDoc, indent? : String) -> String
+
+pub fn unescape_xml(String) -> String raise XmlError
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror XmlError {
+  XmlError(String)
+}
+pub impl Show for XmlError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct XmlDoc {
+  prolog : String
+  doctype : String
+  root : XmlElement
+}
+pub fn XmlDoc::new(XmlElement, prolog? : String, doctype? : String) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct XmlElement {
+  name : String
+  attrs : Array[(String, String)]
+  children : Array[XmlNode]
+}
+pub fn XmlElement::attr(Self, String) -> String?
+pub fn XmlElement::child_elements(Self) -> Array[Self]
+pub fn XmlElement::first_child(Self, String) -> Self?
+pub fn XmlElement::new(String, attrs? : Array[(String, String)], children? : Array[XmlNode]) -> Self
+pub fn XmlElement::set_attr(Self, String, String) -> Self
+pub fn XmlElement::text_content(Self) -> String
+pub fn XmlElement::text_elem(String, String, attrs? : Array[(String, String)]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) enum XmlNode {
+  Element(XmlElement)
+  Text(String)
+  CData(String)
+  Comment(String)
+}
+
+// Type aliases
+
+// Traits

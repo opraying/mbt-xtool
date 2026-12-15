@@ -7,6 +7,7 @@ import {
   "opraying/xtool/Devices",
   "opraying/xtool/Doctor",
   "opraying/xtool/Manifest",
+  "opraying/xtool/Plist",
   "opraying/xtool/Sdk",
   "opraying/xtool/Shim",
   "opraying/xtool/Sign",
@@ -14,11 +15,13 @@ import {
 }
 
 // Values
+pub fn detect_ios_scene_delegates_in_source(String) -> Array[String]
+
 pub fn format_build_results_json(Array[@Build.BuildResult]) -> String
 
 pub fn format_pack_summaries_json(Array[PackSummary]) -> String
 
-pub fn render_entitlements_plist(Map[String, Bool], Map[String, @Manifest.TomlValue]) -> String?
+pub fn render_entitlements_plist(Map[String, @Plist.PlistValue], Map[String, @Manifest.TomlValue]) -> String?
 
 pub fn version() -> String
 
@@ -30,6 +33,24 @@ pub(all) suberror XtoolError {
 pub impl Show for XtoolError
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct CheckFinding {
+  severity : String
+  category : String
+  message : String
+  hint : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct CheckReport {
+  findings : Array[CheckFinding]
+}
+pub fn CheckReport::error_count(Self) -> Int32
+pub fn CheckReport::ok_count(Self) -> Int32
+pub fn CheckReport::to_json(Self) -> String
+pub fn CheckReport::to_text(Self) -> String
+pub fn CheckReport::warn_count(Self) -> Int32
+
 #derive(Eq, @debug.Debug)
 pub(all) struct PackSummary {
   target : String
@@ -52,6 +73,7 @@ pub(all) struct XtoolContext {
   use_ccache : Bool
 }
 pub async fn XtoolContext::build(Self, @Shim.TargetTriple, release? : Bool, opt_size? : Bool, stub_libs? : Array[String], quiet? : Bool) -> @Build.BuildResult raise XtoolError
+pub fn XtoolContext::check(Self, target_filter? : String?) -> CheckReport
 pub async fn XtoolContext::devices() -> Array[@Devices.DeviceInfo]
 pub async fn XtoolContext::doctor(target_filter? : String?) -> @Doctor.DoctorReport
 pub fn XtoolContext::generate_cap_scope(Self) -> String raise XtoolError

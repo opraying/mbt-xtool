@@ -209,7 +209,9 @@ async fn resolve_default_xtool_exe() -> String noraise {
   if argv.length() > 0 && !argv[0].is_empty() {
     let norm = argv[0].replace_all(old="\\", new="/")
     let base = basename_str(norm).to_lower()
-    if base == "mbt-xtool" ||
+    if base == "mx" ||
+      base == "mx.exe" ||
+      base == "mbt-xtool" ||
       base == "mbt-xtool.exe" ||
       base == "xtool" ||
       base == "xtool.exe" {
@@ -221,9 +223,13 @@ async fn resolve_default_xtool_exe() -> String noraise {
       }
     }
   }
-  match resolve_exe_in_path("mbt-xtool") {
+  match resolve_exe_in_path("mx") {
     Some(found) => found
-    None => "mbt-xtool"
+    None =>
+      match resolve_exe_in_path("mbt-xtool") {
+        Some(found) => found
+        None => "mx"
+      }
   }
 }
 
@@ -390,82 +396,37 @@ fn resolve_manifest_assets(
 }
 
 ///|
-fn plist_xml_escape(s : String) -> String {
-  let buf = StringBuilder()
-  for ch in s {
-    match ch {
-      '&' => buf.write_string("&amp;")
-      '<' => buf.write_string("&lt;")
-      '>' => buf.write_string("&gt;")
-      '"' => buf.write_string("&quot;")
-      '\'' => buf.write_string("&apos;")
-      _ => buf.write_char(ch)
-    }
-  }
-  buf.to_string()
-}
-
-///|
-fn write_plist_toml_value(
-  buf : StringBuilder,
-  val : @Manifest.TomlValue,
-) -> Unit {
-  match val {
-    TBool(b) =>
-      if b {
-        buf.write_string("  <true/>\n")
-      } else {
-        buf.write_string("  <false/>\n")
-      }
-    TStr(s) => buf.write_string("  <string>\{plist_xml_escape(s)}</string>\n")
-    TInt(n) => buf.write_string("  <integer>\{n}</integer>\n")
-    TArray(items) => {
-      buf.write_string("  <array>\n")
-      for item in items {
-        write_plist_toml_value(buf, item)
-      }
-      buf.write_string("  </array>\n")
-    }
-    TTable(tbl) => {
-      buf.write_string("  <dict>\n")
-      for k, v in tbl {
-        buf.write_string("    <key>\{plist_xml_escape(k)}</key>\n")
-        write_plist_toml_value(buf, v)
-      }
-      buf.write_string("  </dict>\n")
-    }
-  }
-}
-
-///|
 pub fn render_entitlements_plist(
-  cap_entitlements : Map[String, Bool],
+  cap_entitlements : Map[String, @Plist.PlistValue],
   extra_entitlements : Map[String, @Manifest.TomlValue],
 ) -> String? {
-  let merged : Map[String, @Manifest.TomlValue] = Map([])
-  for k, v in cap_entitlements {
-    merged[k] = @Manifest.TBool(v)
-  }
-  for k, v in extra_entitlements {
-    merged[k] = v
-  }
+  let overlay = @Manifest.toml_table_to_plist_dict(extra_entitlements)
+  let merged = @Plist.merge_plist_dict(cap_entitlements, overlay)
   if merged.is_empty() {
     return None
   }
-  let keys : Array[String] = merged.keys().collect()
-  keys.sort()
-  let buf = StringBuilder()
-  buf.write_string(
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n",
-  )
-  for k in keys {
-    if merged.get(k) is Some(v) {
-      buf.write_string("  <key>\{plist_xml_escape(k)}</key>\n")
-      write_plist_toml_value(buf, v)
+  Some(@Plist.render_plist_dict(merged))
+}
+
+///|
+fn load_plist_overrides(
+  project_dir : String,
+  merge_path : String,
+  inline_toml : Map[String, @Manifest.TomlValue],
+) -> Map[String, @Plist.PlistValue] raise XtoolError {
+  let mut base : Map[String, @Plist.PlistValue] = Map([])
+  let mp = merge_path.trim().to_owned()
+  if !mp.is_empty() {
+    let abs = if is_abs_path(mp) { mp } else { join_path(project_dir, mp) }
+    let raw = @CoreFfi.fs_read_text(abs) catch {
+      err => raise XtoolError("read info_plist_merge '\{abs}': \{err}")
+    }
+    base = @Plist.parse_plist_dict(raw) catch {
+      err => raise XtoolError("parse info_plist_merge '\{abs}': \{err}")
     }
   }
-  buf.write_string("</dict>\n</plist>\n")
-  Some(buf.to_string())
+  let inline_dict = @Manifest.toml_table_to_plist_dict(inline_toml)
+  @Plist.merge_plist_dict(base, inline_dict)
 }
 
 ///|
@@ -1132,9 +1093,17 @@ pub async fn XtoolContext::pack(
           .trim()
           .to_owned()
       }
+      let plist_overrides = load_plist_overrides(
+        self.project_dir,
+        self.manifest.apple.macos.info_plist_merge,
+        self.manifest.apple.macos.info_plist,
+      )
       let ent_stage = join_path(self.out_dir, ".entitlements_\{tid}.plist")
       let ent_path : String? = match
-        render_entitlements_plist(caps.apple_entitlements, Map([])) {
+        render_entitlements_plist(
+          caps.apple_entitlements,
+          self.manifest.apple.macos.entitlements,
+        ) {
         Some(plist_xml) => {
           @CoreFfi.fs_mkdir_all(self.out_dir) catch {
             _ => ()
@@ -1153,10 +1122,12 @@ pub async fn XtoolContext::pack(
         version=self.manifest.app.version,
         build_number="\{self.manifest.app.build_number}",
         min_macos_version=self.manifest.apple.macos.min_os,
+        copyright=self.manifest.app.copyright,
         binary_path=pack_bin_path,
         out_dir=join_path(self.out_dir, tid),
         assets=manifest_assets,
         extra_plist_keys~,
+        plist_overrides~,
         icon_png~,
         entitlements_plist=ent_path,
         hardened_runtime=self.manifest.apple.macos.hardened_runtime,
@@ -1203,6 +1174,11 @@ pub async fn XtoolContext::pack(
         }
         None => None
       }
+      let plist_overrides = load_plist_overrides(
+        self.project_dir,
+        self.manifest.apple.ios.info_plist_merge,
+        self.manifest.apple.ios.info_plist,
+      )
       let spec = @Pack.IosPackSpec::new(
         app_name=self.manifest.app.name,
         exec_name=self.manifest.app.slug,
@@ -1214,7 +1190,11 @@ pub async fn XtoolContext::pack(
         out_dir=join_path(self.out_dir, tid),
         devices=self.manifest.apple.ios.devices,
         orientations=self.manifest.apple.ios.orientations,
+        scene_delegate=self.manifest.apple.ios.scene_delegate,
+        multiple_scenes=self.manifest.apple.ios.multiple_scenes,
+        is_simulator=target == IosSimArm64,
         extra_plist_keys=caps.apple_plist_keys,
+        plist_overrides~,
         icon_png~,
         prebuilt_assets_car=assets_car,
         entitlements_plist=ent_path,
@@ -1299,6 +1279,7 @@ pub async fn XtoolContext::pack(
         target_sdk=self.manifest.android.target_sdk,
         abi~,
         permissions=caps.android_permissions,
+        optional_features=caps.android_optional_features,
         activity_name~,
         java_inputs~,
         icon_png~,
@@ -1325,6 +1306,10 @@ pub async fn XtoolContext::pack(
     LinuxX86_64 | LinuxArm64 => {
       let arch = if target == LinuxArm64 { "arm64" } else { "amd64" }
       let cats = self.manifest.linux.categories.join(";") + ";"
+      let depends = @Pack.infer_deb_depends_from_elf(
+        pack_bin_path,
+        self.manifest.linux.depends,
+      )
       let spec = @Pack.LinuxPackSpec::new(
         package_name=self.manifest.app.slug,
         app_name=self.manifest.app.name,
@@ -1333,6 +1318,7 @@ pub async fn XtoolContext::pack(
         out_dir=join_path(self.out_dir, tid),
         version=self.manifest.app.version,
         arch~,
+        depends~,
         desktop_id=self.manifest.app.id,
         categories=cats,
         startup_wm_class=self.manifest.linux.startup_wm_class,

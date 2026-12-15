@@ -3,6 +3,7 @@ package "opraying/xtool/Manifest"
 
 import {
   "moonbitlang/core/debug",
+  "opraying/xtool/Plist",
 }
 
 // Values
@@ -23,6 +24,10 @@ pub fn render_mbt_cap_scope(AppManifest) -> String raise ManifestError
 pub fn resolve_entry_pkg(AppManifest, String) -> String?
 
 pub fn suggest_closest_key(String, Array[String]) -> String?
+
+pub fn toml_table_to_plist_dict(Map[String, TomlValue]) -> Map[String, @Plist.PlistValue]
+
+pub fn toml_value_to_plist(TomlValue) -> @Plist.PlistValue
 
 pub fn unknown_key_error(String, String, Array[String]) -> ManifestError
 
@@ -77,7 +82,11 @@ pub(all) struct AppleIosSection {
   min_os : String
   devices : Array[String]
   orientations : Array[String]
+  scene_delegate : String
+  multiple_scenes : Bool
   entitlements : Map[String, TomlValue]
+  info_plist : Map[String, TomlValue]
+  info_plist_merge : String
 }
 
 #derive(Eq, @debug.Debug)
@@ -87,6 +96,9 @@ pub(all) struct AppleMacosSection {
   formats : Array[String]
   hardened_runtime : Bool
   notarize : Bool
+  entitlements : Map[String, TomlValue]
+  info_plist : Map[String, TomlValue]
+  info_plist_merge : String
 }
 
 #derive(Eq, @debug.Debug)
@@ -107,11 +119,13 @@ pub(all) struct CapabilitiesSection {
 #derive(Eq, @debug.Debug)
 pub(all) struct CapabilityMappings {
   apple_plist_keys : Map[String, String]
-  apple_entitlements : Map[String, Bool]
+  apple_entitlements : Map[String, @Plist.PlistValue]
   android_permissions : Array[String]
+  android_optional_features : Array[String]
   windows_capabilities : Array[String]
   flatpak_args : Array[String]
   mbt_cap_names : Array[String]
+  missing_reasons : Array[String]
 }
 
 #derive(Eq, @debug.Debug)
@@ -135,6 +149,7 @@ pub(all) struct LinuxSection {
   formats : Array[String]
   categories : Array[String]
   startup_wm_class : String
+  depends : Array[String]
 }
 
 #derive(Eq, @debug.Debug)

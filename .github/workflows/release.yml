@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Release tag (e.g. v0.1.0)
+        description: Release tag (e.g. v0.3.0)
         required: true
         type: string
 
@@ -15,32 +15,75 @@ permissions:
   contents: write
 
 jobs:
+  build-macos:
+    runs-on: macos-15
+    name: build-cli (macos arm64 + x86_64)
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Install MoonBit (macOS)
+        shell: bash
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          "$HOME/.moon/bin/moon" version
+
+      - name: Build mx (macos-arm64 + macos-x86_64)
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          MOON_WORK: off
+        run: |
+          mkdir -p dist-cli
+          # 1. Native macos-arm64
+          moon build --release --target native .
+          stage_arm="dist-cli/mx-${TAG}-macos-arm64"
+          mkdir -p "$stage_arm"
+          cp _build/native/release/build/xtool.exe "$stage_arm/mx"
+          chmod +x "$stage_arm/mx"
+          cp LICENSE README.md CHANGELOG.md "$stage_arm/"
+          tar -C dist-cli -czf "dist-cli/mx-${TAG}-macos-arm64.tar.gz" "mx-${TAG}-macos-arm64"
+
+          # 2. Cross-compile macos-x86_64 on macos-15
+          cat > "$RUNNER_TEMP/cc-macos-x86_64" <<'EOF'
+          #!/bin/sh
+          exec clang -arch x86_64 -mmacosx-version-min=14.0 "$@"
+          EOF
+          chmod +x "$RUNNER_TEMP/cc-macos-x86_64"
+          MOON_CC="$RUNNER_TEMP/cc-macos-x86_64" MBT_XTOOL_TARGET="macos-x86_64" \
+            moon build --release --target native --target-dir _build-x64 .
+          stage_x64="dist-cli/mx-${TAG}-macos-x86_64"
+          mkdir -p "$stage_x64"
+          cp _build-x64/native/release/build/xtool.exe "$stage_x64/mx"
+          chmod +x "$stage_x64/mx"
+          cp LICENSE README.md CHANGELOG.md "$stage_x64/"
+          tar -C dist-cli -czf "dist-cli/mx-${TAG}-macos-x86_64.tar.gz" "mx-${TAG}-macos-x86_64"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cli-macos
+          path: dist-cli/mx-*.tar.gz
+          if-no-files-found: error
+
   build:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - triple: macos-arm64
-            os: macos-15
-            ext: tar.gz
-            bin: mbt-xtool
-          - triple: macos-x86_64
-            os: macos-15
-            ext: tar.gz
-            bin: mbt-xtool
-            cross_macos_x64: true
           - triple: linux-x86_64
             os: ubuntu-22.04
             ext: tar.gz
-            bin: mbt-xtool
+            bin: mx
           - triple: linux-arm64
             os: ubuntu-24.04-arm
             ext: tar.gz
-            bin: mbt-xtool
+            bin: mx
           - triple: windows-x86_64
             os: windows-2022
             ext: zip
-            bin: mbt-xtool.exe
+            bin: mx.exe
     runs-on: ${{ matrix.os }}
     name: build-cli (${{ matrix.triple }})
     steps:
@@ -71,24 +114,14 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
           MOON_WORK: off
-          CROSS_MACOS_X64: ${{ matrix.cross_macos_x64 || '' }}
         run: |
-          if [ "$CROSS_MACOS_X64" = "true" ]; then
-            cat > "$RUNNER_TEMP/cc-macos-x86_64" <<'EOF'
-          #!/bin/sh
-          exec clang -arch x86_64 -mmacosx-version-min=14.0 "$@"
-          EOF
-            chmod +x "$RUNNER_TEMP/cc-macos-x86_64"
-            export MOON_CC="$RUNNER_TEMP/cc-macos-x86_64"
-            export MBT_XTOOL_TARGET="macos-x86_64"
-          fi
           moon build --release --target native .
-          stage="dist-cli/mbt-xtool-${TAG}-${{ matrix.triple }}"
+          stage="dist-cli/mx-${TAG}-${{ matrix.triple }}"
           mkdir -p "$stage"
           cp _build/native/release/build/xtool.exe "$stage/${{ matrix.bin }}"
           chmod +x "$stage/${{ matrix.bin }}"
           cp LICENSE README.md CHANGELOG.md "$stage/"
-          tar -C dist-cli -czf "dist-cli/mbt-xtool-${TAG}-${{ matrix.triple }}.tar.gz" "mbt-xtool-${TAG}-${{ matrix.triple }}"
+          tar -C dist-cli -czf "dist-cli/mx-${TAG}-${{ matrix.triple }}.tar.gz" "mx-${TAG}-${{ matrix.triple }}"
 
       - name: Build CLI (Windows)
         if: runner.os == 'Windows'
@@ -98,20 +131,20 @@ jobs:
           MOON_WORK: off
         run: |
           moon build --release --target native .
-          $stage = "dist-cli/mbt-xtool-$env:TAG-${{ matrix.triple }}"
+          $stage = "dist-cli/mx-$env:TAG-${{ matrix.triple }}"
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item "_build/native/release/build/xtool.exe" "$stage/${{ matrix.bin }}"
           Copy-Item "LICENSE", "README.md", "CHANGELOG.md" "$stage/"
-          Compress-Archive -Path "$stage/*" -DestinationPath "dist-cli/mbt-xtool-$env:TAG-${{ matrix.triple }}.zip" -Force
+          Compress-Archive -Path "$stage/*" -DestinationPath "dist-cli/mx-$env:TAG-${{ matrix.triple }}.zip" -Force
 
       - uses: actions/upload-artifact@v4
         with:
           name: cli-${{ matrix.triple }}
-          path: dist-cli/mbt-xtool-*.${{ matrix.ext }}
+          path: dist-cli/mx-*.${{ matrix.ext }}
           if-no-files-found: error
 
   publish:
-    needs: build
+    needs: [build-macos, build]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/download-artifact@v4
@@ -127,14 +160,14 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           cd dist-all
-          sha256sum mbt-xtool-* > "SHA256SUMS-cli-${TAG}.txt"
+          sha256sum mx-* > "SHA256SUMS-cli-${TAG}.txt"
           cat "SHA256SUMS-cli-${TAG}.txt"
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" mbt-xtool-* "SHA256SUMS-cli-${TAG}.txt" \
+            gh release upload "$TAG" mx-* "SHA256SUMS-cli-${TAG}.txt" \
               --repo "${{ github.repository }}" --clobber
           else
-            gh release create "$TAG" mbt-xtool-* "SHA256SUMS-cli-${TAG}.txt" \
+            gh release create "$TAG" mx-* "SHA256SUMS-cli-${TAG}.txt" \
               --repo "${{ github.repository }}" \
-              --title "mbt-xtool $TAG" \
-              --notes "Standalone CLI binaries for $TAG."
+              --title "mx $TAG" \
+              --notes "Standalone mx CLI binaries for $TAG."
           fi

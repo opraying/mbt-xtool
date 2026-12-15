@@ -290,17 +290,29 @@ test "capability mapping covers all 11 caps across 5 targets and rejects unknown
   )
   assert_eq(
     mapped.apple_entitlements.get("com.apple.security.network.client"),
-    Some(true),
+    Some(@Plist.PBool(true)),
   )
   assert_eq(
     mapped.apple_entitlements.get(
       "com.apple.security.files.user-selected.read-write",
     ),
-    Some(true),
+    Some(@Plist.PBool(true)),
   )
   assert_eq(
     mapped.apple_entitlements.get("com.apple.security.device.camera"),
-    Some(true),
+    Some(@Plist.PBool(true)),
+  )
+  assert_eq(
+    mapped.apple_entitlements.get(
+      "com.apple.developer.nfc.readersession.formats",
+    ),
+    Some(@Plist.PArray([@Plist.PString("NDEF"), @Plist.PString("TAG")])),
+  )
+  assert_true(
+    mapped.android_optional_features.contains("android.hardware.camera"),
+  )
+  assert_true(
+    mapped.android_permissions.contains("android.permission.FOREGROUND_SERVICE"),
   )
   // Android permissions
   assert_true(

@@ -12,6 +12,8 @@ pub(all) struct AndroidPackSpec {
   native_lib_path : String
   extra_native_libs : Array[(String, String)]
   permissions : Array[String]
+  optional_features : Array[String]
+  theme : String
   activity_name : String
   java_inputs : Array[String]
   dex_paths : Array[String]
@@ -59,6 +61,8 @@ pub fn AndroidPackSpec::new(
   abi~ : String = "arm64-v8a",
   extra_native_libs~ : Array[(String, String)] = [],
   permissions~ : Array[String] = [],
+  optional_features~ : Array[String] = [],
+  theme~ : String = "@android:style/Theme.DeviceDefault.NoActionBar",
   activity_name~ : String = "android.app.NativeActivity",
   java_inputs~ : Array[String] = [],
   dex_paths~ : Array[String] = [],
@@ -99,6 +103,8 @@ pub fn AndroidPackSpec::new(
     native_lib_path,
     extra_native_libs,
     permissions,
+    optional_features,
+    theme,
     activity_name,
     java_inputs,
     dex_paths,
@@ -344,54 +350,104 @@ pub fn render_android_manifest(spec : AndroidPackSpec) -> String {
     !spec.dex_paths.is_empty() ||
     activity != "android.app.NativeActivity"
   let has_code_str = if has_code { "true" } else { "false" }
-  let buf = StringBuilder()
-  buf.write_string("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
-  buf.write_string(
-    "<manifest xmlns:android=\"http://schemas.android.com/apk/res/android\"\n",
-  )
-  buf.write_string("    package=\"\{xml_escape(spec.package_id)}\"\n")
-  buf.write_string("    android:versionCode=\"\{spec.version_code}\"\n")
-  buf.write_string(
-    "    android:versionName=\"\{xml_escape(spec.version_name)}\">\n",
-  )
-  buf.write_string(
-    "    <uses-sdk android:minSdkVersion=\"\{spec.min_sdk}\" android:targetSdkVersion=\"\{spec.target_sdk}\" />\n",
-  )
+  let manifest_children : Array[@Xml.XmlNode] = [
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::new("uses-sdk", attrs=[
+        ("android:minSdkVersion", "\{spec.min_sdk}"),
+        ("android:targetSdkVersion", "\{spec.target_sdk}"),
+      ]),
+    ),
+  ]
   for perm in spec.permissions {
-    buf.write_string(
-      "    <uses-permission android:name=\"\{xml_escape(perm)}\" />\n",
+    manifest_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::new("uses-permission", attrs=[("android:name", perm)]),
+      ),
+    )
+  }
+  for feat in spec.optional_features {
+    manifest_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::new("uses-feature", attrs=[
+          ("android:name", feat),
+          ("android:required", "false"),
+        ]),
+      ),
     )
   }
   let has_icon_res = (spec.res_dir is Some(rd) && !rd.is_empty()) ||
     (spec.icon_png is Some(ip) && !ip.is_empty())
-  let icon_attr = if has_icon_res {
-    " android:icon=\"@mipmap/ic_launcher\""
-  } else {
-    ""
+  let app_attrs : Array[(String, String)] = [("android:label", spec.app_name)]
+  if has_icon_res {
+    app_attrs.push(("android:icon", "@mipmap/ic_launcher"))
   }
-  buf.write_string(
-    "    <application android:label=\"\{xml_escape(spec.app_name)}\"\{icon_attr} android:hasCode=\"\{has_code_str}\" android:extractNativeLibs=\"false\">\n",
+  app_attrs.push(("android:hasCode", has_code_str))
+  app_attrs.push(("android:extractNativeLibs", "false"))
+  app_attrs.push(("android:supportsRtl", "true"))
+
+  let act_attrs : Array[(String, String)] = [
+    ("android:name", activity),
+    ("android:exported", "true"),
+  ]
+  if !spec.theme.trim().is_empty() {
+    act_attrs.push(("android:theme", spec.theme.trim().to_owned()))
+  }
+  act_attrs.push(
+    (
+      "android:configChanges", "orientation|keyboardHidden|keyboard|screenSize|smallestScreenSize|screenLayout|uiMode",
+    ),
   )
-  buf.write_string(
-    "        <activity android:name=\"\{xml_escape(activity)}\" android:exported=\"true\" android:configChanges=\"orientation|keyboardHidden|keyboard|screenSize|uiMode\">\n",
-  )
+  let act_children : Array[@Xml.XmlNode] = []
   if !spec.lib_slug.is_empty() {
-    buf.write_string(
-      "            <meta-data android:name=\"android.app.lib_name\" android:value=\"\{xml_escape(spec.lib_slug)}\" />\n",
+    act_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::new("meta-data", attrs=[
+          ("android:name", "android.app.lib_name"),
+          ("android:value", spec.lib_slug),
+        ]),
+      ),
     )
   }
-  buf.write_string("            <intent-filter>\n")
-  buf.write_string(
-    "                <action android:name=\"android.intent.action.MAIN\" />\n",
+  act_children.push(
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::new("intent-filter", children=[
+        @Xml.XmlNode::Element(
+          @Xml.XmlElement::new("action", attrs=[
+            ("android:name", "android.intent.action.MAIN"),
+          ]),
+        ),
+        @Xml.XmlNode::Element(
+          @Xml.XmlElement::new("category", attrs=[
+            ("android:name", "android.intent.category.LAUNCHER"),
+          ]),
+        ),
+      ]),
+    ),
   )
-  buf.write_string(
-    "                <category android:name=\"android.intent.category.LAUNCHER\" />\n",
+  manifest_children.push(
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::new("application", attrs=app_attrs, children=[
+        @Xml.XmlNode::Element(
+          @Xml.XmlElement::new(
+            "activity",
+            attrs=act_attrs,
+            children=act_children,
+          ),
+        ),
+      ]),
+    ),
   )
-  buf.write_string("            </intent-filter>\n")
-  buf.write_string("        </activity>\n")
-  buf.write_string("    </application>\n")
-  buf.write_string("</manifest>\n")
-  buf.to_string()
+  let root = @Xml.XmlElement::new(
+    "manifest",
+    attrs=[
+      ("xmlns:android", "http://schemas.android.com/apk/res/android"),
+      ("package", spec.package_id),
+      ("android:versionCode", "\{spec.version_code}"),
+      ("android:versionName", spec.version_name),
+    ],
+    children=manifest_children,
+  )
+  @Xml.render_xml(@Xml.XmlDoc::new(root), indent="    ")
 }
 
 ///|

@@ -2,6 +2,9 @@ import {
   "moonbitlang/core/env",
   "moonbitlang/core/json",
   "opraying/xtool/CoreFfi",
+  "opraying/xtool/Desktop",
+  "opraying/xtool/Plist",
+  "opraying/xtool/Xml",
 }
 
 supported_targets = "native"

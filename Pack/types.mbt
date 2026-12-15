@@ -114,22 +114,6 @@ fn sort_strings(arr : Array[String]) -> Array[String] {
 }
 
 ///|
-fn xml_escape(s : String) -> String {
-  let buf = StringBuilder()
-  for ch in s {
-    match ch {
-      '&' => buf.write_string("&amp;")
-      '<' => buf.write_string("&lt;")
-      '>' => buf.write_string("&gt;")
-      '"' => buf.write_string("&quot;")
-      '\'' => buf.write_string("&apos;")
-      _ => buf.write_char(ch)
-    }
-  }
-  buf.to_string()
-}
-
-///|
 fn html_escape(s : String) -> String {
   let buf = StringBuilder()
   for ch in s {

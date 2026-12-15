@@ -6,17 +6,20 @@ Cross-platform native build, packaging, signing, and deployment CLI (`opraying/x
 
 | Path | Role |
 | :--- | :--- |
-| `main.mbt`, `moon.pkg` | CLI entrypoint and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatcher |
-| `Manifest/` | Strict `mbt-app.toml` parser, unknown-key rejection, `[capabilities]` OS mapper & `cap-gen` |
+| `main.mbt`, `moon.pkg` | `mx` CLI entrypoint and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatcher |
+| `Xml/` | Standalone pure-MoonBit XML 1.0 parser, typed DOM AST, namespace-safe builder & deterministic serializer |
+| `Plist/` | Standalone pure-MoonBit Apple XML Property List (`Info.plist` / `.entitlements`) parser, typed `PlistValue` AST, deep-merge & serializer |
+| `Desktop/` | Standalone pure-MoonBit freedesktop.org `.desktop` entry parser, AST & deterministic serializer |
+| `Manifest/` | Strict `mbt-app.toml` parser, unknown-key rejection, `[capabilities]` OS mapper (typed `PlistValue` entitlements, TCC reasons, Android optional features) & `cap-gen` |
 | `Doctor/` | Host, `MOON_WORK`, Apple/Android/Linux/Windows toolchain & SDK diagnostics (`--json`) |
 | `Devices/` | Unified target discovery (`adb devices`, `xcrun simctl`/`devicectl`, `usbmuxd`, desktop, web) |
 | `Sdk/` | Cross-platform SDK probes & installers (`Xcode.xip` extractor, `xwin`, `winappsdk`, `linux-stubs`) |
 | `Shim/` | Unified `MOON_CC`/`ar` shim driver, target triple table, inner `ccache` wrapper, flag sanitizer |
 | `Build/` | `MOON_WORK` discovery, `_build/xtool/<triple>` isolation, cross-arch host guards, iOS/Android shims, and `moon` build orchestration |
-| `Pack/` | Zero-Docker packagers (`.app`/`.ipa`, 16KB `.apk`, `.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs, `.zip`/Deflate `.msix` + WinUI 3 `self-contained`/`framework`/`framework-bootstrap`, `web`, PNG→icons) |
+| `Pack/` | AST-backed zero-Docker packagers (`.app`/`.ipa` with `UIApplicationSceneManifest`, 16KB `.apk`, `.deb`/`.rpm`/`.AppImage`/`.tar.gz` with ELF `DT_NEEDED`/`GLIBC_*` checks, `.zip`/Deflate `.msix` + WinUI 3, `web`, PNG→icons) |
 | `Sign/` | Cross-platform Apple Mach-O/`.app` signing & `LC_BUILD_VERSION` verification (`apple-codesign`), Android `apksigner` |
 | `Symbolize/` | Crash log parser (Android/Linux/Apple) & batch `llvm-symbolizer`/`atos` stack resolution |
-| `Xtool/` | Programmatic MoonBit library facade (`XtoolContext`, `PackSummary`, JSON formatters) for source consumers |
+| `Xtool/` | Programmatic MoonBit library facade (`XtoolContext`, `check`, `PackSummary`, JSON formatters) for source consumers |
 | `Holt/` | Model-B `HOLTHBC1` 16 KiB trailer codec (`trailer.mbt`) & prebuilt shell injector (`inject_shell`) |
 | `Dev/` | Incremental directory watch snapshot, diff & `GuestOnly`/`NativeRebuild`/`ManifestChanged` classifier |
 | `CoreFfi/` | Safe `#borrow` C11 glue and typed MoonBit bindings over `libxtool_core.a` |

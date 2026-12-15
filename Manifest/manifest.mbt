@@ -46,6 +46,9 @@ pub(all) struct AppleMacosSection {
   formats : Array[String]
   hardened_runtime : Bool
   notarize : Bool
+  entitlements : Map[String, TomlValue]
+  info_plist : Map[String, TomlValue]
+  info_plist_merge : String
 }
 
 ///|
@@ -54,7 +57,11 @@ pub(all) struct AppleIosSection {
   min_os : String
   devices : Array[String]
   orientations : Array[String]
+  scene_delegate : String
+  multiple_scenes : Bool
   entitlements : Map[String, TomlValue]
+  info_plist : Map[String, TomlValue]
+  info_plist_merge : String
 }
 
 ///|
@@ -87,6 +94,7 @@ pub(all) struct LinuxSection {
   formats : Array[String]
   categories : Array[String]
   startup_wm_class : String
+  depends : Array[String]
 }
 
 ///|
@@ -487,7 +495,8 @@ fn parse_apple_macos_section(
   tbl : Map[String, TomlValue],
 ) -> AppleMacosSection raise ManifestError {
   check_allowed_keys("apple.macos", tbl, [
-    "min_os", "category", "formats", "hardened_runtime", "notarize",
+    "min_os", "category", "formats", "hardened_runtime", "notarize", "entitlements",
+    "info_plist", "info_plist_merge",
   ])
   {
     min_os: get_opt_str("apple.macos", tbl, "min_os", "14.0"),
@@ -495,6 +504,9 @@ fn parse_apple_macos_section(
     formats: get_opt_str_array("apple.macos", tbl, "formats", ["app"]),
     hardened_runtime: get_opt_bool("apple.macos", tbl, "hardened_runtime", true),
     notarize: get_opt_bool("apple.macos", tbl, "notarize", false),
+    entitlements: get_opt_table("apple.macos.entitlements", tbl, "entitlements"),
+    info_plist: get_opt_table("apple.macos.info_plist", tbl, "info_plist"),
+    info_plist_merge: get_opt_str("apple.macos", tbl, "info_plist_merge", ""),
   }
 }
 
@@ -503,11 +515,13 @@ fn parse_apple_ios_section(
   tbl : Map[String, TomlValue],
 ) -> AppleIosSection raise ManifestError {
   check_allowed_keys("apple.ios", tbl, [
-    "min_os", "devices", "orientations", "entitlements",
+    "min_os", "devices", "orientations", "scene_delegate", "multiple_scenes", "entitlements",
+    "info_plist", "info_plist_merge",
   ])
   let entitlements = get_opt_table(
     "apple.ios.entitlements", tbl, "entitlements",
   )
+  let info_plist = get_opt_table("apple.ios.info_plist", tbl, "info_plist")
   let orientations = get_opt_str_array("apple.ios", tbl, "orientations", [
     "portrait",
   ])
@@ -533,7 +547,11 @@ fn parse_apple_ios_section(
     min_os: get_opt_str("apple.ios", tbl, "min_os", "17.0"),
     devices: get_opt_str_array("apple.ios", tbl, "devices", ["iphone", "ipad"]),
     orientations,
+    scene_delegate: get_opt_str("apple.ios", tbl, "scene_delegate", ""),
+    multiple_scenes: get_opt_bool("apple.ios", tbl, "multiple_scenes", false),
     entitlements,
+    info_plist,
+    info_plist_merge: get_opt_str("apple.ios", tbl, "info_plist_merge", ""),
   }
 }
 
@@ -590,14 +608,46 @@ fn parse_linux_section(
   tbl : Map[String, TomlValue],
 ) -> LinuxSection raise ManifestError {
   check_allowed_keys("linux", tbl, [
-    "min_glibc", "formats", "categories", "startup_wm_class",
+    "min_glibc", "formats", "categories", "startup_wm_class", "depends",
   ])
   {
     min_glibc: get_opt_str("linux", tbl, "min_glibc", "2.28"),
     formats: get_opt_str_array("linux", tbl, "formats", ["tar.gz", "deb"]),
     categories: get_opt_str_array("linux", tbl, "categories", ["Utility"]),
     startup_wm_class: get_opt_str("linux", tbl, "startup_wm_class", ""),
+    depends: get_opt_str_array("linux", tbl, "depends", []),
   }
+}
+
+///|
+/// Converts a parsed `TomlValue` into an Apple `@Plist.PlistValue`.
+pub fn toml_value_to_plist(val : TomlValue) -> @Plist.PlistValue {
+  match val {
+    TStr(s) => PString(s)
+    TInt(n) => PInt(n.to_int64())
+    TBool(b) => PBool(b)
+    TArray(items) => {
+      let out : Array[@Plist.PlistValue] = []
+      for item in items {
+        out.push(toml_value_to_plist(item))
+      }
+      PArray(out)
+    }
+    TTable(tbl) => PDict(toml_table_to_plist_dict(tbl))
+  }
+}
+
+///|
+/// Converts a TOML table (`[apple.ios.info_plist]`, `[apple.macos.entitlements]`, etc.)
+/// into a `@Plist.PlistValue` dictionary.
+pub fn toml_table_to_plist_dict(
+  tbl : Map[String, TomlValue],
+) -> Map[String, @Plist.PlistValue] {
+  let out : Map[String, @Plist.PlistValue] = Map([])
+  for k, v in tbl {
+    out[k] = toml_value_to_plist(v)
+  }
+  out
 }
 
 ///|

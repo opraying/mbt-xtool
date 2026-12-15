@@ -400,6 +400,24 @@ fn collect_winappsdk_runtime_files(
 }
 
 ///|
+fn verify_winappsdk_self_contained_dir(rt_dir : String) -> Unit raise PackError {
+  let rt_dll = join_path(rt_dir, "Microsoft.WindowsAppRuntime.dll")
+  let has_dll = @CoreFfi.fs_is_file(rt_dll) catch { _ => false }
+  if !has_dll {
+    raise PackError(
+      "WinAppSDK self-contained runtime incomplete: missing 'Microsoft.WindowsAppRuntime.dll' in '\{rt_dir}'; run `mx sdk install winappsdk --accept-ms-license`",
+    )
+  }
+  let pri = join_path(rt_dir, "resources.pri")
+  let has_pri = @CoreFfi.fs_is_file(pri) catch { _ => false }
+  if !has_pri {
+    raise PackError(
+      "WinAppSDK self-contained runtime incomplete: missing 'resources.pri' in '\{rt_dir}' (WinUI 3 crashes with 0xC0000005 on exit without resources.pri); reinstall via `mx sdk install winappsdk --accept-ms-license`",
+    )
+  }
+}
+
+///|
 pub fn render_windows_manifest_with_servers(
   spec : WindowsPackSpec,
   in_proc_servers : Array[(String, Array[(String, String)])],
@@ -416,76 +434,172 @@ pub fn render_windows_manifest_with_servers(
   } else {
     spec.description
   }
-  let buf = StringBuilder()
-  buf.write_string(
-    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n",
-  )
-  buf.write_string(
-    "<assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\">\n",
-  )
-  buf.write_string(
-    "  <assemblyIdentity version=\"\{v0}.\{v1}.\{v2}.\{v3}\" processorArchitecture=\"\{xml_escape(win_arch)}\" name=\"\{xml_escape(id_name)}\" type=\"win32\" />\n",
-  )
-  buf.write_string("  <description>\{xml_escape(desc)}</description>\n")
+  let root_children : Array[@Xml.XmlNode] = [
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::new("assemblyIdentity", attrs=[
+        ("version", "\{v0}.\{v1}.\{v2}.\{v3}"),
+        ("processorArchitecture", win_arch),
+        ("name", id_name),
+        ("type", "win32"),
+      ]),
+    ),
+    @Xml.XmlNode::Element(@Xml.XmlElement::text_elem("description", desc)),
+  ]
   for srv in in_proc_servers {
     let (dll_name, classes) = srv
-    buf.write_string("  <file name=\"\{xml_escape(dll_name)}\">\n")
+    let cls_nodes : Array[@Xml.XmlNode] = []
     for cls in classes {
       let (cid, tm) = cls
-      buf.write_string(
-        "    <activatableClass name=\"\{xml_escape(cid)}\" threadingModel=\"\{xml_escape(tm)}\" xmlns=\"urn:schemas-microsoft-com:winrt.v1\" />\n",
+      cls_nodes.push(
+        @Xml.XmlNode::Element(
+          @Xml.XmlElement::new("activatableClass", attrs=[
+            ("name", cid),
+            ("threadingModel", tm),
+            ("xmlns", "urn:schemas-microsoft-com:winrt.v1"),
+          ]),
+        ),
       )
     }
-    buf.write_string("  </file>\n")
+    root_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::new(
+          "file",
+          attrs=[("name", dll_name)],
+          children=cls_nodes,
+        ),
+      ),
+    )
   }
-  buf.write_string("  <dependency>\n")
-  buf.write_string("    <dependentAssembly>\n")
-  buf.write_string(
-    "      <assemblyIdentity type=\"win32\" name=\"Microsoft.Windows.Common-Controls\" version=\"6.0.0.0\" processorArchitecture=\"*\" publicKeyToken=\"6595b64144ccf1df\" language=\"*\" />\n",
+  root_children.push(
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::new("dependency", children=[
+        @Xml.XmlNode::Element(
+          @Xml.XmlElement::new("dependentAssembly", children=[
+            @Xml.XmlNode::Element(
+              @Xml.XmlElement::new("assemblyIdentity", attrs=[
+                ("type", "win32"),
+                ("name", "Microsoft.Windows.Common-Controls"),
+                ("version", "6.0.0.0"),
+                ("processorArchitecture", "*"),
+                ("publicKeyToken", "6595b64144ccf1df"),
+                ("language", "*"),
+              ]),
+            ),
+          ]),
+        ),
+      ]),
+    ),
   )
-  buf.write_string("    </dependentAssembly>\n")
-  buf.write_string("  </dependency>\n")
-  buf.write_string(
-    "  <compatibility xmlns=\"urn:schemas-microsoft-com:compatibility.v1\">\n",
+  root_children.push(
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::new(
+        "compatibility",
+        attrs=[("xmlns", "urn:schemas-microsoft-com:compatibility.v1")],
+        children=[
+          @Xml.XmlNode::Element(
+            @Xml.XmlElement::new("application", children=[
+              @Xml.XmlNode::Element(
+                @Xml.XmlElement::new("supportedOS", attrs=[
+                  ("Id", "{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"),
+                ]),
+              ),
+              @Xml.XmlNode::Element(
+                @Xml.XmlElement::new("maxversiontested", attrs=[
+                  ("Id", "10.0.26100.0"),
+                ]),
+              ),
+            ]),
+          ),
+        ],
+      ),
+    ),
   )
-  buf.write_string("    <application>\n")
-  buf.write_string(
-    "      <supportedOS Id=\"{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}\" />\n",
+  root_children.push(
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::new(
+        "trustInfo",
+        attrs=[("xmlns", "urn:schemas-microsoft-com:asm.v3")],
+        children=[
+          @Xml.XmlNode::Element(
+            @Xml.XmlElement::new("security", children=[
+              @Xml.XmlNode::Element(
+                @Xml.XmlElement::new("requestedPrivileges", children=[
+                  @Xml.XmlNode::Element(
+                    @Xml.XmlElement::new("requestedExecutionLevel", attrs=[
+                      ("level", "asInvoker"),
+                      ("uiAccess", "false"),
+                    ]),
+                  ),
+                ]),
+              ),
+            ]),
+          ),
+        ],
+      ),
+    ),
   )
-  buf.write_string("      <maxversiontested Id=\"10.0.26100.0\" />\n")
-  buf.write_string("    </application>\n")
-  buf.write_string("  </compatibility>\n")
-  buf.write_string("  <trustInfo xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n")
-  buf.write_string("    <security>\n")
-  buf.write_string("      <requestedPrivileges>\n")
-  buf.write_string(
-    "        <requestedExecutionLevel level=\"asInvoker\" uiAccess=\"false\" />\n",
-  )
-  buf.write_string("      </requestedPrivileges>\n")
-  buf.write_string("    </security>\n")
-  buf.write_string("  </trustInfo>\n")
-  buf.write_string(
-    "  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n",
-  )
-  buf.write_string("    <windowsSettings>\n")
+  let ws_children : Array[@Xml.XmlNode] = []
   if !spec.dpi_awareness.is_empty() {
     let dpi = normalize_win32_dpi_awareness(spec.dpi_awareness)
-    buf.write_string(
-      "      <dpiAware xmlns=\"http://schemas.microsoft.com/SMI/2005/WindowsSettings\">true/pm</dpiAware>\n",
+    ws_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::text_elem("dpiAware", "true/pm", attrs=[
+          ("xmlns", "http://schemas.microsoft.com/SMI/2005/WindowsSettings"),
+        ]),
+      ),
     )
-    buf.write_string(
-      "      <dpiAwareness xmlns=\"http://schemas.microsoft.com/SMI/2016/WindowsSettings\">\{xml_escape(dpi)}</dpiAwareness>\n",
+    ws_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::text_elem("dpiAwareness", dpi, attrs=[
+          ("xmlns", "http://schemas.microsoft.com/SMI/2016/WindowsSettings"),
+        ]),
+      ),
     )
   }
   if spec.utf8_codepage {
-    buf.write_string(
-      "      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\n",
+    ws_children.push(
+      @Xml.XmlNode::Element(
+        @Xml.XmlElement::text_elem("activeCodePage", "UTF-8", attrs=[
+          ("xmlns", "http://schemas.microsoft.com/SMI/2019/WindowsSettings"),
+        ]),
+      ),
     )
   }
-  buf.write_string("    </windowsSettings>\n")
-  buf.write_string("  </application>\n")
-  buf.write_string("</assembly>\n")
-  buf.to_string()
+  ws_children.push(
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::text_elem("longPathAware", "true", attrs=[
+        ("xmlns", "http://schemas.microsoft.com/SMI/2016/WindowsSettings"),
+      ]),
+    ),
+  )
+  root_children.push(
+    @Xml.XmlNode::Element(
+      @Xml.XmlElement::new(
+        "application",
+        attrs=[("xmlns", "urn:schemas-microsoft-com:asm.v3")],
+        children=[
+          @Xml.XmlNode::Element(
+            @Xml.XmlElement::new("windowsSettings", children=ws_children),
+          ),
+        ],
+      ),
+    ),
+  )
+  let root = @Xml.XmlElement::new(
+    "assembly",
+    attrs=[
+      ("xmlns", "urn:schemas-microsoft-com:asm.v1"),
+      ("manifestVersion", "1.0"),
+    ],
+    children=root_children,
+  )
+  @Xml.render_xml(
+    @Xml.XmlDoc::new(
+      root,
+      prolog="<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>",
+    ),
+    indent="  ",
+  )
 }
 
 ///|
@@ -774,6 +888,7 @@ pub fn pack_windows_zip(spec : WindowsPackSpec) -> PackOutput raise PackError {
   } else if spec.winappsdk_root is Some(rt_dir) &&
     !rt_dir.trim().is_empty() &&
     (mode_norm.is_empty() || mode_norm == "self-contained") {
+    verify_winappsdk_self_contained_dir(rt_dir)
     let meta = load_winappsdk_meta(rt_dir)
     if spec.skip_manifest_embed {
       entries.push(
@@ -967,6 +1082,7 @@ pub fn pack_windows_msix(spec : WindowsPackSpec) -> PackOutput raise PackError {
       )
       seen_paths["\{slug}.exe.manifest".to_lower()] = true
     } else if mode_norm == "self-contained" || mode_norm.is_empty() {
+      verify_winappsdk_self_contained_dir(rt_dir)
       let servers = filter_winappsdk_servers(
         rt_dir,
         spec.winappsdk_profile,

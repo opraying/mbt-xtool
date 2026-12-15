@@ -1,0 +1,36 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/xtool/Desktop"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn parse_desktop(String) -> DesktopFile raise DesktopError
+
+pub fn render_desktop(DesktopFile) -> String
+
+// Errors
+#derive(Eq, @debug.Debug)
+pub(all) suberror DesktopError {
+  DesktopError(String)
+}
+pub impl Show for DesktopError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct DesktopFile {
+  sections : Array[DesktopSection]
+}
+pub fn DesktopFile::get(Self, String, String) -> String?
+pub fn DesktopFile::new(Array[DesktopSection]) -> Self
+
+#derive(Eq, @debug.Debug)
+pub(all) struct DesktopSection {
+  name : String
+  entries : Array[(String, String)]
+}
+
+// Type aliases
+
+// Traits

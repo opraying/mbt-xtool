@@ -1,42 +1,46 @@
-# mbt-xtool (`mx`)
+# mx (`opraying/xtool`)
 
-A unified, cross-platform native build, packaging, and deployment toolchain for MoonBit (`opraying/ui-native`, `opraying/verx`) and Holt applications.
+A unified, cross-platform native build, packaging, signing, and deployment toolchain for MoonBit (`opraying/ui-native`, `opraying/verx`) and Holt applications.
 
-Inspired by [`xtool-org/xtool`](https://github.com/xtool-org/xtool) and extended to cover **macOS, iOS, Android, Linux (GTK4), Windows (Win32/WinUI3), and Web/Wasm** from any desktop host without generating Xcode or Gradle project boilerplate.
+Inspired by [`xtool-org/xtool`](https://github.com/xtool-org/xtool) and extended to cover **macOS, iOS, Android, Linux (GTK4), Windows (WinUI 3), and Web/Wasm** from any desktop host without generating Xcode or Gradle project boilerplate.
 
 ## Commands
 
 ```bash
 # Inspect host toolchains, SDK readiness, and connected devices
-mbt-xtool doctor [--target <triple>] [--json]
-mbt-xtool devices [--json]
+mx doctor [--target <triple>] [--json]
+mx devices [--json]
+
+# Pre-flight & post-pack audit (Info.plist / UISceneDelegate / entitlements / Android / WinUI 3 / Linux GLIBC & Depends)
+mx check [--manifest <mbt-app.toml>] [--out <dist_dir>] [--target <triple>] [--json]
 
 # Inspect or install cross-platform SDKs/sysroots
-mbt-xtool sdk list [--json]
-mbt-xtool sdk install linux-stubs --mbt-linux <dir> [--arch x86_64|aarch64]
-mbt-xtool sdk install windows --accept-ms-license [--arch x86_64]
-mbt-xtool sdk install winappsdk [--version 1.8] [--arch x64|arm64] --accept-ms-license
-mbt-xtool sdk extract-xcode <Xcode.xip> [--slim|--full]
+mx sdk list [--json]
+mx sdk install linux-stubs --mbt-linux <dir> [--arch x86_64|aarch64]
+mx sdk install windows --accept-ms-license [--arch x86_64]
+mx sdk install winappsdk [--version 1.8] [--arch x64|arm64] --accept-ms-license
+mx sdk extract-xcode <Xcode.xip> [--slim|--full]
 
 # Scaffold a new cross-platform MoonBit app with mbt-app.toml
-mbt-xtool new <dir> [--name <Name>] [--id <com.example.app>]
+mx new <dir> [--name <Name>] [--id <com.example.app>]
 
 # Cross-compile, pack, sign, inject, watch, symbolize & generate capability scopes
-mbt-xtool build -t <target[,target...]> [--release] [--json]
-mbt-xtool pack -t <target[,target...]> [--format <fmt>] [--release] [--json]
-mbt-xtool inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--winappsdk-dir <dir>] [--winappsdk-mode self-contained|framework|framework-bootstrap] [--winappsdk-profile ui|full] [--json]
-mbt-xtool dev -t <target> [--poll-ms <ms>] [--once]
-mbt-xtool sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
-mbt-xtool run -t <target> [-d <device_id>] [--release]
-mbt-xtool symbolize <crash.log> --binary <path> [--json]
-mbt-xtool cap-gen [--manifest <mbt-app.toml>] [--out <caps_gen.mbt>]
+mx build -t <target[,target...]> [--release] [--size] [--json]
+mx pack -t <target[,target...]> [--format <fmt>] [--release] [--size] [--json]
+mx inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--winappsdk-dir <dir>] [--winappsdk-mode self-contained|framework|framework-bootstrap] [--winappsdk-profile ui|full] [--json]
+mx dev -t <target> [--poll-ms <ms>] [--once]
+mx sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
+mx run -t <target> [-d <device_id>] [--release] [-- <app-args...>]
+mx symbolize <crash.log> --binary <path> [--json]
+mx cap-gen [--manifest <mbt-app.toml>] [--out <caps_gen.mbt>]
+mx version
 ```
 
 For full per-host × per-target build, pack, sign, and deploy support details and verification evidence, see [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md).
 
-## Library Usage (`opraying/xtool/Xtool`)
+## Library Usage (`opraying/xtool/*`)
 
-Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly and call `XtoolContext::load`, `ctx.build(...)`, `ctx.pack(...)`, `ctx.generate_cap_scope()`, `XtoolContext::doctor()`, `XtoolContext::devices()`, `XtoolContext::sdks()`, `XtoolContext::sign_apple(...)`, and `XtoolContext::symbolize(...)`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mbt-xtool` via its `--json` CLI flags.
+Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly (`XtoolContext::load`, `build`, `pack`, `check`, `generate_cap_scope`, `doctor`, `devices`, `sdks`, `sign_apple`, `symbolize`) as well as the standalone config format parsers `opraying/xtool/Xml`, `opraying/xtool/Plist`, and `opraying/xtool/Desktop`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mx` via its `--json` CLI flags.
 
 ## Development
 

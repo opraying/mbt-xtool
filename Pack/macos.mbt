@@ -9,9 +9,11 @@ pub(all) struct MacosPackSpec {
   min_macos_version : String
   binary_path : String
   out_dir : String
+  copyright : String
   assets : Array[(String, String)]
   usage_descriptions : Map[String, String]
   extra_plist_keys : Map[String, String]
+  plist_overrides : Map[String, @Plist.PlistValue]
   icon_file : String?
   icon_png : String?
   codesign_identity : String?
@@ -30,9 +32,11 @@ pub fn MacosPackSpec::new(
   exec_name~ : String = "",
   build_number~ : String = "1",
   min_macos_version~ : String = "14.0",
+  copyright~ : String = "",
   assets~ : Array[(String, String)] = [],
   usage_descriptions~ : Map[String, String] = Map([]),
   extra_plist_keys~ : Map[String, String] = Map([]),
+  plist_overrides~ : Map[String, @Plist.PlistValue] = Map([]),
   icon_file~ : String? = None,
   icon_png~ : String? = None,
   codesign_identity~ : String? = None,
@@ -50,9 +54,11 @@ pub fn MacosPackSpec::new(
     min_macos_version,
     binary_path,
     out_dir,
+    copyright,
     assets,
     usage_descriptions,
     extra_plist_keys,
+    plist_overrides,
     icon_file,
     icon_png,
     codesign_identity,
@@ -63,16 +69,9 @@ pub fn MacosPackSpec::new(
 }
 
 ///|
-fn write_plist_kv(buf : StringBuilder, key : String, val : String) -> Unit {
-  buf.write_string("  <key>")
-  buf.write_string(xml_escape(key))
-  buf.write_string("</key>\n  <string>")
-  buf.write_string(xml_escape(val))
-  buf.write_string("</string>\n")
-}
-
-///|
-pub fn render_macos_info_plist(spec : MacosPackSpec) -> String {
+pub fn build_macos_info_plist_dict(
+  spec : MacosPackSpec,
+) -> Map[String, @Plist.PlistValue] {
   let exec_name = if spec.exec_name.is_empty() {
     spec.app_name
   } else {
@@ -88,37 +87,39 @@ pub fn render_macos_info_plist(spec : MacosPackSpec) -> String {
   } else {
     spec.min_macos_version
   }
-  let buf = StringBuilder()
-  buf.write_string(
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n",
-  )
-  write_plist_kv(buf, "CFBundleDevelopmentRegion", "en")
-  write_plist_kv(buf, "CFBundleExecutable", exec_name)
-  write_plist_kv(buf, "CFBundleIdentifier", spec.bundle_id)
-  write_plist_kv(buf, "CFBundleInfoDictionaryVersion", "6.0")
-  write_plist_kv(buf, "CFBundleName", spec.app_name)
-  write_plist_kv(buf, "CFBundlePackageType", "APPL")
-  write_plist_kv(buf, "CFBundleShortVersionString", spec.version)
-  write_plist_kv(buf, "CFBundleVersion", build_ver)
-  write_plist_kv(buf, "LSMinimumSystemVersion", min_ver)
-  buf.write_string("  <key>NSHighResolutionCapable</key>\n  <true/>\n")
+  let base : Map[String, @Plist.PlistValue] = {
+    "CFBundleDevelopmentRegion": PString("en"),
+    "CFBundleDisplayName": PString(spec.app_name),
+    "CFBundleExecutable": PString(exec_name),
+    "CFBundleIdentifier": PString(spec.bundle_id),
+    "CFBundleInfoDictionaryVersion": PString("6.0"),
+    "CFBundleName": PString(spec.app_name),
+    "CFBundlePackageType": PString("APPL"),
+    "CFBundleShortVersionString": PString(spec.version),
+    "CFBundleVersion": PString(build_ver),
+    "LSMinimumSystemVersion": PString(min_ver),
+    "NSHighResolutionCapable": PBool(true),
+    "NSPrincipalClass": PString("NSApplication"),
+    "NSSupportsAutomaticGraphicsSwitching": PBool(true),
+  }
+  if !spec.copyright.trim().is_empty() {
+    base["NSHumanReadableCopyright"] = PString(spec.copyright.trim().to_owned())
+  }
   if spec.icon_file is Some(icon) && !icon.is_empty() {
-    write_plist_kv(buf, "CFBundleIconFile", icon)
+    base["CFBundleIconFile"] = PString(icon)
   }
-  let usage_keys = sort_strings(spec.usage_descriptions.keys().collect())
-  for k in usage_keys {
-    if spec.usage_descriptions.get(k) is Some(v) {
-      write_plist_kv(buf, k, v)
-    }
+  for k, v in spec.usage_descriptions {
+    base[k] = PString(v)
   }
-  let extra_keys = sort_strings(spec.extra_plist_keys.keys().collect())
-  for k in extra_keys {
-    if spec.extra_plist_keys.get(k) is Some(v) {
-      write_plist_kv(buf, k, v)
-    }
+  for k, v in spec.extra_plist_keys {
+    base[k] = PString(v)
   }
-  buf.write_string("</dict>\n</plist>\n")
-  buf.to_string()
+  @Plist.merge_plist_dict(base, spec.plist_overrides)
+}
+
+///|
+pub fn render_macos_info_plist(spec : MacosPackSpec) -> String {
+  @Plist.render_plist_dict(build_macos_info_plist_dict(spec))
 }
 
 ///|

@@ -11,8 +11,12 @@ pub(all) struct IosPackSpec {
   out_dir : String
   devices : Array[String]
   orientations : Array[String]
+  scene_delegate : String
+  multiple_scenes : Bool
+  is_simulator : Bool
   usage_descriptions : Map[String, String]
   extra_plist_keys : Map[String, String]
+  plist_overrides : Map[String, @Plist.PlistValue]
   icon_png : String?
   prebuilt_assets_car : String?
   mobileprovision_path : String?
@@ -37,8 +41,12 @@ pub fn IosPackSpec::new(
   orientations~ : Array[String] = [
     "portrait", "landscape_left", "landscape_right",
   ],
+  scene_delegate~ : String = "",
+  multiple_scenes~ : Bool = false,
+  is_simulator~ : Bool = false,
   usage_descriptions~ : Map[String, String] = Map([]),
   extra_plist_keys~ : Map[String, String] = Map([]),
+  plist_overrides~ : Map[String, @Plist.PlistValue] = Map([]),
   icon_png~ : String? = None,
   prebuilt_assets_car~ : String? = None,
   mobileprovision_path~ : String? = None,
@@ -60,8 +68,12 @@ pub fn IosPackSpec::new(
     out_dir,
     devices,
     orientations,
+    scene_delegate,
+    multiple_scenes,
+    is_simulator,
     usage_descriptions,
     extra_plist_keys,
+    plist_overrides,
     icon_png,
     prebuilt_assets_car,
     mobileprovision_path,
@@ -136,10 +148,10 @@ fn resolve_ios_orientations(orientations : Array[String]) -> Array[String] {
 }
 
 ///|
-pub fn render_ios_info_plist(
+pub fn build_ios_info_plist_dict(
   spec : IosPackSpec,
   icon_files : Array[String],
-) -> String {
+) -> Map[String, @Plist.PlistValue] {
   let exec_name = if spec.exec_name.is_empty() {
     spec.app_name
   } else {
@@ -155,64 +167,88 @@ pub fn render_ios_info_plist(
   } else {
     spec.min_ios_version
   }
-  let buf = StringBuilder()
-  buf.write_string(
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n<dict>\n",
-  )
-  write_plist_kv(buf, "CFBundleDevelopmentRegion", "en")
-  write_plist_kv(buf, "CFBundleDisplayName", spec.app_name)
-  write_plist_kv(buf, "CFBundleExecutable", exec_name)
-  write_plist_kv(buf, "CFBundleIdentifier", spec.bundle_id)
-  write_plist_kv(buf, "CFBundleInfoDictionaryVersion", "6.0")
-  write_plist_kv(buf, "CFBundleName", spec.app_name)
-  write_plist_kv(buf, "CFBundlePackageType", "APPL")
-  write_plist_kv(buf, "CFBundleShortVersionString", spec.version)
-  write_plist_kv(buf, "CFBundleVersion", build_ver)
-  buf.write_string("  <key>LSRequiresIPhoneOS</key>\n  <true/>\n")
-  write_plist_kv(buf, "MinimumOSVersion", min_ver)
-  buf.write_string("  <key>UILaunchScreen</key>\n  <dict/>\n")
-
-  buf.write_string("  <key>UIDeviceFamily</key>\n  <array>\n")
-  for fam in resolve_ios_device_families(spec.devices) {
-    buf.write_string("    <integer>\{fam}</integer>\n")
+  let families = resolve_ios_device_families(spec.devices)
+  let fam_vals : Array[@Plist.PlistValue] = families.map(fn(f) {
+    @Plist.PlistValue::PInt(f.to_int64())
+  })
+  let orient_vals : Array[@Plist.PlistValue] = resolve_ios_orientations(
+    spec.orientations,
+  ).map(fn(o) { @Plist.PlistValue::PString(o) })
+  let supported_platform = if spec.is_simulator {
+    "iPhoneSimulator"
+  } else {
+    "iPhoneOS"
   }
-  buf.write_string("  </array>\n")
-
-  buf.write_string("  <key>UISupportedInterfaceOrientations</key>\n  <array>\n")
-  for orient in resolve_ios_orientations(spec.orientations) {
-    buf.write_string("    <string>\{xml_escape(orient)}</string>\n")
+  let base : Map[String, @Plist.PlistValue] = {
+    "CFBundleDevelopmentRegion": PString("en"),
+    "CFBundleDisplayName": PString(spec.app_name),
+    "CFBundleExecutable": PString(exec_name),
+    "CFBundleIdentifier": PString(spec.bundle_id),
+    "CFBundleInfoDictionaryVersion": PString("6.0"),
+    "CFBundleName": PString(spec.app_name),
+    "CFBundlePackageType": PString("APPL"),
+    "CFBundleShortVersionString": PString(spec.version),
+    "CFBundleSupportedPlatforms": PArray([PString(supported_platform)]),
+    "CFBundleVersion": PString(build_ver),
+    "ITSAppUsesNonExemptEncryption": PBool(false),
+    "LSRequiresIPhoneOS": PBool(true),
+    "MinimumOSVersion": PString(min_ver),
+    "UIDeviceFamily": PArray(fam_vals),
+    "UILaunchScreen": PDict(Map([])),
+    "UIRequiredDeviceCapabilities": PArray([PString("arm64")]),
+    "UISupportedInterfaceOrientations": PArray(orient_vals),
   }
-  buf.write_string("  </array>\n")
-
+  if families.contains(2) {
+    base["UISupportedInterfaceOrientations~ipad"] = PArray([
+      PString("UIInterfaceOrientationPortrait"),
+      PString("UIInterfaceOrientationPortraitUpsideDown"),
+      PString("UIInterfaceOrientationLandscapeLeft"),
+      PString("UIInterfaceOrientationLandscapeRight"),
+    ])
+  }
+  let sd = spec.scene_delegate.trim().to_owned()
+  if !sd.is_empty() {
+    base["UIApplicationSceneManifest"] = PDict({
+      "UIApplicationSupportsMultipleScenes": PBool(spec.multiple_scenes),
+      "UISceneConfigurations": PDict({
+        "UIWindowSceneSessionRoleApplication": PArray([
+          PDict({
+            "UISceneConfigurationName": PString("Default Configuration"),
+            "UISceneDelegateClassName": PString(sd),
+          }),
+        ]),
+      }),
+    })
+  }
   if !icon_files.is_empty() {
-    buf.write_string("  <key>CFBundleIcons</key>\n  <dict>\n")
-    buf.write_string("    <key>CFBundlePrimaryIcon</key>\n    <dict>\n")
-    buf.write_string("      <key>CFBundleIconFiles</key>\n      <array>\n")
+    let icon_names : Array[@Plist.PlistValue] = []
     for f in icon_files {
       let base_name = ios_path_basename(f)
       if !base_name.is_empty() {
-        buf.write_string("        <string>\{xml_escape(base_name)}</string>\n")
+        icon_names.push(PString(base_name))
       }
     }
-    buf.write_string("      </array>\n")
-    buf.write_string("    </dict>\n")
-    buf.write_string("  </dict>\n")
+    if !icon_names.is_empty() {
+      base["CFBundleIcons"] = PDict({
+        "CFBundlePrimaryIcon": PDict({ "CFBundleIconFiles": PArray(icon_names) }),
+      })
+    }
   }
+  for k, v in spec.usage_descriptions {
+    base[k] = PString(v)
+  }
+  for k, v in spec.extra_plist_keys {
+    base[k] = PString(v)
+  }
+  @Plist.merge_plist_dict(base, spec.plist_overrides)
+}
 
-  let usage_keys = sort_strings(spec.usage_descriptions.keys().collect())
-  for k in usage_keys {
-    if spec.usage_descriptions.get(k) is Some(v) {
-      write_plist_kv(buf, k, v)
-    }
-  }
-  let extra_keys = sort_strings(spec.extra_plist_keys.keys().collect())
-  for k in extra_keys {
-    if spec.extra_plist_keys.get(k) is Some(v) {
-      write_plist_kv(buf, k, v)
-    }
-  }
-  buf.write_string("</dict>\n</plist>\n")
-  buf.to_string()
+///|
+pub fn render_ios_info_plist(
+  spec : IosPackSpec,
+  icon_files : Array[String],
+) -> String {
+  @Plist.render_plist_dict(build_ios_info_plist_dict(spec, icon_files))
 }
 
 ///|
