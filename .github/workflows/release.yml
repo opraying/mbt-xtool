@@ -25,9 +25,10 @@ jobs:
             ext: tar.gz
             bin: mbt-xtool
           - triple: macos-x86_64
-            os: macos-15-intel
+            os: macos-15
             ext: tar.gz
             bin: mbt-xtool
+            cross_macos_x64: true
           - triple: linux-x86_64
             os: ubuntu-22.04
             ext: tar.gz
@@ -44,6 +45,8 @@ jobs:
     name: build-cli (${{ matrix.triple }})
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
 
       - name: Install MoonBit (Unix)
         if: runner.os != 'Windows'
@@ -68,7 +71,17 @@ jobs:
         env:
           TAG: ${{ inputs.tag || github.ref_name }}
           MOON_WORK: off
+          CROSS_MACOS_X64: ${{ matrix.cross_macos_x64 || '' }}
         run: |
+          if [ "$CROSS_MACOS_X64" = "true" ]; then
+            cat > "$RUNNER_TEMP/cc-macos-x86_64" <<'EOF'
+          #!/bin/sh
+          exec clang -arch x86_64 -mmacosx-version-min=14.0 "$@"
+          EOF
+            chmod +x "$RUNNER_TEMP/cc-macos-x86_64"
+            export MOON_CC="$RUNNER_TEMP/cc-macos-x86_64"
+            export MBT_XTOOL_TARGET="macos-x86_64"
+          fi
           moon build --release --target native .
           stage="dist-cli/mbt-xtool-${TAG}-${{ matrix.triple }}"
           mkdir -p "$stage"
