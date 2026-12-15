@@ -208,6 +208,23 @@ pub fn discover_hermes_bin(explicit~ : String = "") -> String? {
 }
 
 ///|
+/// Discovers `bun` binary from explicit manifest config, env (`MX_BUN`/`BUN`),
+/// or `PATH`.
+pub fn discover_bun_bin(explicit~ : String = "") -> String? {
+  let exp = explicit.trim().to_owned()
+  if !exp.is_empty() && (@CoreFfi.fs_is_file(exp) catch { _ => false }) {
+    return Some(exp)
+  }
+  for env_key in ["MX_BUN", "BUN"] {
+    let v = @env.get_env_var(env_key).unwrap_or("").trim().to_owned()
+    if !v.is_empty() && (@CoreFfi.fs_is_file(v) catch { _ => false }) {
+      return Some(v)
+    }
+  }
+  find_in_path("bun")
+}
+
+///|
 /// Discovers `tsn` AOT compiler binary from env (`MX_TSN`/`TSN`) or `PATH`.
 pub fn discover_tsn_bin() -> String? {
   for env_key in ["MX_TSN", "TSN"] {
@@ -235,6 +252,8 @@ pub(all) struct JsRuntimePackSpec {
   assets : Array[(String, String)]
   hermes_bytecode : Bool
   hermesc_bin : String
+  bun_bytecode : Bool
+  bun_bin : String
   workerd_compat_date : String
   workerd_nodejs_compat : Bool
 }
@@ -252,6 +271,8 @@ pub fn JsRuntimePackSpec::new(
   assets~ : Array[(String, String)] = [],
   hermes_bytecode~ : Bool = true,
   hermesc_bin~ : String = "",
+  bun_bytecode~ : Bool = true,
+  bun_bin~ : String = "",
   workerd_compat_date~ : String = "2025-01-01",
   workerd_nodejs_compat~ : Bool = true,
 ) -> JsRuntimePackSpec {
@@ -272,6 +293,8 @@ pub fn JsRuntimePackSpec::new(
     assets,
     hermes_bytecode,
     hermesc_bin,
+    bun_bytecode,
+    bun_bin,
     workerd_compat_date,
     workerd_nodejs_compat,
   }
@@ -511,7 +534,38 @@ pub fn pack_node(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
 }
 
 ///|
-/// Packs a Bun ESM bundle.
+/// Compiles a staged JS module to Bun AOT JSC bytecode (`<stem>.js` + `<stem>.js.jsc`)
+/// using `bun build --target=bun --bytecode --format=cjs`, preserving sibling lazy chunks
+/// and user externals.
+fn compile_bun_bytecode(
+  bun_bin : String,
+  input_path : String,
+  out_dir : String,
+  externals : Array[String],
+  release : Bool,
+) -> @CoreFfi.ExecOutput raise PackError {
+  let args : Array[String] = [
+    "build", "--target=bun", "--bytecode", "--format=cjs",
+  ]
+  if release {
+    args.push("--minify")
+  }
+  for ext in externals {
+    args.push("--external=" + ext)
+  }
+  args.push(input_path)
+  args.push("--outdir")
+  args.push(out_dir)
+  @CoreFfi.exec(bun_bin, args) catch {
+    err => raise PackError("exec bun '\{bun_bin}': \{err}")
+  }
+}
+
+///|
+/// Packs a Bun target: Oxc + Rolldown optimized bundle, compiled by default to
+/// Bun AOT JSC bytecode (`<slug>.js` + `<slug>.js.jsc`, plus lazy chunk `.js.jsc`
+/// files and `chunks.manifest.json` when split). Falls back to ESM `.mjs` when
+/// `-f esm` / `bun_bytecode = false` or `bun` is unavailable.
 pub fn pack_bun(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
   if spec.out_dir.is_empty() {
     raise PackError("bun out_dir must not be empty")
@@ -519,8 +573,9 @@ pub fn pack_bun(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
   @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
     err => raise PackError("mkdir '\{spec.out_dir}': \{err}")
   }
-  let out_js = join_path(spec.out_dir, "\{spec.slug}.mjs")
-  let map_path = "\{out_js}.map"
+  let fmt = spec.format.trim().to_owned().to_lower()
+  let force_bc = fmt == "bytecode" || fmt == "jsc"
+  let want_bc = force_bc || (fmt != "esm" && fmt != "js" && spec.bun_bytecode)
   let opts = {
     ..spec.js_opts,
     format: if spec.js_opts.format.is_empty() {
@@ -529,6 +584,183 @@ pub fn pack_bun(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
       spec.js_opts.format
     },
   }
+  let extra_files : Array[String] = []
+
+  if want_bc {
+    match discover_bun_bin(explicit=spec.bun_bin) {
+      Some(bun_bin) => {
+        let stage_dir = join_path(spec.out_dir, ".mx-bun-stage")
+        @CoreFfi.fs_remove_all(stage_dir) catch {
+          _ => ()
+        }
+        @CoreFfi.fs_mkdir_all(stage_dir) catch {
+          err => raise PackError("mkdir '\{stage_dir}': \{err}")
+        }
+        defer (@CoreFfi.fs_remove_all(stage_dir) catch { _ => () })
+        let staged_entry = join_path(stage_dir, "\{spec.slug}.mjs")
+        let staged_map = "\{staged_entry}.map"
+        let (_, emitted_chunks) = run_js_pipeline_full(
+          spec.entry_path,
+          spec.project_dir,
+          staged_entry,
+          Some(staged_map),
+          "bun",
+          opts,
+        )
+        let entry_exts : Array[String] = []
+        for ext in opts.external {
+          entry_exts.push(ext)
+        }
+        for ch in emitted_chunks {
+          entry_exts.push("./" + ch.file_name)
+        }
+        let entry_res = compile_bun_bytecode(
+          bun_bin,
+          staged_entry,
+          spec.out_dir,
+          entry_exts,
+          spec.js_opts.release,
+        )
+        if entry_res.exit_code == 0 {
+          let out_cjs = join_path(spec.out_dir, "\{spec.slug}.js")
+          let out_jsc = "\{out_cjs}.jsc"
+          if (@CoreFfi.fs_is_file(out_jsc) catch { _ => false }) {
+            extra_files.push(out_jsc)
+          }
+          if !emitted_chunks.is_empty() {
+            let manifest_chunks : Array[Json] = []
+            for ch in emitted_chunks {
+              if ch.output_path is Some(chunk_stage_path) {
+                let chunk_exts : Array[String] = []
+                for ext in opts.external {
+                  chunk_exts.push(ext)
+                }
+                for other in emitted_chunks {
+                  if other.file_name != ch.file_name {
+                    chunk_exts.push("./" + other.file_name)
+                  }
+                }
+                let c_res = compile_bun_bytecode(
+                  bun_bin,
+                  chunk_stage_path,
+                  spec.out_dir,
+                  chunk_exts,
+                  spec.js_opts.release,
+                )
+                if c_res.exit_code != 0 {
+                  raise PackError(
+                    "bun build --bytecode chunk '\{ch.file_name}' failed (exit \{c_res.exit_code}): \{c_res.stderr.trim()}",
+                  )
+                }
+                let chunk_out_js = join_path(spec.out_dir, ch.file_name)
+                let chunk_out_jsc = "\{chunk_out_js}.jsc"
+                extra_files.push(chunk_out_js)
+                if (@CoreFfi.fs_is_file(chunk_out_jsc) catch { _ => false }) {
+                  extra_files.push(chunk_out_jsc)
+                }
+                let c_sha = @CoreFfi.sha256_file(chunk_out_js) catch {
+                  err => raise PackError("sha256 '\{chunk_out_js}': \{err}")
+                }
+                let c_bytes = (@CoreFfi.fs_read_bytes(chunk_out_js) catch {
+                  _ => b""
+                }).length()
+                let bc_bytes = (@CoreFfi.fs_read_bytes(chunk_out_jsc) catch {
+                  _ => b""
+                }).length()
+                manifest_chunks.push(
+                  Json::object({
+                    "file": Json::string(ch.file_name),
+                    "bytecode": Json::string("\{ch.file_name}.jsc"),
+                    "is_lazy": Json::boolean(ch.is_lazy),
+                    "sha256": Json::string(c_sha),
+                    "bytes": Json::number(c_bytes.to_double()),
+                    "bytecode_bytes": Json::number(bc_bytes.to_double()),
+                  }),
+                )
+              }
+            }
+            let entry_sha = @CoreFfi.sha256_file(out_cjs) catch {
+              err => raise PackError("sha256 '\{out_cjs}': \{err}")
+            }
+            let manifest_json = Json::object({
+              "version": Json::number(1.0),
+              "format": Json::string("bun-bytecode"),
+              "entry": Json::string("\{spec.slug}.js"),
+              "entry_bytecode": Json::string("\{spec.slug}.js.jsc"),
+              "entry_sha256": Json::string(entry_sha),
+              "chunks": Json::array(manifest_chunks),
+            })
+            let manifest_path = join_path(spec.out_dir, "chunks.manifest.json")
+            @CoreFfi.fs_write_text(
+              manifest_path,
+              manifest_json.stringify(indent=2) + "\n",
+              mode=420,
+            ) catch {
+              err => raise PackError("write chunks.manifest.json: \{err}")
+            }
+            extra_files.push(manifest_path)
+            copy_runtime_assets(spec.out_dir, spec.assets, extra_files)
+            return {
+              artifact_path: out_cjs,
+              format: "bytecode",
+              sha256: entry_sha,
+              extra_files,
+            }
+          }
+          copy_runtime_assets(spec.out_dir, spec.assets, extra_files)
+          let sha = @CoreFfi.sha256_file(out_cjs) catch {
+            err => raise PackError("sha256 '\{out_cjs}': \{err}")
+          }
+          return {
+            artifact_path: out_cjs,
+            format: "bytecode",
+            sha256: sha,
+            extra_files,
+          }
+        } else if force_bc {
+          raise PackError(
+            "bun build --bytecode failed (exit \{entry_res.exit_code}): \{entry_res.stderr.trim()}",
+          )
+        }
+        // Automatic fallback to ESM (e.g. when user entry uses top-level `await`)
+        let out_js = join_path(spec.out_dir, "\{spec.slug}.mjs")
+        @CoreFfi.fs_copy_file(staged_entry, out_js) catch {
+          err => raise PackError("copy fallback bun esm '\{out_js}': \{err}")
+        }
+        if opts.sourcemap &&
+          (@CoreFfi.fs_is_file(staged_map) catch { _ => false }) {
+          let dst_map = "\{out_js}.map"
+          @CoreFfi.fs_copy_file(staged_map, dst_map) catch {
+            err => raise PackError("copy bun map '\{dst_map}': \{err}")
+          }
+          extra_files.push(dst_map)
+        }
+        for ch in emitted_chunks {
+          if ch.output_path is Some(cp) {
+            let dst = join_path(spec.out_dir, ch.file_name)
+            @CoreFfi.fs_copy_file(cp, dst) catch {
+              err => raise PackError("copy bun chunk '\{dst}': \{err}")
+            }
+            extra_files.push(dst)
+          }
+        }
+        copy_runtime_assets(spec.out_dir, spec.assets, extra_files)
+        let sha = @CoreFfi.sha256_file(out_js) catch {
+          err => raise PackError("sha256 '\{out_js}': \{err}")
+        }
+        return { artifact_path: out_js, format: "esm", sha256: sha, extra_files, }
+      }
+      None =>
+        if force_bc {
+          raise PackError(
+            "bun not found (required for -f bytecode); set [js].bun_bin, MX_BUN, or add bun to PATH",
+          )
+        }
+    }
+  }
+
+  let out_js = join_path(spec.out_dir, "\{spec.slug}.mjs")
+  let map_path = "\{out_js}.map"
   let (_, emitted_chunks) = run_js_pipeline_full(
     spec.entry_path,
     spec.project_dir,
@@ -537,7 +769,6 @@ pub fn pack_bun(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
     "bun",
     opts,
   )
-  let extra_files : Array[String] = []
   if opts.sourcemap && (@CoreFfi.fs_is_file(map_path) catch { _ => false }) {
     extra_files.push(map_path)
   }

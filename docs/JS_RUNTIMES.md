@@ -7,7 +7,7 @@
 | `web` | `browser`, `wasm` | `esm` | Content-hashed `.js` + `.css` + auto-discovered `index.html` + `manifest.webmanifest` + optional `_headers` (`COOP`/`COEP`) / `.zip` | Local static HTTP server (`[web].dev_port`, auto `COOP`/`COEP`) + watch repack |
 | `workerd` | `cf-worker`, `cloudflare`, `worker` | `esm` | Single-file `worker.mjs` (zero unresolved deps, `conditions: ["workerd","worker","browser"]`) + generated `wrangler.toml` (`nodejs_compat`) | `wrangler dev --local` + watch restart |
 | `node` | `nodejs` | `esm` / `cjs` | `<slug>.mjs` (or `.cjs`) + `package.json` (`node:*` kept external) | `node <artifact>` + watch restart |
-| `bun` | — | `esm` | `<slug>.mjs` (`bun`, `bun:*`, `node:*` kept external) | `bun run <artifact>` + watch restart |
+| `bun` | `bytecode` | `esm` | `<slug>.js` + AOT `<slug>.js.jsc` bytecode (plus lazy chunk `.js.jsc` + `chunks.manifest.json` when split; `-f esm` for plain `.mjs`) | `bun run <artifact>` + watch restart |
 | `hermes` | `hbc` | `script` | Oxc-optimized + ESM-lowered IIFE `<slug>.jsbundle` + compiled `<slug>.hbc` (when `hermesc` is configured/found) | `hermes -Xjit=force <artifact>` + watch restart |
 | `tsn` | — | `bin` | Ahead-of-time native binary via `tsn build` (best suited for direct `.ts` entries; lower priority) | Direct native execution + watch restart |
 
@@ -41,6 +41,7 @@ blit_checked = true            # preserve O(1) hoisted $oob() bounds checks in u
 format = ""                    # optional override: "esm" | "cjs" | "iife" | "script"
 external = []
 hermes_bytecode = true         # compile .jsbundle -> .hbc with hermesc when available
+bun_bytecode = true            # compile Bun bundles to AOT .js.jsc bytecode when bun is available
 hermesc = ""                   # optional explicit path (also honors MX_HERMESC / HERMESC / PATH)
 hermes_bin = ""                # optional explicit path (also honors MX_HERMES / HERMES / PATH)
 workerd_compat_date = "2025-01-01"

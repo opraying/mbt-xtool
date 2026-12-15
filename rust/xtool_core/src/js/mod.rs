@@ -940,4 +940,32 @@ function f(bare) {
         assert_eq!(st2.charcode_chains_collapsed, 1, "{st2:?}\n{out2}");
         assert!(out2.contains("bare.str.startsWith(\"abs\", bare.start)"), "{out2}");
     }
+
+    #[test]
+    fn strips_trailing_undefined_args_and_aliases_value_void0() {
+        let mut src = String::from(
+            "function _M0FP38opraying2ui4node(a, b, c, d, e) { const out = [a, b, c, d, e]; return out; }\n\
+             function _M0FP38opraying2ui6vararg(a, b) { return arguments.length; }\n",
+        );
+        src.push_str("console.log(_M0FP38opraying2ui4node(1, undefined, 2, undefined, undefined));\n");
+        src.push_str("console.log(_M0FP38opraying2ui6vararg(1, undefined));\n");
+        // Emit 45 value-position undefineds + 1 comparison undefined to test void 0 aliasing
+        src.push_str("const arr = [");
+        for i in 0..45 {
+            if i > 0 {
+                src.push(',');
+            }
+            src.push_str("undefined");
+        }
+        src.push_str("];\nconsole.log(arr.length, arr[0] === undefined);\n");
+        let passes = ResolvedPasses::for_runtime(JsRuntime::Web, true, None);
+        let out = optimize_source(&src, "undef.mjs", &passes).expect("optimize");
+        assert_eq!(out.stats.trailing_undef_args_stripped, 2, "{:?}\n{}", out.stats, out.code);
+        // Trailing undefineds stripped on `node(1, undefined, 2, undefined, undefined)` -> 3 args
+        // `vararg(1, undefined)` preserved because it reads `arguments.length`!
+        assert!(out.code.contains("arguments.length"), "{}", out.code);
+        // Value-position void 0 aliased to short `let <u>;`, while `===void 0` kept intact
+        assert!(out.code.contains("===void 0") || out.code.contains("void 0==="), "{}", out.code);
+        assert!(out.code.matches("void 0").count() <= 3, "value void 0 should be aliased: {}", out.code);
+    }
 }

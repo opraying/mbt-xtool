@@ -323,6 +323,7 @@ pub struct OptimizeStats {
     pub string_range_eq_rewritten: usize,
     pub charcode_chains_collapsed: usize,
     pub stringview_consts_unwrapped: usize,
+    pub trailing_undef_args_stripped: usize,
     pub bigint_consts_hoisted: usize,
     pub esm_lowered: bool,
     pub minified: bool,
@@ -351,6 +352,7 @@ impl OptimizeStats {
         self.string_range_eq_rewritten += other.string_range_eq_rewritten;
         self.charcode_chains_collapsed += other.charcode_chains_collapsed;
         self.stringview_consts_unwrapped += other.stringview_consts_unwrapped;
+        self.trailing_undef_args_stripped += other.trailing_undef_args_stripped;
         self.bigint_consts_hoisted += other.bigint_consts_hoisted;
         self.esm_lowered = self.esm_lowered || other.esm_lowered;
         self.minified = self.minified || other.minified;
@@ -1340,6 +1342,178 @@ fn build_internal_prop_pattern(extra_core_fields: &[String]) -> String {
     )
 }
 
+/// Replaces value-position `void 0` occurrences (outside equality comparisons so engines
+/// keep their native `IsUndefined` opcode) with a single module/IIFE-scoped unused short
+/// binding `let <u>;` when a minified chunk contains `>= 40` value-position `void 0`s.
+fn alias_value_void0(source: &str, filename: &str) -> Result<String, String> {
+    if !source.contains("void 0") {
+        return Ok(source.to_owned());
+    }
+    let allocator = Allocator::default();
+    let parsed = Parser::new(&allocator, source, source_type_for(filename)).parse();
+    if parsed.diagnostics.errors().next().is_some() {
+        return Ok(source.to_owned());
+    }
+    struct Void0Scan {
+        used_names: HashSet<String>,
+        spans: Vec<oxc_span::Span>,
+        in_eq_compare: bool,
+        has_eval_or_with: bool,
+    }
+    impl<'a> Visit<'a> for Void0Scan {
+        fn visit_with_statement(&mut self, _: &oxc_ast::ast::WithStatement<'a>) {
+            self.has_eval_or_with = true;
+        }
+        fn visit_binding_identifier(&mut self, id: &oxc_ast::ast::BindingIdentifier<'a>) {
+            self.used_names.insert(id.name.as_str().to_owned());
+        }
+        fn visit_identifier_reference(&mut self, id: &oxc_ast::ast::IdentifierReference<'a>) {
+            if id.name == "eval" {
+                self.has_eval_or_with = true;
+            }
+            self.used_names.insert(id.name.as_str().to_owned());
+        }
+        fn visit_label_identifier(&mut self, id: &oxc_ast::ast::LabelIdentifier<'a>) {
+            self.used_names.insert(id.name.as_str().to_owned());
+        }
+        fn visit_expression_statement(&mut self, es: &oxc_ast::ast::ExpressionStatement<'a>) {
+            // Skip standalone `void 0;` statement
+            if let Expression::UnaryExpression(u) = es.expression.without_parentheses() {
+                if u.operator == UnaryOperator::Void {
+                    return;
+                }
+            }
+            walk::walk_expression_statement(self, es);
+        }
+        fn visit_binary_expression(&mut self, bin: &oxc_ast::ast::BinaryExpression<'a>) {
+            let is_eq = matches!(
+                bin.operator,
+                BinaryOperator::StrictEquality
+                    | BinaryOperator::StrictInequality
+                    | BinaryOperator::Equality
+                    | BinaryOperator::Inequality
+            );
+            if is_eq {
+                let prev = self.in_eq_compare;
+                self.in_eq_compare = true;
+                self.visit_expression(&bin.left);
+                self.visit_expression(&bin.right);
+                self.in_eq_compare = prev;
+            } else {
+                walk::walk_binary_expression(self, bin);
+            }
+        }
+        fn visit_unary_expression(&mut self, u: &oxc_ast::ast::UnaryExpression<'a>) {
+            if !self.in_eq_compare && u.operator == UnaryOperator::Void {
+                if let Expression::NumericLiteral(n) = u.argument.without_parentheses() {
+                    if n.value == 0.0 {
+                        self.spans.push(u.span);
+                        return;
+                    }
+                }
+            }
+            let prev = self.in_eq_compare;
+            self.in_eq_compare = false;
+            walk::walk_unary_expression(self, u);
+            self.in_eq_compare = prev;
+        }
+        fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+            let prev = self.in_eq_compare;
+            self.in_eq_compare = false;
+            walk::walk_call_expression(self, call);
+            self.in_eq_compare = prev;
+        }
+    }
+
+    let mut scan = Void0Scan {
+        used_names: HashSet::new(),
+        spans: Vec::new(),
+        in_eq_compare: false,
+        has_eval_or_with: false,
+    };
+    scan.visit_program(&parsed.program);
+    if scan.has_eval_or_with || scan.spans.len() < 40 {
+        return Ok(source.to_owned());
+    }
+
+    // Pick shortest unused identifier across the entire chunk (zero shadowing possible).
+    let mut alias: Option<String> = None;
+    for ch in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_$".chars() {
+        let s = ch.to_string();
+        if !scan.used_names.contains(&s) {
+            alias = Some(s);
+            break;
+        }
+    }
+    if alias.is_none() {
+        'outer: for p in ['_', '$'] {
+            for c in "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ".chars() {
+                let s = format!("{p}{c}");
+                if !scan.used_names.contains(&s) {
+                    alias = Some(s);
+                    break 'outer;
+                }
+            }
+        }
+    }
+    let Some(alias_name) = alias else {
+        return Ok(source.to_owned());
+    };
+
+    // Determine safe insertion point (inside outer IIFE if script, or after top-level imports).
+    let mut insert_at = 0u32;
+    let mut inside_iife = false;
+    if let [Statement::ExpressionStatement(es)] = parsed.program.body.as_slice() {
+        if let Expression::CallExpression(call) = es.expression.without_parentheses() {
+            match call.callee.without_parentheses() {
+                Expression::FunctionExpression(f) => {
+                    if let Some(body) = &f.body {
+                        insert_at = body.span.start + 1;
+                        inside_iife = true;
+                    }
+                }
+                Expression::ArrowFunctionExpression(a) if a.get_expression().is_none() => {
+                    insert_at = a.body.span().start + 1;
+                    inside_iife = true;
+                }
+                _ => {}
+            }
+        }
+    }
+    if !inside_iife {
+        for dir in &parsed.program.directives {
+            insert_at = insert_at.max(dir.span.end);
+        }
+        for stmt in &parsed.program.body {
+            if matches!(stmt, Statement::ImportDeclaration(_)) {
+                insert_at = insert_at.max(stmt.span().end);
+            } else {
+                break;
+            }
+        }
+    }
+
+    let mut ms = MagicString::new(source);
+    let decl = format!("let {alias_name};");
+    if insert_at == 0 {
+        ms.prepend(decl);
+    } else {
+        ms.append_right(insert_at, decl)
+            .map_err(|e| format!("js optimize (alias_void0): {e}"))?;
+    }
+    scan.spans.sort_by_key(|s| (s.start, s.end));
+    let mut last_end = 0u32;
+    for sp in scan.spans {
+        if sp.start < last_end {
+            continue;
+        }
+        ms.update(sp.start, sp.end, alias_name.clone())
+            .map_err(|e| format!("js optimize (alias_void0): {e}"))?;
+        last_end = sp.end;
+    }
+    Ok(ms.to_string())
+}
+
 pub(super) fn run_oxc_minify(
     source: &str,
     filename: &str,
@@ -1388,7 +1562,12 @@ pub(super) fn run_oxc_minify(
     }
     let built = codegen.build(&program);
     let map = built.map.map(|m| m.to_json_string());
-    Ok((built.code, map))
+    let final_code = if !emit_sourcemap {
+        alias_value_void0(&built.code, filename)?
+    } else {
+        built.code
+    };
+    Ok((final_code, map))
 }
 
 // ---------------------------------------------------------------------------
@@ -1521,6 +1700,7 @@ pub fn optimize_source(
         stats.ssa_ifs_collapsed += lc_stats.ssa_ifs_collapsed;
         stats.redundant_or0_stripped += lc_stats.redundant_or0_stripped;
         stats.builtins_aliased += lc_stats.builtins_aliased;
+        stats.trailing_undef_args_stripped += lc_stats.trailing_undef_args_stripped;
     }
 
     // Sub-pass B8: range-proven 53-bit BigInt -> Number loop strength reduction

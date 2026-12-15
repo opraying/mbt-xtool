@@ -1999,6 +1999,8 @@ pub async fn XtoolContext::pack(
         assets=manifest_assets,
         hermes_bytecode=self.manifest.js.hermes_bytecode,
         hermesc_bin=self.manifest.js.hermesc,
+        bun_bytecode=self.manifest.js.bun_bytecode,
+        bun_bin=self.manifest.js.bun_bin,
         workerd_compat_date=self.manifest.js.workerd_compat_date,
         workerd_nodejs_compat=self.manifest.js.workerd_nodejs_compat,
       )

@@ -55,6 +55,7 @@ pub struct LoopCanonStats {
     pub ssa_ifs_collapsed: usize,
     pub redundant_or0_stripped: usize,
     pub builtins_aliased: usize,
+    pub trailing_undef_args_stripped: usize,
 }
 
 // ---------------------------------------------------------------------------
@@ -885,6 +886,189 @@ pub fn run_loop_canon_and_builtins(
         if !pass.edits.is_empty() {
             stats.redundant_or0_stripped += pass.stripped;
             current = apply_edits(&current, pass.edits)?;
+        }
+    }
+
+    // Sub-pass 2.5: Strip trailing `undefined` / `void 0` arguments on calls to known
+    // functions that have no `...rest` parameter and never reference `arguments`.
+    {
+        let allocator = Allocator::default();
+        let parsed = Parser::new(&allocator, &current, source_type).parse();
+        if let Some(err) = parsed.diagnostics.errors().next() {
+            return Err(format!(
+                "js optimize (trailing_undef) parse error in '{filename}': {err}"
+            ));
+        }
+        let program: &Program<'_> = &parsed.program;
+        let scoping = SemanticBuilder::new().build(program).semantic.into_scoping();
+
+        struct ArgUseScan {
+            uses_arguments_or_eval: bool,
+        }
+        impl<'a> Visit<'a> for ArgUseScan {
+            fn visit_with_statement(&mut self, _: &WithStatement<'a>) {
+                self.uses_arguments_or_eval = true;
+            }
+            fn visit_identifier_reference(&mut self, id: &IdentifierReference<'a>) {
+                if id.name == "arguments" || id.name == "eval" {
+                    self.uses_arguments_or_eval = true;
+                }
+            }
+        }
+
+        let mut eligible_fns: HashSet<SymbolId> = HashSet::new();
+        for stmt in &program.body {
+            match stmt {
+                Statement::FunctionDeclaration(f) => {
+                    if let Some(id) = &f.id {
+                        let sym = id.symbol_id();
+                        if f.params.rest.is_none()
+                            && !scoping.get_resolved_references(sym).any(|r| r.is_write())
+                        {
+                            let mut scan = ArgUseScan {
+                                uses_arguments_or_eval: false,
+                            };
+                            if let Some(body) = &f.body {
+                                scan.visit_function_body(body);
+                            }
+                            if !scan.uses_arguments_or_eval {
+                                eligible_fns.insert(sym);
+                            }
+                        }
+                    }
+                }
+                Statement::VariableDeclaration(vdecl) => {
+                    for decl in &vdecl.declarations {
+                        let BindingPattern::BindingIdentifier(bi) = &decl.id else {
+                            continue;
+                        };
+                        let sym = bi.symbol_id();
+                        if scoping.get_resolved_references(sym).any(|r| r.is_write()) {
+                            continue;
+                        }
+                        if let Some(init) = &decl.init {
+                            match init.without_parentheses() {
+                                Expression::FunctionExpression(f) if f.params.rest.is_none() => {
+                                    let mut scan = ArgUseScan {
+                                        uses_arguments_or_eval: false,
+                                    };
+                                    if let Some(body) = &f.body {
+                                        scan.visit_function_body(body);
+                                    }
+                                    if !scan.uses_arguments_or_eval {
+                                        eligible_fns.insert(sym);
+                                    }
+                                }
+                                Expression::ArrowFunctionExpression(a)
+                                    if a.params.rest.is_none() =>
+                                {
+                                    let mut scan = ArgUseScan {
+                                        uses_arguments_or_eval: false,
+                                    };
+                                    scan.visit_arrow_function_expression(a);
+                                    if !scan.uses_arguments_or_eval {
+                                        eligible_fns.insert(sym);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        if !eligible_fns.is_empty() {
+            struct TrailUndefPass<'s> {
+                scoping: &'s Scoping,
+                eligible_fns: &'s HashSet<SymbolId>,
+                edits: Vec<Edit>,
+                stripped: usize,
+            }
+            impl TrailUndefPass<'_> {
+                fn is_pure_undefined(&self, expr: &Expression<'_>) -> bool {
+                    match expr.without_parentheses() {
+                        Expression::Identifier(id) if id.name == "undefined" => {
+                            self.scoping
+                                .get_reference(id.reference_id())
+                                .symbol_id()
+                                .is_none()
+                        }
+                        Expression::UnaryExpression(u)
+                            if u.operator == oxc_ast::ast::UnaryOperator::Void =>
+                        {
+                            matches!(
+                                u.argument.without_parentheses(),
+                                Expression::NumericLiteral(_)
+                                    | Expression::StringLiteral(_)
+                                    | Expression::BooleanLiteral(_)
+                                    | Expression::NullLiteral(_)
+                            )
+                        }
+                        _ => false,
+                    }
+                }
+            }
+            impl<'a> Visit<'a> for TrailUndefPass<'_> {
+                fn visit_call_expression(&mut self, call: &CallExpression<'a>) {
+                    walk::walk_call_expression(self, call);
+                    if call.arguments.is_empty() {
+                        return;
+                    }
+                    let Expression::Identifier(callee) = call.callee.without_parentheses() else {
+                        return;
+                    };
+                    let Some(sym) = self
+                        .scoping
+                        .get_reference(callee.reference_id())
+                        .symbol_id()
+                    else {
+                        return;
+                    };
+                    if !self.eligible_fns.contains(&sym) {
+                        return;
+                    }
+                    let n = call.arguments.len();
+                    let mut trailing = 0usize;
+                    for arg in call.arguments.iter().rev() {
+                        let Some(expr) = arg.as_expression() else {
+                            break;
+                        };
+                        if self.is_pure_undefined(expr) {
+                            trailing += 1;
+                        } else {
+                            break;
+                        }
+                    }
+                    if trailing == 0 {
+                        return;
+                    }
+                    let del_end = call.arguments[n - 1].span().end;
+                    let del_start = if trailing == n {
+                        call.arguments[0].span().start
+                    } else {
+                        call.arguments[n - trailing - 1].span().end
+                    };
+                    self.edits.push(Edit {
+                        start: del_start,
+                        end: del_end,
+                        text: String::new(),
+                    });
+                    self.stripped += trailing;
+                }
+            }
+            let mut pass = TrailUndefPass {
+                scoping: &scoping,
+                eligible_fns: &eligible_fns,
+                edits: Vec::new(),
+                stripped: 0,
+            };
+            pass.visit_program(program);
+            if !pass.edits.is_empty() {
+                stats.trailing_undef_args_stripped += pass.stripped;
+                current = apply_edits(&current, pass.edits)?;
+            }
         }
     }
 

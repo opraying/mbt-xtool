@@ -40,7 +40,7 @@ use super::optimize::{apply_edits, run_oxc_minify};
 /// Minimum whole-bundle size (bytes, pre-minify) before automatic module chunking activates.
 const AUTO_SPLIT_MIN_TOTAL_BYTES: usize = 350 * 1024;
 /// Minimum non-entry vendor module size (bytes, pre-minify) to earn its own static chunk.
-const AUTO_SPLIT_MIN_MODULE_BYTES: usize = 220 * 1024;
+const AUTO_SPLIT_MIN_MODULE_BYTES: usize = 150 * 1024;
 
 /// A single emitted ESM chunk produced by `split_web_esm`.
 #[derive(Clone, Debug)]
@@ -104,7 +104,11 @@ fn decode_mbt_module(sym: &str) -> Option<String> {
         segs.push(seg);
         pos += seg_len;
     }
-    if segs.len() >= 3 && (segs[2] == "examples" || segs[2] == "cmd") {
+    // Only keep `segs[2]` for `"examples"` (where a framework repo hosts an example app).
+    // For `"cmd"` (e.g. `opraying/design-studio/cmd/Web`), the entire `<owner>/<module>`
+    // (`opraying/design-studio`) is the app module so `StudioApp`/`StudioCore`/`cmd/Web`
+    // stay together in `entry`.
+    if segs.len() >= 3 && segs[2] == "examples" {
         Some(format!("{}/{}/{}", segs[0], segs[1], segs[2]))
     } else if segs.len() >= 2 {
         Some(format!("{}/{}", segs[0], segs[1]))
@@ -839,26 +843,45 @@ fn split_esm_impl(
         }
     }
 
-    // Move any `core` (chunk 1) specialization (e.g. `Map[K, TailwindType]::get`) that
-    // directly references a single vendor chunk `cid >= 2` into that vendor chunk `cid`
+    // Fixed-point specialization pull: move any `core` (chunk 1) function/var specialization
+    // (e.g. `Map[K, TailwindType]::get`, `Eq::not_equal[TailwindType]`, or vendor-only const
+    // tables) that references a single vendor chunk `cid >= 2` into that vendor chunk `cid`
     // so generic stdlib specializations don't create artificial `core <-> vendor` SCC cycles!
-    for st in &stmts {
-        if stmt_chunk[st.idx] != Some(1) || !st.is_fn_decl {
-            continue;
-        }
-        let mut vendor_targets: BTreeSet<usize> = BTreeSet::new();
-        for &sym in &st.refs {
-            if let Some(&tidx) = sym_to_stmt.get(&sym) {
-                if let Some(dst_c) = stmt_chunk[tidx] {
-                    if dst_c >= 2 {
-                        vendor_targets.insert(dst_c);
+    loop {
+        let mut pulled = false;
+        for st in &stmts {
+            if stmt_chunk[st.idx] != Some(1) || st.is_import_or_export {
+                continue;
+            }
+            if !st.is_fn_decl
+                && !matches!(program.body[st.idx], Statement::VariableDeclaration(_))
+            {
+                continue;
+            }
+            // Skip global Error reflection table (`_M0FP15Error...`) so it stays in `core`
+            if let Some(&first_sym) = raw_stmts[st.idx].1.first() {
+                if scoping.symbol_name(first_sym).starts_with("_M0FP15Error") {
+                    continue;
+                }
+            }
+            let mut vendor_targets: BTreeSet<usize> = BTreeSet::new();
+            for &sym in &st.refs {
+                if let Some(&tidx) = sym_to_stmt.get(&sym) {
+                    if let Some(dst_c) = stmt_chunk[tidx] {
+                        if dst_c >= 2 {
+                            vendor_targets.insert(dst_c);
+                        }
                     }
                 }
             }
+            if vendor_targets.len() == 1 {
+                let target_vendor = *vendor_targets.iter().next().unwrap();
+                stmt_chunk[st.idx] = Some(target_vendor);
+                pulled = true;
+            }
         }
-        if vendor_targets.len() == 1 {
-            let target_vendor = *vendor_targets.iter().next().unwrap();
-            stmt_chunk[st.idx] = Some(target_vendor);
+        if !pulled {
+            break;
         }
     }
 

@@ -146,6 +146,8 @@ pub(all) struct JsSection {
   hermes_bytecode : Bool
   hermesc : String
   hermes_bin : String
+  bun_bytecode : Bool
+  bun_bin : String
   workerd_compat_date : String
   workerd_nodejs_compat : Bool
   workerd_port : Int32
@@ -826,7 +828,8 @@ fn parse_js_section(
   check_allowed_keys("js", tbl, [
     "bundler", "optimize", "minify", "sourcemap", "blit_checked", "bigint_const_hoist",
     "mangle_internal_props", "format", "external", "define", "hermes_bytecode", "hermesc",
-    "hermes_bin", "workerd_compat_date", "workerd_nodejs_compat", "workerd_port",
+    "hermes_bin", "bun_bytecode", "bun_bin", "workerd_compat_date", "workerd_nodejs_compat",
+    "workerd_port",
   ])
   let format = get_opt_str("js", tbl, "format", "").trim().to_owned().to_lower()
   if !format.is_empty() &&
@@ -865,6 +868,8 @@ fn parse_js_section(
     hermes_bytecode: get_opt_bool("js", tbl, "hermes_bytecode", true),
     hermesc: get_opt_str("js", tbl, "hermesc", ""),
     hermes_bin: get_opt_str("js", tbl, "hermes_bin", ""),
+    bun_bytecode: get_opt_bool("js", tbl, "bun_bytecode", true),
+    bun_bin: get_opt_str("js", tbl, "bun_bin", ""),
     workerd_compat_date: get_opt_str(
       "js", tbl, "workerd_compat_date", "2025-01-01",
     ),

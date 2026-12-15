@@ -1457,19 +1457,36 @@ test "pack_web, pack_workerd, pack_node, pack_bun, and pack_hermes run Oxc + Rol
   assert_eq(n_out.format, "esm")
   assert_true(@CoreFfi.fs_is_file("\{base}/out_node/package.json"))
 
-  // 4. Bun (ESM)
+  // 4. Bun (ESM explicit + default AOT bytecode when bun is available)
   let b_out = @Pack.pack_bun(
     @Pack.JsRuntimePackSpec::new(
       app_name="MultiBun",
       slug="multibun",
       entry_path="\{base}/entry.js",
       project_dir=base,
-      out_dir="\{base}/out_bun",
+      out_dir="\{base}/out_bun_esm",
+      format="esm",
+      bun_bytecode=false,
       js_opts=@Pack.JsBuildOptions::default(release=true),
     ),
   )
   assert_eq(b_out.format, "esm")
   assert_true(@CoreFfi.fs_is_file(b_out.artifact_path))
+  if @Pack.discover_bun_bin() is Some(_) {
+    let b_aot = @Pack.pack_bun(
+      @Pack.JsRuntimePackSpec::new(
+        app_name="MultiBunAot",
+        slug="multibunaot",
+        entry_path="\{base}/entry.js",
+        project_dir=base,
+        out_dir="\{base}/out_bun_aot",
+        js_opts=@Pack.JsBuildOptions::default(release=true),
+      ),
+    )
+    assert_eq(b_aot.format, "bytecode")
+    assert_true(@CoreFfi.fs_is_file(b_aot.artifact_path))
+    assert_true(@CoreFfi.fs_is_file("\{b_aot.artifact_path}.jsc"))
+  }
 
   // 5. Hermes (LowerEsm IIFE script, jsbundle)
   let h_out = @Pack.pack_hermes(
