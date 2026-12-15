@@ -322,6 +322,36 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
   let raw = @CoreFfi.fs_read_bytes(clean) catch {
     err => raise XtoolError("read '\{clean}': \{err}")
   }
+  if lower.has_suffix(".mobileprovision") ||
+    lower.has_suffix(".provisionprofile") {
+    let prof = @Plist.parse_mobileprovision(raw) catch {
+      err => raise XtoolError("parse provisioning profile '\{clean}': \{err}")
+    }
+    let kind_label = if prof.is_app_store() {
+      "App Store / TestFlight"
+    } else if prof.provisions_all_devices {
+      "Enterprise (In-House)"
+    } else {
+      "Development / Ad-Hoc (\{prof.provisioned_devices.length()} devices)"
+    }
+    let fields : Array[(String, String)] = [
+      ("name", prof.name),
+      ("uuid", prof.uuid),
+      ("team", prof.team_name),
+      ("team_ids", prof.team_ids.join(", ")),
+      ("app_id_pattern", prof.app_id_pattern),
+      ("distribution", kind_label),
+      ("expiration", prof.expiration_date),
+      ("entitlements_count", "\{prof.entitlements.length()}"),
+    ]
+    return {
+      path: clean,
+      kind: "mobileprovision",
+      ok: true,
+      fields,
+      warnings: [],
+    }
+  }
   if lower.has_suffix(".plist") ||
     lower.has_suffix(".entitlements") ||
     @Plist.detect_plist_format(raw) == Binary {

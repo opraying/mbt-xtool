@@ -22,6 +22,8 @@ pub fn merge_plist_dict(Map[String, PlistValue], Map[String, PlistValue]) -> Map
 
 pub fn parse_binary_plist(Bytes, limits? : PlistLimits) -> PlistValue raise PlistError
 
+pub fn parse_mobileprovision(Bytes) -> ProvisionProfileInfo raise PlistError
+
 pub fn parse_plist(String) -> PlistValue raise PlistError
 
 pub fn parse_plist_bytes(Bytes, limits? : PlistLimits) -> PlistValue raise PlistError
@@ -79,6 +81,21 @@ pub(all) enum PlistValue {
   PArray(Array[PlistValue])
   PDict(Map[String, PlistValue])
 }
+
+#derive(Eq, @debug.Debug)
+pub(all) struct ProvisionProfileInfo {
+  name : String
+  uuid : String
+  team_name : String
+  team_ids : Array[String]
+  app_id_pattern : String
+  expiration_date : String
+  provisioned_devices : Array[String]
+  provisions_all_devices : Bool
+  entitlements : Map[String, PlistValue]
+}
+pub fn ProvisionProfileInfo::is_app_store(Self) -> Bool
+pub fn ProvisionProfileInfo::matches_bundle_id(Self, String) -> Bool
 
 // Type aliases
 

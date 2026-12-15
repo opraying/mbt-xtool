@@ -204,6 +204,14 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
   }
 
   if !spec.skip_codesign {
+    // Strip macOS Finder/quarantine extended attributes before signing to
+    // prevent ITMS-91109 and codesign resource-fork detritus rejections.
+    if !is_windows_host() &&
+      (@CoreFfi.fs_is_file("/usr/bin/xattr") catch { _ => false }) {
+      try run_checked("/usr/bin/xattr", ["-cr", app_dir]) |> ignore catch {
+        _ => ()
+      }
+    }
     let identity = match spec.codesign_identity {
       Some(id) if !id.is_empty() => id
       _ => "-"

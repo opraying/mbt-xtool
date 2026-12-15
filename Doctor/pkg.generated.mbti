@@ -8,6 +8,8 @@ import {
 // Values
 pub fn compare_version_names(String, String) -> Int32
 
+pub fn compute_target_matrix(DoctorReport) -> Array[TargetCapability]
+
 pub fn format_doctor_json(DoctorReport) -> String
 
 pub fn format_doctor_text(DoctorReport) -> String
@@ -41,6 +43,15 @@ pub(all) struct ProbeItem {
   path : String
   version : String
   detail : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct TargetCapability {
+  target : String
+  build_state : String
+  pack_state : String
+  run_state : String
+  fix : String
 }
 
 // Type aliases

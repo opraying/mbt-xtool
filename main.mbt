@@ -1292,7 +1292,7 @@ async fn main {
       if json_req {
         fallback_log.fail("\{err}", code=2)
       } else {
-        println("\{err}")
+        eprintln("\{err}")
         c_exit(2)
       }
     }

@@ -1,7 +1,13 @@
 #include <moonbit.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 extern const char *xtool_core_version(void);
 extern void xtool_core_free(uint8_t *ptr, size_t len);
@@ -243,4 +249,27 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_ios_devices(
     int32_t off,
     int32_t len) {
   return call_rust_bytes_fn(xtool_ios_devices, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT void mbt_xtool_write_stderr(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  const uint8_t *ptr = NULL;
+  size_t slice_len = 0;
+  if (!validate_slice(buf, off, len, &ptr, &slice_len)) {
+    return;
+  }
+  if (slice_len > 0) {
+    (void)fwrite(ptr, 1, slice_len, stderr);
+    (void)fflush(stderr);
+  }
+}
+
+MOONBIT_FFI_EXPORT int32_t mbt_xtool_stderr_is_tty(void) {
+#ifdef _WIN32
+  return _isatty(2) ? 1 : 0;
+#else
+  return isatty(2) ? 1 : 0;
+#endif
 }

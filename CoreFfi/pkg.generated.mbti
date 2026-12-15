@@ -62,9 +62,13 @@ pub fn rpm_pack(String) -> String raise CoreError
 
 pub fn sha256_file(String) -> String raise CoreError
 
+pub fn stderr_is_tty() -> Bool
+
 pub fn targz_pack(String) -> String raise CoreError
 
 pub fn winappsdk_install(String) -> String raise CoreError
+
+pub fn write_stderr(String) -> Unit
 
 pub fn xip_extract(String) -> String raise CoreError
 

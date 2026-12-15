@@ -352,6 +352,12 @@ pub fn pack_ios_app(spec : IosPackSpec) -> PackOutput raise PackError {
   }
 
   if !spec.skip_codesign {
+    if !is_windows_host() &&
+      (@CoreFfi.fs_is_file("/usr/bin/xattr") catch { _ => false }) {
+      try run_checked("/usr/bin/xattr", ["-cr", app_dir]) |> ignore catch {
+        _ => ()
+      }
+    }
     let identity = match spec.codesign_identity {
       Some(id) if !id.is_empty() => id
       _ => "-"

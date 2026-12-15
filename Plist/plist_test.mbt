@@ -102,3 +102,33 @@ test "Plist rejects duplicate XML dict keys and malformed bplist00" {
   }
   assert_true(r2 is Err(_))
 }
+
+///|
+test "Plist parses CMS-wrapped .mobileprovision and validates wildcard bundle IDs" {
+  let plist_xml =
+    #|<?xml version="1.0" encoding="UTF-8"?>
+    #|<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+    #|<plist version="1.0"><dict>
+    #|  <key>Name</key><string>Verx Dev Profile</string>
+    #|  <key>UUID</key><string>11111111-2222-3333-4444-555555555555</string>
+    #|  <key>TeamName</key><string>Opraying Inc.</string>
+    #|  <key>TeamIdentifier</key><array><string>ABCDE12345</string></array>
+    #|  <key>ExpirationDate</key><date>2027-06-01T00:00:00Z</date>
+    #|  <key>ProvisionedDevices</key><array><string>00008110-0011223344556677</string></array>
+    #|  <key>Entitlements</key><dict>
+    #|    <key>application-identifier</key><string>ABCDE12345.com.opraying.*</string>
+    #|    <key>get-task-allow</key><true/>
+    #|  </dict>
+    #|</dict></plist>
+  let cms_bytes = b"\x30\x82\x05\x00\x06\x09CMS_HEADER" +
+    @utf8.encode(plist_xml[:]) +
+    b"\x00\x00CMS_SIGNATURE_TRAILER"
+  let prof = @Plist.parse_mobileprovision(cms_bytes)
+  assert_eq(prof.name, "Verx Dev Profile")
+  assert_eq(prof.team_ids, ["ABCDE12345"])
+  assert_eq(prof.app_id_pattern, "ABCDE12345.com.opraying.*")
+  assert_eq(prof.provisioned_devices.length(), 1)
+  assert_eq(prof.is_app_store(), false)
+  assert_eq(prof.matches_bundle_id("com.opraying.verxstudio"), true)
+  assert_eq(prof.matches_bundle_id("com.other.app"), false)
+}

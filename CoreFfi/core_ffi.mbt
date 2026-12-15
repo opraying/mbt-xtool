@@ -23,6 +23,30 @@ extern "C" fn c_xtool_core_version() -> Bytes = "mbt_xtool_core_version"
 
 ///|
 #borrow(buf)
+extern "C" fn c_xtool_write_stderr(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Unit = "mbt_xtool_write_stderr"
+
+///|
+extern "C" fn c_xtool_stderr_is_tty() -> Int32 = "mbt_xtool_stderr_is_tty"
+
+///|
+/// Writes UTF-8 text directly to `stderr` (keeping `stdout` pipe-clean).
+pub fn write_stderr(text : String) -> Unit {
+  let bytes = @utf8.encode(text[:])
+  c_xtool_write_stderr(bytes, 0, bytes.length())
+}
+
+///|
+/// Returns true if `stderr` is attached to an interactive terminal (TTY).
+pub fn stderr_is_tty() -> Bool {
+  c_xtool_stderr_is_tty() != 0
+}
+
+///|
+#borrow(buf)
 extern "C" fn c_xtool_sha256_file(
   buf : Bytes,
   off : Int32,

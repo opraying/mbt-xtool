@@ -156,21 +156,61 @@ jobs:
           path: dist-all
           merge-multiple: true
 
-      - name: Generate CLI SHA256SUMS and attach to GitHub Release
+      - name: Generate CLI SHA256SUMS, Scoop manifest, and publish atomically
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
         run: |
           cd dist-all
           sha256sum mx-* > "SHA256SUMS-cli-${TAG}.txt"
           cat "SHA256SUMS-cli-${TAG}.txt"
-          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" mx-* "SHA256SUMS-cli-${TAG}.txt" \
-              --repo "${{ github.repository }}" --clobber
+
+          # Generate versionless Scoop manifest (zero-repo maintenance on Windows)
+          VER="${TAG#v}"
+          WIN_ZIP="mx-${TAG}-windows-x86_64.zip"
+          if [ -f "$WIN_ZIP" ]; then
+            WIN_SHA="$(sha256sum "$WIN_ZIP" | awk '{print $1}')"
+            cat > mx.json <<EOF
+          {
+            "version": "${VER}",
+            "description": "Cross-platform MoonBit native build, check, inspect & packaging CLI",
+            "homepage": "https://github.com/${REPO}",
+            "license": "Apache-2.0",
+            "architecture": {
+              "64bit": {
+                "url": "https://github.com/${REPO}/releases/download/${TAG}/${WIN_ZIP}",
+                "hash": "${WIN_SHA}"
+              }
+            },
+            "bin": "mx.exe",
+            "checkver": "github",
+            "autoupdate": {
+              "architecture": {
+                "64bit": {
+                  "url": "https://github.com/${REPO}/releases/download/v\$version/mx-v\$version-windows-x86_64.zip"
+                }
+              }
+            }
+          }
+          EOF
+          fi
+
+          # Upload archives + Scoop manifest first, SHA256SUMS last (atomic draft-first if creating)
+          ASSETS=(mx-*)
+          if [ -f mx.json ]; then
+            ASSETS+=(mx.json)
+          fi
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "$REPO" --clobber
+            gh release upload "$TAG" "SHA256SUMS-cli-${TAG}.txt" --repo "$REPO" --clobber
           else
-            gh release create "$TAG" mx-* "SHA256SUMS-cli-${TAG}.txt" \
-              --repo "${{ github.repository }}" \
+            gh release create "$TAG" --draft \
+              --repo "$REPO" \
               --title "mx $TAG" \
               --notes "Standalone mx CLI binaries for $TAG."
+            gh release upload "$TAG" "${ASSETS[@]}" --repo "$REPO" --clobber
+            gh release upload "$TAG" "SHA256SUMS-cli-${TAG}.txt" --repo "$REPO" --clobber
+            gh release edit "$TAG" --draft=false --repo "$REPO"
           fi

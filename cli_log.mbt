@@ -15,6 +15,7 @@ fn detect_color_enabled(
   no_color_flag : Bool,
   json_mode : Bool,
   env_vars : Map[String, String],
+  is_tty~ : Bool = true,
 ) -> Bool {
   if no_color_flag || json_mode {
     return false
@@ -31,7 +32,12 @@ fn detect_color_enabled(
   if env_vars.get("TERM") is Some("dumb") {
     return false
   }
-  true
+  is_tty
+}
+
+///|
+fn eprintln(line : String) -> Unit {
+  @CoreFfi.write_stderr("\{line}\n")
 }
 
 ///|
@@ -43,7 +49,12 @@ fn CliLogger::from_matches(
   let quiet = m_flag(m, "quiet")
   let no_color = m_flag(m, "no-color")
   let verbose = m_count(m, "verbose")
-  let color = detect_color_enabled(no_color, json, env_vars)
+  let color = detect_color_enabled(
+    no_color,
+    json,
+    env_vars,
+    is_tty=@CoreFfi.stderr_is_tty(),
+  )
   { color, quiet, verbose, json, }
 }
 
@@ -93,7 +104,7 @@ fn CliLogger::ok(self : CliLogger, step : String, msg : String) -> Unit {
   }
   let mark = self.green("✓")
   let tag = self.bold(step)
-  println("\{mark} \{tag} \{msg}")
+  eprintln("\{mark} \{tag} \{msg}")
 }
 
 ///|
@@ -103,7 +114,7 @@ fn CliLogger::info(self : CliLogger, step : String, msg : String) -> Unit {
   }
   let mark = self.cyan("•")
   let tag = self.bold(step)
-  println("\{mark} \{tag} \{msg}")
+  eprintln("\{mark} \{tag} \{msg}")
 }
 
 ///|
@@ -111,7 +122,7 @@ fn CliLogger::debug(self : CliLogger, step : String, msg : String) -> Unit {
   if self.json || self.quiet || self.verbose <= 0 {
     return
   }
-  println(self.dim("· [\{step}] \{msg}"))
+  eprintln(self.dim("· [\{step}] \{msg}"))
 }
 
 ///|
@@ -120,9 +131,9 @@ fn CliLogger::warn(self : CliLogger, msg : String, hint~ : String = "") -> Unit 
     return
   }
   let head = self.yellow("⚠ warning:")
-  println("\{head} \{msg}")
+  eprintln("\{head} \{msg}")
   if !hint.is_empty() {
-    println(self.dim("  hint: \{hint}"))
+    eprintln(self.dim("  hint: \{hint}"))
   }
 }
 
@@ -133,9 +144,9 @@ fn CliLogger::error(
   hint~ : String = "",
 ) -> Unit {
   let head = self.red("✗ error:")
-  println("\{head} \{msg}")
+  eprintln("\{head} \{msg}")
   if !hint.is_empty() {
-    println(self.dim("  hint: \{hint}"))
+    eprintln(self.dim("  hint: \{hint}"))
   }
 }
 

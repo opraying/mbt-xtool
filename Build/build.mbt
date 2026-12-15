@@ -255,9 +255,14 @@ pub fn build_shim_manifest(
       let compile_flags : Array[String] = if !plan.release {
         ["-g"]
       } else if plan.opt_size {
-        ["-ffunction-sections", "-fdata-sections", "-Os"]
+        [
+          "-ffunction-sections", "-fdata-sections", "-Os", "-fdebug-compilation-dir=.",
+        ]
       } else {
-        ["-ffunction-sections", "-fdata-sections"]
+        ["-ffunction-sections", "-fdata-sections", "-fdebug-compilation-dir=."]
+      }
+      if plan.release && !plan.project_dir.is_empty() {
+        compile_flags.push("-ffile-prefix-map=\{plan.project_dir}=.")
       }
       let link_flags : Array[String] = if ar_bin != "/usr/bin/ar" {
         let sdk_ver = read_apple_sdk_version(sdk_or_ndk_path)
@@ -292,7 +297,7 @@ pub fn build_shim_manifest(
       }
     }
     IosArm64 | IosSimArm64 => {
-      let min_os = if plan.min_os.length() > 0 { plan.min_os } else { "17.0" }
+      let min_os = if plan.min_os.length() > 0 { plan.min_os } else { "16.0" }
       let dm = if plan.target == IosArm64 {
         "arm64-apple-ios\{min_os}"
       } else {
@@ -306,9 +311,14 @@ pub fn build_shim_manifest(
       let compile_flags : Array[String] = if !plan.release {
         ["-g"]
       } else if plan.opt_size {
-        ["-ffunction-sections", "-fdata-sections", "-Os"]
+        [
+          "-ffunction-sections", "-fdata-sections", "-Os", "-fdebug-compilation-dir=.",
+        ]
       } else {
-        ["-ffunction-sections", "-fdata-sections"]
+        ["-ffunction-sections", "-fdata-sections", "-fdebug-compilation-dir=."]
+      }
+      if plan.release && !plan.project_dir.is_empty() {
+        compile_flags.push("-ffile-prefix-map=\{plan.project_dir}=.")
       }
       if compat_header_path.length() > 0 {
         compile_flags.push("-isystem")

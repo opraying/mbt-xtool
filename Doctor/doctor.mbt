@@ -928,7 +928,252 @@ async fn probe_windows_tools(home : String) -> Array[ProbeItem] {
       "optional MSVC/WinSDK cache not populated (zig cc windows-gnu still available)"
     },
   })
+  let wasdk_path = match non_empty_env("WINAPPSDK_DIR") {
+    Some(p) => p
+    None =>
+      if home.length() > 0 {
+        join_path(home, ".cache/mbt/sdk/winappsdk/1.8/x64")
+      } else {
+        ""
+      }
+  }
+  let wasdk_ok = wasdk_path.length() > 0 &&
+    (@fs.exists(join_path(wasdk_path, "Microsoft.WindowsAppRuntime.dll")) catch {
+      _ => false
+    }) &&
+    (@fs.exists(join_path(wasdk_path, "resources.pri")) catch { _ => false })
+  items.push({
+    name: "winappsdk",
+    category: "windows",
+    ok: wasdk_ok,
+    path: wasdk_path,
+    version: if wasdk_ok {
+      "1.8"
+    } else {
+      ""
+    },
+    detail: if wasdk_ok {
+      "WinUI 3 self-contained runtime + resources.pri ready"
+    } else {
+      "run `mx sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license` for WinUI 3 packaging"
+    },
+  })
   items
+}
+
+///|
+/// Per-target capability row (`✓` ready, `–` not applicable on this host, `✗` missing prerequisite).
+#derive(Debug, Eq)
+pub(all) struct TargetCapability {
+  target : String
+  build_state : String
+  pack_state : String
+  run_state : String
+  fix : String
+}
+
+///|
+fn probe_ok(probes : Array[ProbeItem], name : String) -> Bool {
+  for p in probes {
+    if p.name == name && p.ok {
+      return true
+    }
+  }
+  false
+}
+
+///|
+fn pad_right(s : String, width : Int32) -> String {
+  let sb = StringBuilder()
+  sb.write_string(s)
+  for _ in s.length()..<width {
+    sb.write_char(' ')
+  }
+  sb.to_string()
+}
+
+///|
+/// Computes the `<target> build | pack | run` readiness matrix from `DoctorReport`.
+pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
+  let has_moon = probe_ok(report.probes, "moon")
+  let has_zig = probe_ok(report.probes, "zig")
+  let has_xcode = probe_ok(report.probes, "macosx-sdk") ||
+    probe_ok(report.probes, "xcode-select")
+  let has_ndk = probe_ok(report.probes, "android-ndk")
+  let has_bt = probe_ok(report.probes, "android-build-tools") &&
+    probe_ok(report.probes, "android-platform")
+  let has_wasdk = probe_ok(report.probes, "winappsdk")
+  let has_xwin = probe_ok(report.probes, "xwin-sysroot")
+  let is_mac = report.host_os == "macos"
+  let is_lin = report.host_os == "linux"
+  let is_win = report.host_os == "windows"
+
+  let rows : Array[TargetCapability] = []
+  let mac_build = if has_moon && is_mac && has_xcode { "ok" } else { "missing" }
+  rows.push({
+    target: "macos-arm64",
+    build_state: mac_build,
+    pack_state: mac_build,
+    run_state: if is_mac && report.host_arch == "arm64" && mac_build == "ok" {
+      "ok"
+    } else {
+      "na"
+    },
+    fix: if mac_build == "ok" {
+      ""
+    } else if is_mac {
+      "xcode-select --install"
+    } else {
+      "mx sdk extract-xcode <Xcode.xip>"
+    },
+  })
+  rows.push({
+    target: "macos-x86_64",
+    build_state: mac_build,
+    pack_state: mac_build,
+    run_state: if is_mac && mac_build == "ok" {
+      "ok"
+    } else {
+      "na"
+    },
+    fix: if mac_build == "ok" {
+      ""
+    } else if is_mac {
+      "xcode-select --install"
+    } else {
+      "mx sdk extract-xcode <Xcode.xip>"
+    },
+  })
+  rows.push({
+    target: "ios-sim-arm64",
+    build_state: mac_build,
+    pack_state: mac_build,
+    run_state: if is_mac && mac_build == "ok" {
+      "ok"
+    } else {
+      "na"
+    },
+    fix: if mac_build == "ok" {
+      ""
+    } else {
+      "Requires Xcode iOS SDK"
+    },
+  })
+  rows.push({
+    target: "ios-arm64",
+    build_state: mac_build,
+    pack_state: mac_build,
+    run_state: if is_mac && mac_build == "ok" {
+      "ok"
+    } else {
+      "na"
+    },
+    fix: if mac_build == "ok" {
+      ""
+    } else {
+      "Requires Xcode iOS SDK"
+    },
+  })
+  let and_build = if has_moon && has_ndk { "ok" } else { "missing" }
+  let and_pack = if and_build == "ok" && has_bt { "ok" } else { "missing" }
+  rows.push({
+    target: "android-arm64",
+    build_state: and_build,
+    pack_state: and_pack,
+    run_state: if and_pack == "ok" {
+      "ok"
+    } else {
+      "missing"
+    },
+    fix: if and_pack == "ok" {
+      ""
+    } else {
+      "Install Android NDK + build-tools + android-35 (set ANDROID_HOME)"
+    },
+  })
+  let lin_build = if has_moon && (is_lin || has_zig) { "ok" } else { "missing" }
+  rows.push({
+    target: "linux-x86_64",
+    build_state: lin_build,
+    pack_state: lin_build,
+    run_state: if is_lin && report.host_arch == "x86_64" && lin_build == "ok" {
+      "ok"
+    } else {
+      "na"
+    },
+    fix: if lin_build == "ok" {
+      ""
+    } else {
+      "Install zig for cross-compiling Linux targets"
+    },
+  })
+  rows.push({
+    target: "linux-arm64",
+    build_state: lin_build,
+    pack_state: lin_build,
+    run_state: if is_lin && report.host_arch == "arm64" && lin_build == "ok" {
+      "ok"
+    } else {
+      "na"
+    },
+    fix: if lin_build == "ok" {
+      ""
+    } else {
+      "Install zig for cross-compiling Linux targets"
+    },
+  })
+  let win_build = if has_moon && (is_win || has_zig || has_xwin) {
+    "ok"
+  } else {
+    "missing"
+  }
+  let win_pack = if win_build == "ok" && has_wasdk { "ok" } else { "missing" }
+  rows.push({
+    target: "windows-x86_64",
+    build_state: win_build,
+    pack_state: win_pack,
+    run_state: if is_win && win_pack == "ok" {
+      "ok"
+    } else {
+      "na"
+    },
+    fix: if win_pack == "ok" {
+      ""
+    } else if win_build != "ok" {
+      "mx sdk install windows --accept-ms-license"
+    } else {
+      "mx sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license"
+    },
+  })
+  rows.push({
+    target: "web",
+    build_state: if has_moon {
+      "ok"
+    } else {
+      "missing"
+    },
+    pack_state: if has_moon {
+      "ok"
+    } else {
+      "missing"
+    },
+    run_state: "na",
+    fix: if has_moon {
+      ""
+    } else {
+      "Install MoonBit CLI (`moon`)"
+    },
+  })
+  rows
+}
+
+///|
+fn cap_glyph(state : String) -> String {
+  match state {
+    "ok" => "✓"
+    "na" => "–"
+    _ => "✗"
+  }
 }
 
 ///|
@@ -1010,6 +1255,16 @@ pub fn format_doctor_text(report : DoctorReport) -> String {
     }
     sb.write_char('\n')
   }
+  let matrix = compute_target_matrix(report)
+  sb.write_string("\n[targets]\n")
+  sb.write_string("  TARGET          BUILD  PACK   RUN    NOTE\n")
+  for row in matrix {
+    let t = pad_right(row.target, 16)
+    let b = pad_right(cap_glyph(row.build_state), 7)
+    let pk = pad_right(cap_glyph(row.pack_state), 7)
+    let rn = pad_right(cap_glyph(row.run_state), 7)
+    sb.write_string("  \{t}\{b}\{pk}\{rn}\{row.fix}\n")
+  }
   sb.write_string(
     "\nSummary: \{report.summary_ok} ok, \{report.summary_warn} warnings\n",
   )
@@ -1031,6 +1286,18 @@ pub fn format_doctor_json(report : DoctorReport) -> String {
       }),
     )
   }
+  let matrix_jsons : Array[Json] = []
+  for row in compute_target_matrix(report) {
+    matrix_jsons.push(
+      Json::object({
+        "target": Json::string(row.target),
+        "build": Json::string(row.build_state),
+        "pack": Json::string(row.pack_state),
+        "run": Json::string(row.run_state),
+        "fix": Json::string(row.fix),
+      }),
+    )
+  }
   let doc = Json::object({
     "host_os": Json::string(report.host_os),
     "host_arch": Json::string(report.host_arch),
@@ -1038,6 +1305,7 @@ pub fn format_doctor_json(report : DoctorReport) -> String {
     "summary_ok": Json::number(report.summary_ok.to_double()),
     "summary_warn": Json::number(report.summary_warn.to_double()),
     "probes": Json::array(probe_jsons),
+    "matrix": Json::array(matrix_jsons),
   })
   doc.stringify(indent=2)
 }
