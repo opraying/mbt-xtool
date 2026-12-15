@@ -1385,7 +1385,7 @@ pub async fn XtoolContext::pack(
           Some(dir) => Some(dir)
           None =>
             raise XtoolError(
-              "Windows App SDK \{winappsdk_ver} (\{win_arch}) runtime not found for ui_backend='winui3' (mode='\{winappsdk_mode}'). Install it via `mbt-xtool sdk install winappsdk --version \{winappsdk_ver} --arch \{win_arch} --accept-ms-license` or set WINAPPSDK_DIR.",
+              "Windows App SDK \{winappsdk_ver} (\{win_arch}) runtime not found for ui_backend='winui3' (mode='\{winappsdk_mode}'). Install it via `mx sdk install winappsdk --version \{winappsdk_ver} --arch \{win_arch} --accept-ms-license` or set WINAPPSDK_DIR.",
             )
         }
       } else {

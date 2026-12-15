@@ -859,7 +859,7 @@ pub fn pack_windows_zip(spec : WindowsPackSpec) -> PackOutput raise PackError {
     let has_bs = @CoreFfi.fs_is_file(bs_path) catch { _ => false }
     if !has_bs {
       raise PackError(
-        "Microsoft.WindowsAppRuntime.Bootstrap.dll not found under '\{rt_dir}'; reinstall Windows App SDK via `mbt-xtool sdk install winappsdk --accept-ms-license`",
+        "Microsoft.WindowsAppRuntime.Bootstrap.dll not found under '\{rt_dir}'; reinstall Windows App SDK via `mx sdk install winappsdk --accept-ms-license`",
       )
     }
     entries.push(

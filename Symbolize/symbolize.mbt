@@ -1024,7 +1024,7 @@ pub fn format_symbolized_text(frames : Array[CrashFrame]) -> String {
     return "No crash frames found.\n"
   }
   let sb = StringBuilder()
-  sb.write_string("mbt-xtool symbolize (\{frames.length()} frames)\n")
+  sb.write_string("mx symbolize (\{frames.length()} frames)\n")
   for f in frames {
     sb.write_string("  #\{f.index} \{f.address}")
     if f.module_name.length() > 0 {

@@ -121,7 +121,7 @@ async test "run_doctor(None) probes all host categories and formats text and jso
   assert_true(report.probes.length() >= 8)
   assert_eq(report.summary_ok + report.summary_warn, report.probes.length())
   let text = @Doctor.format_doctor_text(report)
-  assert_true(text.contains("mbt-xtool doctor"))
+  assert_true(text.contains("mx doctor"))
   assert_true(text.contains("[core]"))
   assert_true(text.contains("[android]"))
   assert_true(text.contains("[linux]"))

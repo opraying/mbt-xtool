@@ -113,7 +113,7 @@ test "format_devices_text and format_devices_json" {
     },
   ]
   let text = @Devices.format_devices_text(devs)
-  assert_true(text.contains("mbt-xtool devices (2)"))
+  assert_true(text.contains("mx devices (2)"))
   assert_true(text.contains("[ready] macos-arm64 (desktop, macos/arm64)"))
   assert_true(text.contains("[ready] web (web, web/wasm32)"))
 

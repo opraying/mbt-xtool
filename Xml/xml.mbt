@@ -281,12 +281,25 @@ priv struct XmlParser {
 
 ///|
 fn XmlParser::new(src : String) -> XmlParser {
-  let chars = src.to_array()
-  let mut pos : Int32 = 0
-  if chars.length() > 0 && chars[0] == '\u{FEFF}' {
-    pos = 1
+  // Normalize literal CR / CRLF line endings to LF per W3C XML 1.0 section 2.11
+  // (explicit &#13; character references are decoded later and preserved verbatim).
+  let raw = src.to_array()
+  let chars : Array[Char] = Array(capacity=raw.length())
+  let mut i = if raw.length() > 0 && raw[0] == '\u{FEFF}' { 1 } else { 0 }
+  while i < raw.length() {
+    if raw[i] == '\r' {
+      chars.push('\n')
+      if i + 1 < raw.length() && raw[i + 1] == '\n' {
+        i += 2
+      } else {
+        i += 1
+      }
+    } else {
+      chars.push(raw[i])
+      i += 1
+    }
   }
-  { chars, pos, len: chars.length(), }
+  { chars, pos: 0, len: chars.length(), }
 }
 
 ///|

@@ -51,6 +51,43 @@ pub fn DesktopFile::get(
 }
 
 ///|
+/// Sets or appends `key = val` inside `section`, creating the section if absent.
+pub fn DesktopFile::set(
+  self : DesktopFile,
+  section : String,
+  key : String,
+  val : String,
+) -> DesktopFile {
+  let out : Array[DesktopSection] = []
+  let mut found_sec = false
+  for sec in self.sections {
+    if sec.name == section {
+      found_sec = true
+      let entries : Array[(String, String)] = []
+      let mut replaced = false
+      for pair in sec.entries {
+        if pair.0 == key {
+          entries.push((key, val))
+          replaced = true
+        } else {
+          entries.push(pair)
+        }
+      }
+      if !replaced {
+        entries.push((key, val))
+      }
+      out.push({ name: sec.name, entries, })
+    } else {
+      out.push(sec)
+    }
+  }
+  if !found_sec {
+    out.push({ name: section, entries: [(key, val)], })
+  }
+  { sections: out, }
+}
+
+///|
 fn sanitize_val(raw : String) -> String {
   let buf = StringBuilder()
   for ch in raw {
@@ -64,15 +101,22 @@ fn sanitize_val(raw : String) -> String {
 }
 
 ///|
+/// Parses a freedesktop.org `.desktop` / INI file.
+/// Tolerates UTF-8 BOM, CRLF line endings, and `#` or `;` comment lines.
 pub fn parse_desktop(src : String) -> DesktopFile raise DesktopError {
+  let cleaned = if src.has_prefix("\u{FEFF}") {
+    src.clamped_view(start=1, end=src.length()).to_owned()
+  } else {
+    src
+  }
   let sections : Array[DesktopSection] = []
   let mut cur_name = ""
   let mut cur_entries : Array[(String, String)] = []
   let mut line_no = 0
-  for raw_line in src.split("\n") {
+  for raw_line in cleaned.split("\n") {
     line_no += 1
     let line = raw_line.trim().to_owned()
-    if line.is_empty() || line.has_prefix("#") {
+    if line.is_empty() || line.has_prefix("#") || line.has_prefix(";") {
       continue
     }
     if line.has_prefix("[") && line.has_suffix("]") && line.length() > 2 {

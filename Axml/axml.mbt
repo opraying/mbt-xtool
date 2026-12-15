@@ -3,6 +3,7 @@
 /// Adapted from hnlyxiaobing/axml (Apache-2.0); specification: AOSP ResourceTypes.h.
 
 ///|
+/// AXML chunk kind (`RES_STRING_POOL_TYPE` / `RES_XML_*_TYPE`).
 pub(all) enum ChunkType {
   StringPool
   XmlTree
@@ -15,12 +16,14 @@ pub(all) enum ChunkType {
 }
 
 ///|
+/// String pool character encoding (`UTF8_FLAG = 0x100` selects `Utf8`, otherwise `Utf16`).
 pub(all) enum StringEncoding {
   Utf8
   Utf16
 }
 
 ///|
+/// Subset of `Res_value.dataType`; `Unknown` preserves the raw type byte.
 pub(all) enum ValueType {
   Null
   Reference
@@ -36,6 +39,7 @@ pub(all) enum ValueType {
 }
 
 ///|
+/// A single typed attribute on an AXML element.
 pub(all) struct XmlAttribute {
   ns : String?
   name : String
@@ -47,6 +51,7 @@ pub(all) struct XmlAttribute {
 }
 
 ///|
+/// A flat-indexed XML document tree node in `AxmlDoc::nodes`.
 pub(all) struct XmlNode {
   line : Int32
   ns : String?
@@ -58,6 +63,7 @@ pub(all) struct XmlNode {
 }
 
 ///|
+/// Decoded AXML/ARSC string pool.
 pub(all) struct StringPool {
   encoding : StringEncoding
   strings : Array[String]
@@ -65,6 +71,7 @@ pub(all) struct StringPool {
 }
 
 ///|
+/// Parsed Android Binary XML (`AXML`) document tree.
 pub(all) struct AxmlDoc {
   pool : StringPool
   nodes : Array[XmlNode]
@@ -73,6 +80,7 @@ pub(all) struct AxmlDoc {
 }
 
 ///|
+/// Recoverable AXML decode/encode error carrying byte or index offsets.
 #derive(Debug)
 pub suberror AxmlError {
   UnexpectedEof(Int32)
@@ -89,13 +97,16 @@ pub suberror AxmlError {
 pub extend AxmlError with Debug::{to_repr}
 
 ///|
+/// Index into `AxmlDoc.pool.strings`.
 pub type StringIndex = Int32
 
 ///|
+/// Index into `AxmlDoc.nodes`.
 pub type NodeIndex = Int32
 
 ///|
-///
+/// Parses raw Android Binary XML (`RES_XML_TYPE`) bytes into an `AxmlDoc`.
+/// Unknown chunk types are skipped by header/chunk size for forward compatibility.
 pub fn parse(data : Bytes) -> AxmlDoc raise AxmlError {
   let limit = data.length()
   let doc_type = read_u16(data, 0, limit)

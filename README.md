@@ -11,8 +11,9 @@ Inspired by [`xtool-org/xtool`](https://github.com/xtool-org/xtool) and extended
 mx doctor [--target <triple>] [--json]
 mx devices [--json]
 
-# Pre-flight & post-pack audit (Info.plist / UISceneDelegate / entitlements / Android / WinUI 3 / Linux GLIBC & Depends)
+# Pre-flight & post-pack audit, plus universal artifact/config inspection & plist conversion
 mx check [--manifest <mbt-app.toml>] [--out <dist_dir>] [--target <triple>] [--json]
+mx inspect <path> [--to-xml <out> | --to-binary <out>] [--json]
 
 # Inspect or install cross-platform SDKs/sysroots
 mx sdk list [--json]

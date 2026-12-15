@@ -3,7 +3,7 @@
 /// Adapted from hnlyxiaobing/axml (Apache-2.0).
 
 ///|
-///
+/// Recoverable `resources.arsc` decode, encode, and theme-resolution errors.
 #derive(Debug)
 pub suberror ArscError {
   Eof(Int32)
@@ -24,7 +24,7 @@ pub suberror ArscError {
 pub extend ArscError with Debug::{to_repr}
 
 ///|
-///
+/// `Res_value.dataType` enumeration for `resources.arsc` entries.
 pub(all) enum ResDataType {
   Null
   Reference
@@ -184,7 +184,7 @@ pub(all) struct ResolvedAttr {
 }
 
 ///|
-///
+/// Decodes an Android `resources.arsc` binary table (`RES_TABLE_TYPE`).
 pub fn parse_arsc(data : Bytes) -> ResTable raise ArscError {
   parse_table(data)
 }

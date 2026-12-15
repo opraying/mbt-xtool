@@ -46,9 +46,13 @@ test "XML rejects mismatched closing tag" {
 
 ///|
 test "XML W3C 1.0 conformance: BOM, CR escape, whitespace leaf, duplicate attr, bad refs" {
-  // UTF-8 BOM + whitespace-only leaf preserved + CR round-trip
-  let src = "\u{FEFF}<root><space>   </space><cr>a&#13;b</cr></root>"
+  // UTF-8 BOM + CRLF normalization + whitespace-only leaf preserved + CR round-trip
+  let src = "\u{FEFF}<root>\r\n  <space>   </space>\r\n  <cr>a&#13;b</cr>\r\n  <ml>line1\r\nline2</ml>\r\n</root>\r\n"
   let doc = @Xml.parse_xml(src)
+  assert_eq(
+    doc.root.first_child("ml").map(fn(e) { e.text_content() }),
+    Some("line1\nline2"),
+  )
   assert_eq(
     doc.root.first_child("space").map(fn(e) { e.text_content() }),
     Some("   "),

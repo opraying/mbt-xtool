@@ -3,6 +3,7 @@
 /// Adapted from hnlyxiaobing/axml (Apache-2.0).
 
 ///|
+/// Encodes a `ResTable` back into `resources.arsc` binary format.
 pub fn encode_arsc(table : ResTable) -> Bytes raise ArscError {
   let header : Array[Byte] = []
   enc_u16(header, 0x0002)

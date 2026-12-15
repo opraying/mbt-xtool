@@ -3,23 +3,15 @@
 /// Adapted from hnlyxiaobing/axml (Apache-2.0).
 
 ///|
-/// screenLayout/smallestWidth/width/height(dp)/orientation/uiMode/colorMode/
-/// density/touchscreen/keyboard/navigation/inputFlags/screen(px)/sdkVersion；
-
-///|
-/// `mcc310`、`mnc004`、`en`、`en-rUS`、`sw600dp`、`w1024dp`、`h768dp`、
-/// `port`/`land`、`night`/`notnight`、`car`/`desk`/`television`/`watch`、
-/// `ldpi`/`mdpi`/`hdpi`/`xhdpi`/`xxhdpi`/`xxxhdpi`/`nodpi`/`anydpi`/`NNNdpi`。
+/// Parses standard Android resource configuration qualifiers (e.g.,
+/// `mcc310`, `en-rUS`, `sw600dp`, `port`/`land`, `night`, `xhdpi`, `anydpi`).
 pub fn ResConfig::from_qualifiers(s : String) -> ResConfig raise ArscError {
   parse_quals(s, false)
 }
 
 ///|
-/// `vNN`（sdk_version）、`long`/`notlong`、`round`/`notround`、
-/// `widecg`/`nowidecg`、`highdr`/`lowdr`、
-/// `navhidden`/`navexposed`、`keysexposed`/`keyssoft`/`keyshidden`、
-/// `qwerty`/`12key`、`dpad`/`wheel`/`nonav`、
-/// `finger`/`nofinger`、`stylus`/`nostylus`、`trackball`/`notouch`。
+/// Parses extended Android resource qualifiers (adds `vNN`, `long`, `round`,
+/// `widecg`, `highdr`, keyboard/navigation/touchscreen qualifiers).
 pub fn ResConfig::from_qualifiers_ext(s : String) -> ResConfig raise ArscError {
   parse_quals(s, true)
 }

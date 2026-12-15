@@ -7,7 +7,7 @@ extern "C" fn c_exit(code : Int32) -> Unit = "exit"
 
 ///|
 fn[T] die(msg : String, code~ : Int32 = 1) -> T {
-  println("[mbt-xtool] ERROR: \{msg}")
+  println("[mx] ERROR: \{msg}")
   c_exit(code)
   abort(msg)
 }
@@ -22,7 +22,7 @@ fn[T] die_json(msg : String, json_mode : Bool, code~ : Int32 = 1) -> T {
     }).stringify(indent=2)
     println(payload)
   } else {
-    println("[mbt-xtool] ERROR: \{msg}")
+    println("[mx] ERROR: \{msg}")
   }
   c_exit(code)
   abort(msg)
@@ -53,6 +53,8 @@ fn print_usage() -> Unit {
     #|Commands:
     #|  doctor [--target <t>] [--json]        Inspect host toolchains, MOON_WORK & SDK readiness
     #|  check  [-t <t>] [--strict] [--json]   Pre-flight manifest, lifecycle (iOS SceneDelegate, TCC, ELF, WinUI3) & bundle audit
+    #|  inspect <path> [--to-xml <f>|--to-binary <f>] [--json]
+    #|                                        Inspect .app/.apk/.plist/.desktop/.xml/AXML/ELF/Mach-O or convert XML<->bplist00
     #|  devices [--json]                      List connected/ready targets (host, Android, iOS, Web)
     #|  sdk list [--json]                     Inspect installed & cached cross-platform SDKs/sysroots
     #|  sdk install <linux-stubs|windows|winappsdk> ...
@@ -336,10 +338,7 @@ async fn cmd_new(args : Array[String]) -> Unit {
     }
   }
   if dir.is_empty() {
-    die(
-      "Usage: mbt-xtool new <dir> [--name <Name>] [--id <com.example.app>]",
-      code=2,
-    )
+    die("Usage: mx new <dir> [--name <Name>] [--id <com.example.app>]", code=2)
   }
   let mut clean_dir = dir.trim().to_owned()
   while clean_dir.length() > 1 &&
@@ -423,9 +422,7 @@ async fn cmd_new(args : Array[String]) -> Unit {
   ) catch {
     err => die("write mbt-app.toml: \{err}")
   }
-  println(
-    "[mbt-xtool] Created app scaffold at \{dir} (id=\{app_id}, slug=\{slug})",
-  )
+  println("[mx] Created app scaffold at \{dir} (id=\{app_id}, slug=\{slug})")
 }
 
 ///|
@@ -516,7 +513,7 @@ async fn cmd_build(args : Array[String], self_exe : String) -> Unit {
     results.push(res)
     if !json_mode {
       println(
-        "[mbt-xtool] built \{@Shim.target_id(target)} -> \{res.artifact_path} (target-dir: \{res.target_dir})",
+        "[mx] built \{@Shim.target_id(target)} -> \{res.artifact_path} (target-dir: \{res.target_dir})",
       )
     }
   }
@@ -653,11 +650,11 @@ async fn cmd_pack(
     if !json_mode {
       if summary.sha256.is_empty() {
         println(
-          "[mbt-xtool] packed \{summary.target} (\{summary.format}) -> \{summary.artifact_path}",
+          "[mx] packed \{summary.target} (\{summary.format}) -> \{summary.artifact_path}",
         )
       } else {
         println(
-          "[mbt-xtool] packed \{summary.target} (\{summary.format}) -> \{summary.artifact_path} (sha256=\{summary.sha256})",
+          "[mx] packed \{summary.target} (\{summary.format}) -> \{summary.artifact_path} (sha256=\{summary.sha256})",
         )
       }
     }
@@ -848,7 +845,7 @@ fn cmd_inject(args : Array[String]) -> Unit {
     bundle_id.is_empty() ||
     boot_path.is_empty() {
     die_json(
-      "Usage: mbt-xtool inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--out <dir>] [--json]",
+      "Usage: mx inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--out <dir>] [--json]",
       json_mode,
       code=2,
     )
@@ -885,7 +882,7 @@ fn cmd_inject(args : Array[String]) -> Unit {
     println(res.to_json())
   } else {
     println(
-      "[mbt-xtool] injected Holt shell (\{res.format}) -> \{res.artifact_path} (trailer_embedded=\{res.trailer_embedded})",
+      "[mx] injected Holt shell (\{res.format}) -> \{res.artifact_path} (trailer_embedded=\{res.trailer_embedded})",
     )
   }
 }
@@ -958,14 +955,12 @@ async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
   let initial = ctx.pack(target, release~) catch {
     err => die("Initial dev pack failed: \{err}")
   }
-  println(
-    "[mbt-xtool] dev ready: \{initial.target} -> \{initial.artifact_path}",
-  )
+  println("[mx] dev ready: \{initial.target} -> \{initial.artifact_path}")
   if once {
     return
   }
 
-  println("[mbt-xtool] watching \{ctx.project_dir} (poll=\{poll_ms}ms)...")
+  println("[mx] watching \{ctx.project_dir} (poll=\{poll_ms}ms)...")
   @Dev.run_dev_loop(ctx.project_dir, poll_ms~, max_cycles=0, async fn(
     changed,
     kind,
@@ -975,25 +970,23 @@ async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
       NoChange => ()
       GuestOnly =>
         if target == Web || ctx.manifest.entry.model == "holt-guest" {
-          println(
-            "[mbt-xtool] dev change (GuestOnly, repackaging): \{changed_str}",
-          )
+          println("[mx] dev change (GuestOnly, repackaging): \{changed_str}")
           let updated = ctx.pack(target, release~) catch {
             err => {
-              println("[mbt-xtool] dev guest repack error: \{err}")
+              println("[mx] dev guest repack error: \{err}")
               return
             }
           }
           println(
-            "[mbt-xtool] dev updated \{updated.target} -> \{updated.artifact_path}",
+            "[mx] dev updated \{updated.target} -> \{updated.artifact_path}",
           )
         } else {
           println(
-            "[mbt-xtool] dev change (GuestOnly, skipping native rebuild): \{changed_str}",
+            "[mx] dev change (GuestOnly, skipping native rebuild): \{changed_str}",
           )
         }
       ManifestChanged | NativeRebuild => {
-        println("[mbt-xtool] dev change (\{kind}): \{changed_str}")
+        println("[mx] dev change (\{kind}): \{changed_str}")
         if kind == ManifestChanged {
           let reloaded = @Xtool.XtoolContext::load(
             project_dir~,
@@ -1001,7 +994,7 @@ async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
             xtool_exe=self_exe,
           ) catch {
             err => {
-              println("[mbt-xtool] manifest reload error: \{err}")
+              println("[mx] manifest reload error: \{err}")
               return
             }
           }
@@ -1009,12 +1002,12 @@ async fn cmd_dev(args : Array[String], self_exe : String) -> Unit {
         }
         let updated = ctx.pack(target, release~) catch {
           err => {
-            println("[mbt-xtool] dev rebuild error: \{err}")
+            println("[mx] dev rebuild error: \{err}")
             return
           }
         }
         println(
-          "[mbt-xtool] dev updated \{updated.target} -> \{updated.artifact_path}",
+          "[mx] dev updated \{updated.target} -> \{updated.artifact_path}",
         )
       }
     }
@@ -1100,7 +1093,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
           c_exit(res.exit_code)
         }
       } else {
-        println("[mbt-xtool] packaged bundle ready at \{artifact}")
+        println("[mx] packaged bundle ready at \{artifact}")
       }
     } else if tid.has_prefix("ios-sim-") {
       guard @async.platform is MacOS else {
@@ -1140,7 +1133,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
           code=install_res.exit_code,
         )
       }
-      println("[mbt-xtool] installed \{artifact} on Simulator \{sim_udid}")
+      println("[mx] installed \{artifact} on Simulator \{sim_udid}")
       let sim_launch_args : Array[String] = [
         "simctl", "launch", sim_udid, bundle_id,
       ]
@@ -1188,7 +1181,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
       if res.exit_code != 0 {
         c_exit(res.exit_code)
       }
-      println("[mbt-xtool] installed \{artifact} on Android device \{dev_id}")
+      println("[mx] installed \{artifact} on Android device \{dev_id}")
       let pkg_id = sanitize_android_id(bundle_id)
       let launch_res = @process.run(
         adb_bin,
@@ -1206,7 +1199,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
       if launch_res.exit_code != 0 {
         c_exit(launch_res.exit_code)
       }
-      println("[mbt-xtool] launched \{pkg_id} on Android device \{dev_id}")
+      println("[mx] launched \{pkg_id} on Android device \{dev_id}")
     } else if tid.has_prefix("windows-") && @async.platform is Windows {
       if artifact.has_suffix(".exe") {
         let res = @process.run(
@@ -1246,7 +1239,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
           c_exit(res.exit_code)
         }
       } else {
-        println("[mbt-xtool] packaged artifact ready at \{artifact}")
+        println("[mx] packaged artifact ready at \{artifact}")
       }
     } else if tid.has_prefix("linux-") &&
       @async.platform is Linux &&
@@ -1265,7 +1258,7 @@ async fn cmd_run(args : Array[String], self_exe : String) -> Unit {
         c_exit(res.exit_code)
       }
     } else {
-      println("[mbt-xtool] packaged artifact ready at \{artifact}")
+      println("[mx] packaged artifact ready at \{artifact}")
     }
   }
 }
@@ -1408,7 +1401,7 @@ async fn cmd_sdk(args : Array[String]) -> Unit {
       }
       if xip_path.is_empty() {
         die(
-          "Usage: mbt-xtool sdk extract-xcode <Xcode.xip> [--out <dir>] [--slim|--full]",
+          "Usage: mx sdk extract-xcode <Xcode.xip> [--out <dir>] [--slim|--full]",
           code=2,
         )
       }
@@ -1420,7 +1413,7 @@ async fn cmd_sdk(args : Array[String]) -> Unit {
     "install" => {
       if args.length() < 2 {
         die(
-          "Usage: mbt-xtool sdk install <linux-stubs|windows|winappsdk> [options]",
+          "Usage: mx sdk install <linux-stubs|windows|winappsdk> [options]",
           code=2,
         )
       }
@@ -1470,7 +1463,7 @@ async fn cmd_sdk(args : Array[String]) -> Unit {
             err => die("sdk install linux-stubs failed: \{err}")
           }
           println(
-            "[mbt-xtool] installed \{stubs.length()} Linux stub .so files (arch=\{arch})",
+            "[mx] installed \{stubs.length()} Linux stub .so files (arch=\{arch})",
           )
         }
         "windows" => {
@@ -1670,7 +1663,7 @@ fn cmd_sign(args : Array[String]) -> Unit {
   }
   if target_path.is_empty() {
     die(
-      "Usage: mbt-xtool sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]",
+      "Usage: mx sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]",
       code=2,
     )
   }
@@ -1687,16 +1680,16 @@ fn cmd_sign(args : Array[String]) -> Unit {
       hardened_runtime~,
     )
     let res = @Sign.sign_apple(spec) catch { err => die("sign failed: \{err}") }
-    println("[mbt-xtool] signed -> \{res}")
+    println("[mx] signed -> \{res}")
   }
   let info = @Sign.verify_apple(target_path) catch {
     err => die("verify failed: \{err}")
   }
   println(
-    "[mbt-xtool] apple-verify: signed=\{info.signed} id=\{info.identifier} platform=\{info.platform} minos=\{info.minos} sdk=\{info.sdk} der_entitlements=\{info.has_der_entitlements}",
+    "[mx] apple-verify: signed=\{info.signed} id=\{info.identifier} platform=\{info.platform} minos=\{info.minos} sdk=\{info.sdk} der_entitlements=\{info.has_der_entitlements}",
   )
   if !info.sdk_warning.is_empty() {
-    println("[mbt-xtool] WARNING: \{info.sdk_warning}")
+    println("[mx] WARNING: \{info.sdk_warning}")
   }
 }
 
@@ -1739,10 +1732,7 @@ async fn cmd_symbolize(args : Array[String]) -> Unit {
     }
   }
   if log_path.is_empty() || binary_path.is_empty() {
-    die(
-      "Usage: mbt-xtool symbolize <crash.log> --binary <path> [--json]",
-      code=2,
-    )
+    die("Usage: mx symbolize <crash.log> --binary <path> [--json]", code=2)
   }
   let raw_log = @CoreFfi.fs_read_text(log_path) catch {
     err => die("Failed to read crash log '\{log_path}': \{err}")
@@ -1792,7 +1782,7 @@ async fn cmd_cap_gen(args : Array[String]) -> Unit {
     @fs.write_text(out_file, code, create_mode=CreateOrTruncate) catch {
       err => die("Failed to write '\{out_file}': \{err}")
     }
-    println("[mbt-xtool] generated capability scope -> \{out_file}")
+    println("[mx] generated capability scope -> \{out_file}")
   }
 }
 
@@ -1830,7 +1820,7 @@ async fn cmd_linux_stubs(args : Array[String]) -> Unit {
   }
   if mbt_linux_dir.is_empty() || out_dir.is_empty() {
     die(
-      "Usage: mbt-xtool linux-stubs --mbt-linux <dir> --out <dir> [--arch x86_64|aarch64]",
+      "Usage: mx linux-stubs --mbt-linux <dir> --out <dir> [--arch x86_64|aarch64]",
       code=2,
     )
   }
@@ -1840,9 +1830,7 @@ async fn cmd_linux_stubs(args : Array[String]) -> Unit {
   ) catch {
     err => die("linux-stubs failed: \{err}")
   }
-  println(
-    "[mbt-xtool] generated \{stubs.length()} ELF stub .so files in \{out_dir}",
-  )
+  println("[mx] generated \{stubs.length()} ELF stub .so files in \{out_dir}")
 }
 
 ///|
@@ -1918,6 +1906,108 @@ async fn cmd_check(args : Array[String], self_exe : String) -> Unit {
 }
 
 ///|
+fn cmd_inspect(args : Array[String]) -> Unit {
+  let mut json_mode = false
+  let mut target_path = ""
+  let mut to_xml_path = ""
+  let mut to_bin_path = ""
+  let mut i = 0
+  while i < args.length() {
+    match args[i] {
+      "--json" => {
+        json_mode = true
+        i += 1
+      }
+      "--to-xml" => {
+        if i + 1 >= args.length() {
+          die_json("--to-xml requires an output file path", json_mode, code=2)
+        }
+        to_xml_path = args[i + 1]
+        i += 2
+      }
+      "--to-binary" => {
+        if i + 1 >= args.length() {
+          die_json(
+            "--to-binary requires an output file path",
+            json_mode,
+            code=2,
+          )
+        }
+        to_bin_path = args[i + 1]
+        i += 2
+      }
+      "-h" | "--help" => {
+        println(
+          "Usage: mx inspect <path> [--to-xml <out> | --to-binary <out>] [--json]",
+        )
+        return
+      }
+      other =>
+        if other.has_prefix("-") {
+          die_json("Unknown inspect option '\{other}'", json_mode, code=2)
+        } else if target_path.is_empty() {
+          target_path = other
+          i += 1
+        } else {
+          die_json("Unexpected extra argument '\{other}'", json_mode, code=2)
+        }
+    }
+  }
+  if target_path.is_empty() {
+    die_json("mx inspect requires a file or bundle path", json_mode, code=2)
+  }
+  if !to_xml_path.is_empty() && !to_bin_path.is_empty() {
+    die_json("Cannot specify both --to-xml and --to-binary", json_mode, code=2)
+  }
+  if !to_xml_path.is_empty() {
+    @Xtool.convert_plist_file(target_path, to_xml_path, false) catch {
+      err => die_json("\{err}", json_mode, code=1)
+    }
+    if json_mode {
+      println(
+        Json::object({
+          "ok": Json::boolean(true),
+          "src": Json::string(target_path),
+          "dst": Json::string(to_xml_path),
+          "format": Json::string("xml"),
+        }).stringify(indent=2),
+      )
+    } else {
+      println("[mx] Converted '\{target_path}' -> XML plist '\{to_xml_path}'")
+    }
+    return
+  }
+  if !to_bin_path.is_empty() {
+    @Xtool.convert_plist_file(target_path, to_bin_path, true) catch {
+      err => die_json("\{err}", json_mode, code=1)
+    }
+    if json_mode {
+      println(
+        Json::object({
+          "ok": Json::boolean(true),
+          "src": Json::string(target_path),
+          "dst": Json::string(to_bin_path),
+          "format": Json::string("bplist00"),
+        }).stringify(indent=2),
+      )
+    } else {
+      println(
+        "[mx] Converted '\{target_path}' -> binary bplist00 '\{to_bin_path}'",
+      )
+    }
+    return
+  }
+  let report = @Xtool.inspect_artifact(target_path) catch {
+    err => die_json("\{err}", json_mode, code=1)
+  }
+  if json_mode {
+    println(report.to_json())
+  } else {
+    println(report.to_text().trim_end())
+  }
+}
+
+///|
 async fn main {
   let argv = @env.args()
   if @Shim.run_shim_if_invoked(argv) is Some(code) {
@@ -1945,6 +2035,7 @@ async fn main {
       println("mx \{@Xtool.version()} (core: \{@CoreFfi.core_version()})")
     "doctor" => cmd_doctor(rest)
     "check" => cmd_check(rest, self_exe)
+    "inspect" => cmd_inspect(rest)
     "devices" => cmd_devices(rest)
     "sdk" => cmd_sdk(rest)
     "new" => cmd_new(rest)

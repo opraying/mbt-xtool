@@ -3,8 +3,7 @@
 /// Adapted from hnlyxiaobing/axml (Apache-2.0).
 
 ///|
-///
-///
+/// Encodes an `AxmlDoc` back into Android Binary XML (`RES_XML_TYPE`) bytes.
 pub fn encode(doc : AxmlDoc) -> Bytes raise AxmlError {
   if doc.pool.styles.length() > 0 {
     raise VendorVariant("encode: string pool styles are not supported")

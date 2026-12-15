@@ -237,7 +237,7 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
       run_checked("/usr/bin/codesign", cs_args) |> ignore
     } else {
       raise PackError(
-        "macOS Keychain signing identity '\{identity}' requires a macOS host; pass ad-hoc identity '-' or use `mbt-xtool sign --p12/--cert-pem`",
+        "macOS Keychain signing identity '\{identity}' requires a macOS host; pass ad-hoc identity '-' or use `mx sign --p12/--cert-pem`",
       )
     }
   }

@@ -42,8 +42,9 @@ jobs:
           stage_arm="dist-cli/mx-${TAG}-macos-arm64"
           mkdir -p "$stage_arm"
           cp _build/native/release/build/xtool.exe "$stage_arm/mx"
+          strip -x "$stage_arm/mx"
           chmod +x "$stage_arm/mx"
-          cp LICENSE README.md CHANGELOG.md "$stage_arm/"
+          cp LICENSE NOTICE README.md CHANGELOG.md "$stage_arm/"
           tar -C dist-cli -czf "dist-cli/mx-${TAG}-macos-arm64.tar.gz" "mx-${TAG}-macos-arm64"
 
           # 2. Cross-compile macos-x86_64 on macos-15
@@ -57,8 +58,9 @@ jobs:
           stage_x64="dist-cli/mx-${TAG}-macos-x86_64"
           mkdir -p "$stage_x64"
           cp _build-x64/native/release/build/xtool.exe "$stage_x64/mx"
+          strip -x "$stage_x64/mx"
           chmod +x "$stage_x64/mx"
-          cp LICENSE README.md CHANGELOG.md "$stage_x64/"
+          cp LICENSE NOTICE README.md CHANGELOG.md "$stage_x64/"
           tar -C dist-cli -czf "dist-cli/mx-${TAG}-macos-x86_64.tar.gz" "mx-${TAG}-macos-x86_64"
 
       - uses: actions/upload-artifact@v4
@@ -119,8 +121,9 @@ jobs:
           stage="dist-cli/mx-${TAG}-${{ matrix.triple }}"
           mkdir -p "$stage"
           cp _build/native/release/build/xtool.exe "$stage/${{ matrix.bin }}"
+          strip --strip-unneeded "$stage/${{ matrix.bin }}" || true
           chmod +x "$stage/${{ matrix.bin }}"
-          cp LICENSE README.md CHANGELOG.md "$stage/"
+          cp LICENSE NOTICE README.md CHANGELOG.md "$stage/"
           tar -C dist-cli -czf "dist-cli/mx-${TAG}-${{ matrix.triple }}.tar.gz" "mx-${TAG}-${{ matrix.triple }}"
 
       - name: Build CLI (Windows)
@@ -134,7 +137,7 @@ jobs:
           $stage = "dist-cli/mx-$env:TAG-${{ matrix.triple }}"
           New-Item -ItemType Directory -Force $stage | Out-Null
           Copy-Item "_build/native/release/build/xtool.exe" "$stage/${{ matrix.bin }}"
-          Copy-Item "LICENSE", "README.md", "CHANGELOG.md" "$stage/"
+          Copy-Item "LICENSE", "NOTICE", "README.md", "CHANGELOG.md" "$stage/"
           Compress-Archive -Path "$stage/*" -DestinationPath "dist-cli/mx-$env:TAG-${{ matrix.triple }}.zip" -Force
 
       - uses: actions/upload-artifact@v4

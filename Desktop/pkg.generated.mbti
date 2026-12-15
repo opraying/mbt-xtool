@@ -24,6 +24,7 @@ pub(all) struct DesktopFile {
 }
 pub fn DesktopFile::get(Self, String, String) -> String?
 pub fn DesktopFile::new(Array[DesktopSection]) -> Self
+pub fn DesktopFile::set(Self, String, String, String) -> Self
 
 #derive(Eq, @debug.Debug)
 pub(all) struct DesktopSection {

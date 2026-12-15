@@ -30,3 +30,9 @@ tar = "0.4"
 x509-certificate = "0.24"
 xml-rs = "0.8"
 zip = { version = "2", default-features = false, features = ["deflate"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "debuginfo"

@@ -523,7 +523,7 @@ async fn probe_apple_tools(host_os : String) -> Array[ProbeItem] {
       ok: false,
       path: "",
       version: "",
-      detail: "Xcode/xcrun probes require macOS; use `mbt-xtool sdk extract-xcode` + DARWIN_SYSROOT for cross-host builds",
+      detail: "Xcode/xcrun probes require macOS; use `mx sdk extract-xcode` + DARWIN_SYSROOT for cross-host builds",
     })
     return items
   }
@@ -983,7 +983,7 @@ pub async fn run_doctor(target_filter : String?) -> DoctorReport {
 ///|
 pub fn format_doctor_text(report : DoctorReport) -> String {
   let sb = StringBuilder()
-  sb.write_string("mbt-xtool doctor\n")
+  sb.write_string("mx doctor\n")
   sb.write_string("  host: \{report.host_os}/\{report.host_arch}\n")
   let mw_display = if report.moon_work.length() > 0 {
     report.moon_work

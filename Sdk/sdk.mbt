@@ -655,7 +655,7 @@ async fn probe_linux_and_windows_sdks(home : String) -> Array[SdkEntry] {
     path: stubs_path,
     version: "",
     detail: stubs_detail,
-    install_hint: "Generate via `mbt-xtool linux-stubs --mbt-linux <dir> --out ~/.cache/mbt/sdk/linux-stubs/<arch>`",
+    install_hint: "Generate via `mx linux-stubs --mbt-linux <dir> --out ~/.cache/mbt/sdk/linux-stubs/<arch>`",
   })
 
   // Windows xwin
@@ -753,7 +753,7 @@ async fn probe_linux_and_windows_sdks(home : String) -> Array[SdkEntry] {
     } else {
       "optional Windows App SDK runtime cache not populated (required for ui_backend = \"winui3\")"
     },
-    install_hint: "Run `mbt-xtool sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license`",
+    install_hint: "Run `mx sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license`",
   })
 
   entries
@@ -842,9 +842,7 @@ pub fn format_sdks_text(entries : Array[SdkEntry]) -> String {
     }
   }
   let sb = StringBuilder()
-  sb.write_string(
-    "mbt-xtool sdk (\{installed_count}/\{entries.length()} installed)\n",
-  )
+  sb.write_string("mx sdk (\{installed_count}/\{entries.length()} installed)\n")
   for e in entries {
     let badge = if e.installed { "installed" } else { "missing  " }
     sb.write_string("  [\{badge}] \{e.id} (\{e.target})")

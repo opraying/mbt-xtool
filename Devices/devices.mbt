@@ -618,7 +618,7 @@ pub fn format_devices_text(devices : Array[DeviceInfo]) -> String {
     return "No devices found.\n"
   }
   let sb = StringBuilder()
-  sb.write_string("mbt-xtool devices (\{devices.length()})\n")
+  sb.write_string("mx devices (\{devices.length()})\n")
   for d in devices {
     let arch_part = if d.arch.length() > 0 {
       "\{d.platform}/\{d.arch}"

@@ -21,7 +21,7 @@ test "format_sdks_text and format_sdks_json" {
     },
   ]
   let text = @Sdk.format_sdks_text(entries)
-  assert_true(text.contains("mbt-xtool sdk (1/2 installed)"))
+  assert_true(text.contains("mx sdk (1/2 installed)"))
   assert_true(text.contains("[installed] apple-macos-sdk (macos) (15.0)"))
   assert_true(text.contains("[missing  ] windows-xwin"))
   assert_true(text.contains("hint: Run xwin splat"))
@@ -70,7 +70,7 @@ async test "list_sdks probes expected categories and emits valid JSON" {
   let json_out = @Sdk.format_sdks_json(entries)
   assert_true(@json.valid(json_out))
   let text_out = @Sdk.format_sdks_text(entries)
-  assert_true(text_out.contains("mbt-xtool sdk"))
+  assert_true(text_out.contains("mx sdk"))
 }
 
 ///|

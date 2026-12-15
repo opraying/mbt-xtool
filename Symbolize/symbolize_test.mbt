@@ -99,7 +99,7 @@ test "format_symbolized_text and format_symbolized_json produce structured outpu
     },
   ]
   let text = @Symbolize.format_symbolized_text(frames)
-  assert_true(text.contains("mbt-xtool symbolize (2 frames)"))
+  assert_true(text.contains("mx symbolize (2 frames)"))
   assert_true(
     text.contains("#0 0x0000000100004abc MyApp crash_inner (src/main.c:42)"),
   )

@@ -7,6 +7,7 @@ import {
   "opraying/xtool/Axml",
   "opraying/xtool/Build",
   "opraying/xtool/CoreFfi",
+  "opraying/xtool/Desktop",
   "opraying/xtool/Devices",
   "opraying/xtool/Doctor",
   "opraying/xtool/Holt",
