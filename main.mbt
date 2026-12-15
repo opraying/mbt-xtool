@@ -544,9 +544,43 @@ async fn cmd_pack(
   ) catch {
     err => log.fail("Load context failed: \{err}", code=2)
   }
-  let targets = parse_targets_csv(targets_raw, log)
   let summaries : Array[@Xtool.PackSummary] = []
   let outputs : Array[(String, String, String, String)] = []
+
+  if targets_raw.trim().to_owned().to_lower() == "macos-universal" {
+    log.info("pack", "packaging macos-universal (arm64 + x86_64)...")
+    let summary = ctx.pack_macos_universal(
+      format=format_override,
+      release~,
+      opt_size~,
+      strip_symbols~,
+      skip_codesign~,
+      quiet=log.json || log.quiet,
+    ) catch {
+      err => log.fail("\{err}")
+    }
+    summaries.push(summary)
+    if summary.sha256.is_empty() {
+      log.ok(
+        "packed",
+        "\{summary.target} (\{summary.format}) -> \{summary.artifact_path}",
+      )
+    } else {
+      log.ok(
+        "packed",
+        "\{summary.target} (\{summary.format}) -> \{summary.artifact_path} (sha256=\{summary.sha256})",
+      )
+    }
+    outputs.push(
+      (summary.target, summary.artifact_path, summary.slug, summary.bundle_id),
+    )
+    if log.json {
+      println(@Xtool.format_pack_summaries_json(summaries))
+    }
+    return outputs
+  }
+
+  let targets = parse_targets_csv(targets_raw, log)
 
   for target in targets {
     log.info("pack", "packaging \{@Shim.target_id(target)}...")

@@ -1089,9 +1089,11 @@ pub async fn XtoolContext::pack(
         fmt_override != "app" &&
         fmt_override != "macos-app" &&
         fmt_override != "dmg" &&
-        fmt_override != "macos-dmg" {
+        fmt_override != "macos-dmg" &&
+        fmt_override != "pkg" &&
+        fmt_override != "macos-pkg" {
         raise XtoolError(
-          "Unsupported macOS pack format '\{format}' (expected 'app' or 'dmg')",
+          "Unsupported macOS pack format '\{format}' (expected 'app', 'dmg', or 'pkg')",
         )
       }
       let extra_plist_keys : Map[String, String] = Map([])
@@ -1151,7 +1153,8 @@ pub async fn XtoolContext::pack(
           _ => ()
         }
       }
-      if format.trim().to_lower() == "dmg" {
+      if format.trim().to_lower() == "dmg" ||
+        format.trim().to_lower() == "macos-dmg" {
         @Pack.pack_macos_dmg(
           res.artifact_path,
           join_path(self.out_dir, tid),
@@ -1159,6 +1162,15 @@ pub async fn XtoolContext::pack(
           volume_name=self.manifest.app.name,
         ) catch {
           err => raise XtoolError("Pack macos dmg failed: \{err}")
+        }
+      } else if format.trim().to_lower() == "pkg" ||
+        format.trim().to_lower() == "macos-pkg" {
+        @Pack.pack_macos_pkg(
+          res.artifact_path,
+          join_path(self.out_dir, tid),
+          pkg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-\{tid}.pkg",
+        ) catch {
+          err => raise XtoolError("Pack macos pkg failed: \{err}")
         }
       } else {
         res
@@ -1246,9 +1258,11 @@ pub async fn XtoolContext::pack(
     AndroidArm64 | AndroidX86_64 => {
       if !fmt_override.is_empty() &&
         fmt_override != "apk" &&
-        fmt_override != "android-apk" {
+        fmt_override != "android-apk" &&
+        fmt_override != "aab" &&
+        fmt_override != "android-aab" {
         raise XtoolError(
-          "Unsupported Android pack format '\{format}' (expected 'apk')",
+          "Unsupported Android pack format '\{format}' (expected 'apk' or 'aab')",
         )
       }
       let abi = if target == AndroidArm64 { "arm64-v8a" } else { "x86_64" }
@@ -1306,12 +1320,24 @@ pub async fn XtoolContext::pack(
         icon_png~,
         assets_dir~,
       )
-      let res = @Pack.pack_android_apk(spec) catch {
-        err => {
-          @CoreFfi.fs_remove_all(android_host_stage) catch {
-            _ => ()
+      let is_aab = fmt_override == "aab" || fmt_override == "android-aab"
+      let res = if is_aab {
+        @Pack.pack_android_aab(spec) catch {
+          err => {
+            @CoreFfi.fs_remove_all(android_host_stage) catch {
+              _ => ()
+            }
+            raise XtoolError("Pack android AAB failed: \{err}")
           }
-          raise XtoolError("Pack android failed: \{err}")
+        }
+      } else {
+        @Pack.pack_android_apk(spec) catch {
+          err => {
+            @CoreFfi.fs_remove_all(android_host_stage) catch {
+              _ => ()
+            }
+            raise XtoolError("Pack android failed: \{err}")
+          }
         }
       }
       @CoreFfi.fs_remove_all(android_host_stage) catch {
@@ -1594,6 +1620,102 @@ pub async fn XtoolContext::devices() -> Array[@Devices.DeviceInfo] {
 /// Probes cross-compilation SDKs, sysroots, and stubs installed on the host.
 pub async fn XtoolContext::sdks() -> Array[@Sdk.SdkEntry] {
   @Sdk.list_sdks()
+}
+
+///|
+/// Builds both `macos-arm64` and `macos-x86_64`, merges them into a Universal
+/// `.app` bundle via `lipo -create`, re-signs, and optionally wraps as `.dmg`/`.pkg`.
+pub async fn XtoolContext::pack_macos_universal(
+  self : XtoolContext,
+  format~ : String = "app",
+  release~ : Bool = true,
+  opt_size~ : Bool = false,
+  strip_symbols~ : Bool? = None,
+  skip_codesign~ : Bool = false,
+  quiet~ : Bool = false,
+) -> PackSummary raise XtoolError {
+  let arm = self.pack(
+    MacosArm64,
+    format="app",
+    release~,
+    opt_size~,
+    strip_symbols~,
+    skip_codesign=true,
+    quiet~,
+  )
+  let x64 = self.pack(
+    MacosX86_64,
+    format="app",
+    release~,
+    opt_size~,
+    strip_symbols~,
+    skip_codesign=true,
+    quiet~,
+  )
+  let uni_dir = join_path(self.out_dir, "macos-universal")
+  @CoreFfi.fs_mkdir_all(uni_dir) catch {
+    err => raise XtoolError("mkdir '\{uni_dir}': \{err}")
+  }
+  let uni_app = join_path(uni_dir, "\{self.manifest.app.name}.app")
+  let merged = @Pack.merge_macos_universal(
+    arm.artifact_path,
+    x64.artifact_path,
+    uni_app,
+    self.manifest.app.slug,
+  ) catch {
+    err => raise XtoolError("merge macos-universal failed: \{err}")
+  }
+  if !skip_codesign {
+    let spec = @Sign.AppleSignSpec::new(
+      merged,
+      identity="adhoc",
+      identifier=Some(self.manifest.app.id),
+      hardened_runtime=self.manifest.apple.macos.hardened_runtime,
+    )
+    let _ = @Sign.sign_apple(spec) catch {
+      err => raise XtoolError("sign macos-universal failed: \{err}")
+    }
+  }
+  let fmt = format.trim().to_owned().to_lower()
+  let pout : @Pack.PackOutput = if fmt == "dmg" || fmt == "macos-dmg" {
+    @Pack.pack_macos_dmg(
+      merged,
+      uni_dir,
+      dmg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-macos-universal.dmg",
+      volume_name=self.manifest.app.name,
+    ) catch {
+      err => raise XtoolError("pack macos-universal dmg failed: \{err}")
+    }
+  } else if fmt == "pkg" || fmt == "macos-pkg" {
+    @Pack.pack_macos_pkg(
+      merged,
+      uni_dir,
+      pkg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-macos-universal.pkg",
+    ) catch {
+      err => raise XtoolError("pack macos-universal pkg failed: \{err}")
+    }
+  } else {
+    let bin = join_path(
+      join_path(merged, "Contents/MacOS"),
+      self.manifest.app.slug,
+    )
+    let sha = @CoreFfi.sha256_file(bin) catch { _ => "" }
+    {
+      artifact_path: merged,
+      format: "macos-universal-app",
+      sha256: sha,
+      extra_files: [],
+    }
+  }
+  {
+    target: "macos-universal",
+    format: pout.format,
+    artifact_path: pout.artifact_path,
+    target_dir: uni_dir,
+    sha256: pout.sha256,
+    slug: self.manifest.app.slug,
+    bundle_id: self.manifest.app.id,
+  }
 }
 
 ///|

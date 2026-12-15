@@ -369,7 +369,7 @@ fn build_cli_command() -> @argparse.Command {
           @argparse.OptionArg(
             "format",
             short='f',
-            about="Output package format (app, dmg, ipa, apk, deb, rpm, appimage, tar.gz, zip, msix, web)",
+            about="Output package format (app, dmg, pkg, ipa, apk, aab, deb, rpm, appimage, tar.gz, zip, msix, web)",
           ),
           @argparse.OptionArg(
             "project",

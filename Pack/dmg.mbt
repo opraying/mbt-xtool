@@ -147,3 +147,51 @@ pub fn merge_macos_universal(
   }
   out_app
 }
+
+///|
+/// Wraps a macOS `.app` bundle into a Mac App Store / installer `.pkg` using
+/// `/usr/bin/productbuild --component <App>.app /Applications <out>.pkg`.
+pub fn pack_macos_pkg(
+  app_bundle_path : String,
+  out_dir : String,
+  pkg_name~ : String = "",
+  installer_identity~ : String? = None,
+) -> PackOutput raise PackError {
+  if !(@CoreFfi.fs_is_file("/usr/bin/productbuild") catch { _ => false }) {
+    raise PackError(
+      "macOS .pkg creation requires /usr/bin/productbuild on a macOS host",
+    )
+  }
+  if !(@CoreFfi.fs_is_dir(app_bundle_path) catch { _ => false }) {
+    raise PackError("macOS .app bundle not found: '\{app_bundle_path}'")
+  }
+  let app_base = dmg_basename(app_bundle_path)
+  let stem = if app_base.has_suffix(".app") {
+    app_base.clamped_view(start=0, end=app_base.length() - 4).to_owned()
+  } else {
+    app_base
+  }
+  let out_file = if pkg_name.trim().is_empty() {
+    "\{stem}.pkg"
+  } else if pkg_name.has_suffix(".pkg") {
+    pkg_name
+  } else {
+    "\{pkg_name}.pkg"
+  }
+  @CoreFfi.fs_mkdir_all(out_dir) catch {
+    err => raise PackError("mkdir '\{out_dir}': \{err}")
+  }
+  let pkg_path = join_path(out_dir, out_file)
+  let _ = @CoreFfi.fs_remove_all(pkg_path) catch { _ => () }
+  let args : Array[String] = ["--component", app_bundle_path, "/Applications"]
+  if installer_identity is Some(id) && !id.is_empty() {
+    args.push("--sign")
+    args.push(id)
+  }
+  args.push(pkg_path)
+  run_checked("/usr/bin/productbuild", args) |> ignore
+  let sha256 = @CoreFfi.sha256_file(pkg_path) catch {
+    err => raise PackError("sha256 '\{pkg_path}': \{err}")
+  }
+  { artifact_path: pkg_path, format: "macos-pkg", sha256, extra_files: [], }
+}

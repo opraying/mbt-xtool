@@ -319,6 +319,87 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
   if lower.has_suffix(".apk") {
     return inspect_apk_file(clean)
   }
+  if lower.has_suffix(".aab") {
+    let parent = parent_dir_str(clean)
+    let tmp_dir = join_path(parent, ".mx-inspect-aab-tmp")
+    let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
+    @CoreFfi.fs_extract_zip(clean, tmp_dir) catch {
+      err => raise XtoolError("extract AAB '\{clean}': \{err}")
+    }
+    let has_cfg = @CoreFfi.fs_is_file(join_path(tmp_dir, "BundleConfig.pb")) catch {
+      _ => false
+    }
+    let has_native_pb = @CoreFfi.fs_is_file(
+      join_path(tmp_dir, "base/native.pb"),
+    ) catch {
+      _ => false
+    }
+    let has_manifest = @CoreFfi.fs_is_file(
+      join_path(tmp_dir, "base/manifest/AndroidManifest.xml"),
+    ) catch {
+      _ => false
+    }
+    let has_res_pb = @CoreFfi.fs_is_file(
+      join_path(tmp_dir, "base/resources.pb"),
+    ) catch {
+      _ => false
+    }
+    let has_dex = @CoreFfi.fs_is_file(
+      join_path(tmp_dir, "base/dex/classes.dex"),
+    ) catch {
+      _ => false
+    }
+    let abis : Array[String] = []
+    let lib_dir = join_path(tmp_dir, "base/lib")
+    if (@CoreFfi.fs_is_dir(lib_dir) catch { _ => false }) {
+      let entries = @CoreFfi.fs_list_dir(lib_dir) catch { _ => [] }
+      entries.sort()
+      for e in entries {
+        if (@CoreFfi.fs_is_dir(join_path(lib_dir, e)) catch { _ => false }) {
+          abis.push(e)
+        }
+      }
+    }
+    let mut jar_signed = false
+    let meta_inf = join_path(tmp_dir, "META-INF")
+    if (@CoreFfi.fs_is_dir(meta_inf) catch { _ => false }) {
+      let entries = @CoreFfi.fs_list_dir(meta_inf) catch { _ => [] }
+      for e in entries {
+        let u = e.to_upper()
+        if u.has_suffix(".RSA") || u.has_suffix(".EC") || u.has_suffix(".DSA") {
+          jar_signed = true
+          break
+        }
+      }
+    }
+    let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
+    let warnings : Array[String] = []
+    if !has_cfg {
+      warnings.push("Missing BundleConfig.pb")
+    }
+    if !has_manifest {
+      warnings.push("Missing base/manifest/AndroidManifest.xml")
+    }
+    if !jar_signed {
+      warnings.push("AAB is unsigned (Google Play requires JAR signing)")
+    }
+    let fields : Array[(String, String)] = [
+      ("bundle_config_pb", if has_cfg { "present" } else { "missing" }),
+      ("native_pb", if has_native_pb { "present" } else { "missing" }),
+      ("manifest_proto", if has_manifest { "present" } else { "missing" }),
+      ("resources_pb", if has_res_pb { "present" } else { "missing" }),
+      ("classes_dex", if has_dex { "present" } else { "missing" }),
+      ("native_abis", abis.join(", ")),
+      ("jar_signed", if jar_signed { "true" } else { "false" }),
+    ]
+    return {
+      path: clean,
+      kind: "aab",
+      ok: has_cfg && has_manifest,
+      fields,
+      warnings,
+    }
+  }
   let raw = @CoreFfi.fs_read_bytes(clean) catch {
     err => raise XtoolError("read '\{clean}': \{err}")
   }
@@ -452,7 +533,7 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
     _ => ()
   }
   raise XtoolError(
-    "Unrecognized artifact format for '\{clean}' (supported: .app, .apk, .plist/.entitlements, .desktop, .xml/.manifest, AXML, ELF, Mach-O)",
+    "Unrecognized artifact format for '\{clean}' (supported: .app, .apk, .aab, .mobileprovision, .plist/.entitlements, .desktop, .xml/.manifest, AXML, ELF, Mach-O)",
   )
 }
 

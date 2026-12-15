@@ -216,3 +216,82 @@ async test "render_entitlements_plist merges capabilities + iOS entries and holt
   )
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+test "inspect_artifact inspects AAB structure and JAR signature presence" {
+  let base = "scratchpad/xtool_aab_inspect_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all("\{base}/stage/base/manifest")
+  @CoreFfi.fs_mkdir_all("\{base}/stage/base/lib/arm64-v8a")
+  @CoreFfi.fs_mkdir_all("\{base}/stage/base/dex")
+  @CoreFfi.fs_mkdir_all("\{base}/stage/META-INF")
+  @CoreFfi.fs_write_bytes(
+    "\{base}/stage/BundleConfig.pb",
+    @Pack.encode_bundle_config_pb(),
+  )
+  @CoreFfi.fs_write_bytes(
+    "\{base}/stage/base/native.pb",
+    @Pack.encode_native_pb(["arm64-v8a"]),
+  )
+  @CoreFfi.fs_write_bytes(
+    "\{base}/stage/base/manifest/AndroidManifest.xml",
+    b"\x0a\x04manifest",
+  )
+  @CoreFfi.fs_write_bytes("\{base}/stage/base/resources.pb", b"\x0a\x00")
+  @CoreFfi.fs_write_bytes("\{base}/stage/base/dex/classes.dex", b"dex\n035\x00")
+  @CoreFfi.fs_write_bytes(
+    "\{base}/stage/base/lib/arm64-v8a/libdemo.so",
+    b"\x7fELF",
+  )
+  @CoreFfi.fs_write_bytes("\{base}/stage/META-INF/CERT.RSA", b"SIG")
+
+  let aab_path = "\{base}/demo.aab"
+  let entries : Array[Json] = [
+    Json::object({
+      "archive_path": Json::string("BundleConfig.pb"),
+      "src_path": Json::string("\{base}/stage/BundleConfig.pb"),
+    }),
+    Json::object({
+      "archive_path": Json::string("base/native.pb"),
+      "src_path": Json::string("\{base}/stage/base/native.pb"),
+    }),
+    Json::object({
+      "archive_path": Json::string("base/manifest/AndroidManifest.xml"),
+      "src_path": Json::string(
+        "\{base}/stage/base/manifest/AndroidManifest.xml",
+      ),
+    }),
+    Json::object({
+      "archive_path": Json::string("base/resources.pb"),
+      "src_path": Json::string("\{base}/stage/base/resources.pb"),
+    }),
+    Json::object({
+      "archive_path": Json::string("base/dex/classes.dex"),
+      "src_path": Json::string("\{base}/stage/base/dex/classes.dex"),
+    }),
+    Json::object({
+      "archive_path": Json::string("base/lib/arm64-v8a/libdemo.so"),
+      "src_path": Json::string("\{base}/stage/base/lib/arm64-v8a/libdemo.so"),
+    }),
+    Json::object({
+      "archive_path": Json::string("META-INF/CERT.RSA"),
+      "src_path": Json::string("\{base}/stage/META-INF/CERT.RSA"),
+    }),
+  ]
+  let _ = @CoreFfi.zip_pack(
+    Json::object({
+      "out_path": Json::string(aab_path),
+      "entries": Json::array(entries),
+    }).stringify(),
+  )
+
+  let rep = @Xtool.inspect_artifact(aab_path)
+  assert_eq(rep.kind, "aab")
+  assert_true(rep.ok)
+  assert_true(rep.warnings.is_empty())
+  let rendered = rep.to_text()
+  assert_true(rendered.contains("bundle_config"))
+  assert_true(rendered.contains("arm64-v8a"))
+  assert_true(rendered.contains("jar_signed"))
+  @CoreFfi.fs_remove_all(base)
+}

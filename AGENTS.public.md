@@ -6,16 +6,16 @@
 
 ## Packages
 
-- `opraying/xtool` (`native`): `mx` CLI entrypoint and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatch.
-- `opraying/xtool/Xtool` (`native`): Programmatic MoonBit facade (`version()`, `XtoolContext::load`, `build`, `pack`, `check`, `sign_apple`, `inject_holt`, `doctor`, `devices`, `sdks`, `symbolize`, `generate_cap_scope`).
+- `opraying/xtool` (`native`): `mx` CLI entrypoint (`moonbitlang/core/argparse` + `stderr` logger) and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatch.
+- `opraying/xtool/Xtool` (`native`): Programmatic MoonBit facade (`version()`, `XtoolContext::load`, `build`, `pack`, `pack_macos_universal`, `check`, `inspect_artifact`, `sign_apple`, `notarize_apple`, `sign_windows`, `inject_holt`, `doctor`, `devices`, `sdks`, `symbolize`, `generate_cap_scope`).
 - `opraying/xtool/Xml` (`native`): Standalone pure-MoonBit W3C XML 1.0 parser, typed DOM AST & deterministic serializer.
-- `opraying/xtool/Plist` (`native`): Standalone pure-MoonBit Apple XML & Binary (`bplist00`) Property List parser, typed `PlistValue` AST, deep-merge & serializer.
+- `opraying/xtool/Plist` (`native`): Standalone pure-MoonBit Apple XML & Binary (`bplist00`) Property List parser, `.mobileprovision` CMS parser, typed `PlistValue` AST, deep-merge & serializer.
 - `opraying/xtool/Axml` (`native`): Standalone pure-MoonBit Android Binary XML (`AXML`) & `resources.arsc` parser, encoder, and APK manifest inspector.
 - `opraying/xtool/Desktop` (`native`): Standalone pure-MoonBit freedesktop.org `.desktop` entry parser, AST & deterministic serializer.
-- `opraying/xtool/Manifest` (`native`): Strict `mbt-app.toml` parser, capability scope mapping, and `cap-gen`.
-- `opraying/xtool/Build` & `opraying/xtool/Shim` (`native`): `MOON_WORK` integration, per-triple `_build/xtool/<triple>` isolation, unified `MOON_CC`/`ar` shim, and inner `ccache`.
-- `opraying/xtool/Pack` (`native`): Zero-Docker packagers for `.app`/`.ipa`, 16 KiB-aligned `.apk`, `.deb`/`.rpm`/`.AppImage`/`.tar.gz`, `.zip`/Deflate `.msix` (including WinUI 3 `self-contained`, `framework`, and `framework-bootstrap` layouts), `web`, and app icon generation.
-- `opraying/xtool/Sign` (`native`): Cross-platform Apple Mach-O/`.app` signing (`apple-codesign`) and Android `apksigner`.
+- `opraying/xtool/Manifest` (`native`): Strict `mbt-app.toml` parser, `[variant.<name>]` overlays, `[app].channel`, capability scope mapping, and `cap-gen`.
+- `opraying/xtool/Build` & `opraying/xtool/Shim` (`native`): `MOON_WORK` integration, per-triple `_build/xtool/<triple>` isolation, unified `MOON_CC`/`ar` shim, reproducible Release flags, and inner `ccache`.
+- `opraying/xtool/Pack` (`native`): Zero-Docker packagers for `.app`/`.dmg`/`.pkg`/`macos-universal`/`.ipa`, 16 KiB-aligned `.apk` & zero-Gradle `.aab`, `.deb`/`.rpm`/`.AppImage`/`.tar.gz`, `.zip`/Deflate `.msix` (including WinUI 3 `self-contained`, `framework`, and `framework-bootstrap` layouts), `web`, and app icon generation.
+- `opraying/xtool/Sign` (`native`): Cross-platform Apple inside-out Mach-O/`.app` signing (`apple-codesign`), Apple `notarytool` notarization, Windows Authenticode (`signtool`/`osslsigncode`/HSM + TSA failover), and Android `apksigner`/`jarsigner`.
 - `opraying/xtool/Holt` (`native`): `HOLTHBC1` 16 KiB trailer codec and prebuilt shell injector.
 - `opraying/xtool/Sdk`, `opraying/xtool/Devices`, `opraying/xtool/Doctor`, `opraying/xtool/Dev`, `opraying/xtool/Symbolize` (`native`): SDK acquisition (`winappsdk`, `xwin`, `Xcode.xip`, Linux stubs), device discovery, host diagnostics, watch loop, and symbolization.
 - `opraying/xtool/CoreFfi` (`native`): Safe C11 FFI bindings over the `xtool_core` static archive.

@@ -4,15 +4,25 @@ A unified, cross-platform native build, packaging, signing, and deployment toolc
 
 Inspired by [`xtool-org/xtool`](https://github.com/xtool-org/xtool) and extended to cover **macOS, iOS, Android, Linux (GTK4), Windows (WinUI 3), and Web/Wasm** from any desktop host without generating Xcode or Gradle project boilerplate.
 
+## Installation
+
+```bash
+# macOS / Linux (SHA-256 verified GitHub Release installer)
+curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | sh
+
+# Windows PowerShell
+irm https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.ps1 | iex
+```
+
 ## Commands
 
 ```bash
-# Inspect host toolchains, SDK readiness, and connected devices
+# Inspect host toolchains, 9-target BUILD/PACK/RUN readiness matrix, and connected devices
 mx doctor [--target <triple>] [--json]
 mx devices [--json]
 
-# Pre-flight & post-pack audit, plus universal artifact/config inspection & plist conversion
-mx check [--manifest <mbt-app.toml>] [--out <dist_dir>] [--target <triple>] [--json]
+# Pre-flight & post-pack audit (incl. store channel compliance), plus universal artifact inspection
+mx check [--manifest <mbt-app.toml>] [--variant <name>] [--out <dist_dir>] [--target <triple>] [--json]
 mx inspect <path> [--to-xml <out> | --to-binary <out>] [--json]
 
 # Inspect or install cross-platform SDKs/sysroots
@@ -25,15 +35,20 @@ mx sdk extract-xcode <Xcode.xip> [--slim|--full]
 # Scaffold a new cross-platform MoonBit app with mbt-app.toml
 mx new <dir> [--name <Name>] [--id <com.example.app>]
 
-# Cross-compile, pack, sign, inject, watch, symbolize & generate capability scopes
-mx build -t <target[,target...]> [--release] [--size] [--json]
-mx pack -t <target[,target...]> [--format <fmt>] [--release] [--size] [--json]
+# Cross-compile, pack (.app/.dmg/.pkg/macos-universal, .ipa, .apk/.aab, .deb/.rpm/.AppImage/.tar.gz, .zip/.msix, web)
+mx build -t <target[,target...]> [--variant <name>] [--release] [--size] [--json]
+mx pack -t <target[,target...]> [-f <fmt>] [--variant <name>] [--release] [--size] [--json]
+mx pack -t macos-universal [-f app|dmg|pkg] [--release] [--json]
+
+# Sign, notarize (Apple), Authenticode-sign (Windows), inject Holt shell, watch, run, symbolize & cap-gen
+mx sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
+mx sign <artifact> --notarize [--keychain-profile <p> | --apple-id <id> --team-id <t>]
+mx sign <artifact> --win [--win-pfx <file> | --win-sha1 <hash>]
 mx inject --shell <bin> --target <macos|ios|linux|windows|android> --name <N> --id <ID> --boot <boot.json> [--jsbundle <file>] [--addon <src:name>] [--embed-trailer] [--winappsdk-dir <dir>] [--winappsdk-mode self-contained|framework|framework-bootstrap] [--winappsdk-profile ui|full] [--json]
 mx dev -t <target> [--poll-ms <ms>] [--once]
-mx sign <artifact> [--verify] [--p12 <file>] [--entitlements <plist>]
-mx run -t <target> [-d <device_id>] [--release] [-- <app-args...>]
+mx run -t <target> [-d <device_id>] [--variant <name>] [--release] [-- <app-args...>]
 mx symbolize <crash.log> --binary <path> [--json]
-mx cap-gen [--manifest <mbt-app.toml>] [--out <caps_gen.mbt>]
+mx cap-gen [--manifest <mbt-app.toml>] [--variant <name>] [--out <caps_gen.mbt>]
 mx version
 ```
 
@@ -41,7 +56,7 @@ For full per-host × per-target build, pack, sign, and deploy support details an
 
 ## Library Usage (`opraying/xtool/*`)
 
-Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly (`XtoolContext::load`, `build`, `pack`, `check`, `generate_cap_scope`, `doctor`, `devices`, `sdks`, `sign_apple`, `symbolize`) as well as the standalone config format packages `opraying/xtool/Xml` (W3C XML 1.0), `opraying/xtool/Plist` (XML + Apple binary `bplist00`), `opraying/xtool/Axml` (Android binary `AndroidManifest.xml` & `resources.arsc`), and `opraying/xtool/Desktop`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mx` via its `--json` CLI flags.
+Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly (`XtoolContext::load`, `build`, `pack`, `pack_macos_universal`, `check`, `inspect_artifact`, `generate_cap_scope`, `doctor`, `devices`, `sdks`, `sign_apple`, `notarize_apple`, `sign_windows`, `symbolize`) as well as the standalone config format packages `opraying/xtool/Xml` (W3C XML 1.0), `opraying/xtool/Plist` (XML + Apple binary `bplist00` + `.mobileprovision` CMS), `opraying/xtool/Axml` (Android binary `AndroidManifest.xml` & `resources.arsc`), and `opraying/xtool/Desktop`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mx` via its `--json` CLI flags (diagnostics always write to `stderr`, keeping `stdout` clean for machine output).
 
 ## Development
 
