@@ -202,7 +202,7 @@ fn resolve_project_and_manifest(
     } else {
       join_path(cwd, project_arg)
     }
-    (proj, join_path(proj, "mbt-app.toml"))
+    (proj, join_path(proj, "mx.toml"))
   }
 }
 
@@ -419,12 +419,8 @@ async fn cmd_new(m : @argparse.Matches, log : CliLogger) -> Unit {
   ) catch {
     err => log.fail("write .gitignore: \{err}")
   }
-  @fs.write_text(
-    join_path(dir, "mbt-app.toml"),
-    toml,
-    create_mode=CreateOrTruncate,
-  ) catch {
-    err => log.fail("write mbt-app.toml: \{err}")
+  @fs.write_text(join_path(dir, "mx.toml"), toml, create_mode=CreateOrTruncate) catch {
+    err => log.fail("write mx.toml: \{err}")
   }
   if log.json {
     println(

@@ -14,7 +14,7 @@ test "scan_watch_snapshot ignores build dirs and diff_snapshots detects add/modi
   @CoreFfi.fs_mkdir_all("\{base}/.cache")
   @CoreFfi.fs_mkdir_all("\{base}/scratchpad")
 
-  @CoreFfi.fs_write_text("\{base}/mbt-app.toml", "schema_version = 1\n")
+  @CoreFfi.fs_write_text("\{base}/mx.toml", "schema_version = 1\n")
   @CoreFfi.fs_write_text("\{base}/src/main.mbt", "fn main { () }\n")
   @CoreFfi.fs_write_text("\{base}/guest/index.ts", "export const x = 1\n")
   // Ignored dirs
@@ -30,20 +30,20 @@ test "scan_watch_snapshot ignores build dirs and diff_snapshots detects add/modi
 
   let snap1 = @Dev.scan_watch_snapshot(base)
   assert_eq(snap1.files.length(), 3)
-  assert_true(snap1.files.get("mbt-app.toml") is Some(_))
+  assert_true(snap1.files.get("mx.toml") is Some(_))
   assert_true(snap1.files.get("src/main.mbt") is Some(_))
   assert_true(snap1.files.get("guest/index.ts") is Some(_))
   assert_eq(@Dev.diff_snapshots(snap1, snap1), [])
   assert_eq(@Dev.WatchSnapshot::from_json(snap1.to_json()), Some(snap1))
 
-  // Modify guest/index.ts, add src/helper.mbt, remove mbt-app.toml
+  // Modify guest/index.ts, add src/helper.mbt, remove mx.toml
   @CoreFfi.fs_write_text("\{base}/guest/index.ts", "export const x = 2\n")
   @CoreFfi.fs_write_text("\{base}/src/helper.mbt", "fn helper() -> Int { 1 }\n")
-  @CoreFfi.fs_remove_all("\{base}/mbt-app.toml")
+  @CoreFfi.fs_remove_all("\{base}/mx.toml")
 
   let snap2 = @Dev.scan_watch_snapshot(base)
   let diff = @Dev.diff_snapshots(snap1, snap2)
-  assert_eq(diff, ["guest/index.ts", "mbt-app.toml", "src/helper.mbt"])
+  assert_eq(diff, ["guest/index.ts", "mx.toml", "src/helper.mbt"])
 
   @CoreFfi.fs_remove_all(base)
 }
@@ -53,7 +53,7 @@ test "classify_change handles all four DevChangeKind variants" {
   assert_eq(@Dev.classify_change([]), @Dev.DevChangeKind::NoChange)
 
   assert_eq(
-    @Dev.classify_change(["mbt-app.toml"]),
+    @Dev.classify_change(["mx.toml"]),
     @Dev.DevChangeKind::ManifestChanged,
   )
   assert_eq(

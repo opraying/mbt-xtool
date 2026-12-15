@@ -102,12 +102,12 @@ fn build_cli_command() -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mbt-app.toml",
+            about="Project directory containing mx.toml",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mbt-app.toml",
+            about="Explicit path to mx.toml",
           ),
           @argparse.OptionArg(
             "out",
@@ -116,7 +116,7 @@ fn build_cli_command() -> @argparse.Command {
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply named [variant.<name>] overlay from mbt-app.toml",
+            about="Apply named [variant.<name>] overlay from mx.toml",
           ),
         ],
       ),
@@ -291,7 +291,7 @@ fn build_cli_command() -> @argparse.Command {
       ),
       @argparse.Command(
         "new",
-        about="Scaffold a new cross-platform MoonBit app with mbt-app.toml",
+        about="Scaffold a new cross-platform MoonBit app with mx.toml",
         options=[
           @argparse.OptionArg("name", about="Display name of the application"),
           @argparse.OptionArg("slug", about="URL/binary-safe executable slug"),
@@ -328,16 +328,16 @@ fn build_cli_command() -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mbt-app.toml",
+            about="Project directory containing mx.toml",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mbt-app.toml",
+            about="Explicit path to mx.toml",
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply named [variant.<name>] overlay from mbt-app.toml",
+            about="Apply named [variant.<name>] overlay from mx.toml",
           ),
           @argparse.OptionArg(
             "stub-lib",
@@ -394,12 +394,12 @@ fn build_cli_command() -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mbt-app.toml",
+            about="Project directory containing mx.toml",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mbt-app.toml",
+            about="Explicit path to mx.toml",
           ),
           @argparse.OptionArg(
             "out",
@@ -408,7 +408,7 @@ fn build_cli_command() -> @argparse.Command {
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply named [variant.<name>] overlay from mbt-app.toml",
+            about="Apply named [variant.<name>] overlay from mx.toml",
           ),
           @argparse.OptionArg(
             "stub-lib",
@@ -519,16 +519,16 @@ fn build_cli_command() -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mbt-app.toml",
+            about="Project directory containing mx.toml",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mbt-app.toml",
+            about="Explicit path to mx.toml",
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply a [variant.<name>] overlay from mbt-app.toml",
+            about="Apply a [variant.<name>] overlay from mx.toml",
           ),
           @argparse.OptionArg(
             "poll-ms",
@@ -682,12 +682,12 @@ fn build_cli_command() -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mbt-app.toml",
+            about="Project directory containing mx.toml",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mbt-app.toml",
+            about="Explicit path to mx.toml",
           ),
           @argparse.OptionArg(
             "out",
@@ -696,7 +696,7 @@ fn build_cli_command() -> @argparse.Command {
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply named [variant.<name>] overlay from mbt-app.toml",
+            about="Apply named [variant.<name>] overlay from mx.toml",
           ),
           @argparse.OptionArg(
             "stub-lib",
@@ -738,12 +738,12 @@ fn build_cli_command() -> @argparse.Command {
       ),
       @argparse.Command(
         "cap-gen",
-        about="Generate opraying/caps SessionScope MoonBit allowlist from mbt-app.toml",
+        about="Generate opraying/caps SessionScope MoonBit allowlist from mx.toml",
         options=[
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Path to mbt-app.toml (default: ./mbt-app.toml)",
+            about="Path to mx.toml (default: ./mx.toml)",
           ),
           @argparse.OptionArg(
             "out",

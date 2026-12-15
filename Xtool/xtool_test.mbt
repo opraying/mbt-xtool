@@ -23,12 +23,12 @@ async test "XtoolContext::load parses manifest and generate_cap_scope emits capa
     #|[capabilities.reasons]
     #|camera = "Capture test frames"
     #|
-  let manifest_file = "\{base}/mbt-app.toml"
+  let manifest_file = "\{base}/mx.toml"
   @CoreFfi.fs_write_text(manifest_file, toml)
 
   let ctx = @Xtool.XtoolContext::load(project_dir=base)
   assert_true(ctx.project_dir.has_suffix(base))
-  assert_true(ctx.manifest_path.has_suffix("\{base}/mbt-app.toml"))
+  assert_true(ctx.manifest_path.has_suffix("\{base}/mx.toml"))
   assert_true(ctx.out_dir.has_suffix("\{base}/dist"))
   assert_eq(ctx.manifest.app.name, "Facade Demo")
   assert_eq(ctx.manifest.app.slug, "facade-demo")
@@ -217,7 +217,7 @@ async test "render_entitlements_plist merges capabilities + iOS entries and holt
     #|guest = "guest/index.hbc"
     #|shell_prebuilt = "shells/holt-shell"
     #|
-  @CoreFfi.fs_write_text("\{base}/mbt-app.toml", toml)
+  @CoreFfi.fs_write_text("\{base}/mx.toml", toml)
   let ctx = @Xtool.XtoolContext::load(project_dir=base)
   let summary = ctx.pack(@Shim.TargetTriple::MacosArm64, skip_codesign=true)
   assert_eq(summary.format, "macos-app")
@@ -333,7 +333,7 @@ async test "XtoolContext::check runs store compliance via [entry].default fallba
     #|[android]
     #|target_sdk = 33
     #|
-  @CoreFfi.fs_write_text("\{base}/mbt-app.toml", toml)
+  @CoreFfi.fs_write_text("\{base}/mx.toml", toml)
   let ctx = @Xtool.XtoolContext::load(project_dir=base)
   let rep = ctx.check()
   assert_true(rep.error_count() >= 2)

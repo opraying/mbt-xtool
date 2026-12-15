@@ -1,5 +1,5 @@
 ///|
-/// `mbt-app.toml` v1 schema data model, strict validator, and helpers.
+/// `mx.toml` v1 schema data model, strict validator, and helpers.
 
 ///|
 #derive(Debug, Eq)
@@ -124,7 +124,7 @@ pub(all) struct WebSection {
 ///|
 
 ///|
-/// Build variant overrides declared under `[variant.<name>]` in `mbt-app.toml`.
+/// Build variant overrides declared under `[variant.<name>]` in `mx.toml`.
 #derive(Debug, Eq)
 pub(all) struct VariantConfig {
   id_suffix : String

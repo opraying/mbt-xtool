@@ -58,7 +58,7 @@ test "toml parser handles comments, escapes, multiline arrays, inline tables, an
 }
 
 ///|
-test "parse full native mbt-app.toml and resolve entry packages" {
+test "parse full native mx.toml and resolve entry packages" {
   let toml =
     #|schema_version = 1
     #|

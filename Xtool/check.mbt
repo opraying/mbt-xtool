@@ -223,7 +223,7 @@ fn check_apple_bundle_artifact(
         severity: "error",
         category,
         message: "Packaged Info.plist at '\{plist_path}' is missing CFBundleExecutable",
-        hint: "Check [app].slug in mbt-app.toml",
+        hint: "Check [app].slug in mx.toml",
       })
       return
     }
@@ -350,7 +350,7 @@ pub fn XtoolContext::check(
         severity: "error",
         category: "store",
         message: "iOS App Store builds require [app].icon (1024x1024 PNG)",
-        hint: "Set [app].icon in mbt-app.toml before submitting to App Store Connect",
+        hint: "Set [app].icon in mx.toml before submitting to App Store Connect",
       })
     }
     if self.manifest.apple.ios.info_plist.get("NSAppTransportSecurity")
@@ -393,7 +393,7 @@ pub fn XtoolContext::check(
         severity: "error",
         category: "capabilities",
         message: "Capability mapping failed: \{err}",
-        hint: "Fix [capabilities] in mbt-app.toml",
+        hint: "Fix [capabilities] in mx.toml",
       })
       return { findings, }
     }
@@ -484,7 +484,7 @@ pub fn XtoolContext::check(
         severity: "error",
         category: "ios",
         message: "iOS entry '\{ios_pkg}' registers UISceneDelegate '\{detected[0]}', but [apple.ios].scene_delegate is unset (app will launch to a black screen on iOS 13+)",
-        hint: "Add `scene_delegate = \"\{detected[0]}\"` under [apple.ios] in mbt-app.toml",
+        hint: "Add `scene_delegate = \"\{detected[0]}\"` under [apple.ios] in mx.toml",
       })
     } else if !cfg_sd.is_empty() &&
       !detected.is_empty() &&
@@ -561,7 +561,7 @@ pub fn XtoolContext::check(
           severity: "error",
           category: "ios",
           message: "apple.ios.mobileprovision file not found: '\{prov_cfg}'",
-          hint: "Check [apple.ios].mobileprovision path in mbt-app.toml",
+          hint: "Check [apple.ios].mobileprovision path in mx.toml",
         })
       } else {
         match
@@ -819,7 +819,7 @@ pub fn XtoolContext::check(
                       severity: "error",
                       category: "android",
                       message: "APK '\{f}' AXML package '\{sum.package_id}' does not match expected '\{expected_pkg}'",
-                      hint: "Check [android].application_id in mbt-app.toml",
+                      hint: "Check [android].application_id in mx.toml",
                     })
                   }
                   if !sum.has_main_launcher {

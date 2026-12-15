@@ -240,7 +240,7 @@ async fn resolve_default_xtool_exe() -> String noraise {
 }
 
 ///|
-/// Loads `mbt-app.toml` and initializes an `XtoolContext` for `project_dir`.
+/// Loads `mx.toml` and initializes an `XtoolContext` for `project_dir`.
 pub async fn XtoolContext::load(
   project_dir~ : String,
   manifest_path~ : String = "",
@@ -259,7 +259,7 @@ pub async fn XtoolContext::load(
   }
 
   let resolved_manifest = if manifest_path.trim().is_empty() {
-    join_path(abs_proj, "mbt-app.toml")
+    join_path(abs_proj, "mx.toml")
   } else if is_abs_path(manifest_path) {
     manifest_path
   } else {

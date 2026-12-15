@@ -22,7 +22,7 @@ mx doctor [--target <triple>] [--json]
 mx devices [--json]
 
 # Pre-flight & post-pack audit (incl. store channel compliance), plus universal artifact inspection
-mx check [--manifest <mbt-app.toml>] [--variant <name>] [--out <dist_dir>] [--target <triple>] [--json]
+mx check [--manifest <mx.toml>] [--variant <name>] [--out <dist_dir>] [--target <triple>] [--json]
 mx inspect <path> [--to-xml <out> | --to-binary <out>] [--json]
 
 # Inspect or install cross-platform SDKs/sysroots
@@ -33,7 +33,7 @@ mx sdk install windows --accept-ms-license [--arch x86_64]
 mx sdk install winappsdk [--version 1.8] [--arch x64|arm64] --accept-ms-license
 mx sdk extract-xcode <Xcode.xip> [--slim|--full]
 
-# Scaffold a new cross-platform MoonBit app with mbt-app.toml
+# Scaffold a new cross-platform MoonBit app with mx.toml
 mx new <dir> [--name <Name>] [--id <com.example.app>]
 
 # Cross-compile, pack (.app/.dmg/.pkg/macos-universal, .ipa, .apk/.aab/android-universal, .deb/.rpm/.AppImage/.tar.gz, .zip/.msix, web)
@@ -51,7 +51,7 @@ mx inject --shell <bin> --target <macos|ios|linux-arm64|windows-arm64|android-ar
 mx dev -t <target> [-d <device_id>] [--variant <name>] [--poll-ms <ms>] [--no-run] [--once]
 mx run -t <target> [-d <device_id>] [--variant <name>] [--release] [-- <app-args...>]
 mx symbolize <crash.log> --binary <path> [--json]
-mx cap-gen [--manifest <mbt-app.toml>] [--variant <name>] [--out <caps_gen.mbt>]
+mx cap-gen [--manifest <mx.toml>] [--variant <name>] [--out <caps_gen.mbt>]
 mx version
 ```
 
