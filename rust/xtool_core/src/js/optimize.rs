@@ -44,6 +44,7 @@ use string_wizard::{Hires, MagicString, SourceMapOptions};
 use super::ctor_factory;
 use super::icf;
 use super::inline_fns;
+use super::loop_canon;
 use super::lower_esm::{self, Edit};
 use super::private_props;
 
@@ -100,6 +101,7 @@ pub struct JsPassOptions {
     pub ctor_to_factory: Option<bool>,
     pub const_pool_dedup: Option<bool>,
     pub inline_fns: Option<bool>,
+    pub loop_canon: Option<bool>,
     pub bigint_const_hoist: Option<bool>,
     pub lower_esm_script: Option<bool>,
     pub minify: Option<bool>,
@@ -121,10 +123,13 @@ pub struct ResolvedPasses {
     pub ctor_to_factory: bool,
     pub const_pool_dedup: bool,
     pub inline_fns: bool,
+    pub loop_canon: bool,
+    pub alias_builtins: bool,
     pub bigint_const_hoist: bool,
     pub lower_esm_script: bool,
     pub minify: bool,
     pub mangle_internal_props: bool,
+    pub extra_mangle_props: Vec<String>,
     pub sourcemap: bool,
 }
 
@@ -147,10 +152,13 @@ impl ResolvedPasses {
                 ctor_to_factory: release,
                 const_pool_dedup: release,
                 inline_fns: release,
+                loop_canon: release,
+                alias_builtins: release,
                 bigint_const_hoist: true,
                 lower_esm_script: true,
                 minify: release,
                 mangle_internal_props: release,
+                extra_mangle_props: Vec::new(),
                 sourcemap: false,
             },
             JsRuntime::Tsn => Self {
@@ -165,10 +173,13 @@ impl ResolvedPasses {
                 ctor_to_factory: false,
                 const_pool_dedup: false,
                 inline_fns: false,
+                loop_canon: false,
+                alias_builtins: false,
                 bigint_const_hoist: false,
                 lower_esm_script: false,
                 minify: false,
                 mangle_internal_props: false,
+                extra_mangle_props: Vec::new(),
                 sourcemap: false,
             },
             JsRuntime::Web | JsRuntime::Workerd | JsRuntime::Node | JsRuntime::Bun => Self {
@@ -183,10 +194,13 @@ impl ResolvedPasses {
                 ctor_to_factory: release,
                 const_pool_dedup: release,
                 inline_fns: release,
+                loop_canon: release,
+                alias_builtins: release,
                 bigint_const_hoist: false,
                 lower_esm_script: false,
                 minify: release,
                 mangle_internal_props: release,
+                extra_mangle_props: Vec::new(),
                 sourcemap: false,
             },
         };
@@ -223,6 +237,9 @@ impl ResolvedPasses {
             }
             if let Some(v) = ov.inline_fns {
                 passes.inline_fns = v;
+            }
+            if let Some(v) = ov.loop_canon {
+                passes.loop_canon = v;
             }
             if let Some(v) = ov.bigint_const_hoist {
                 passes.bigint_const_hoist = v;
@@ -263,6 +280,10 @@ pub struct OptimizeStats {
     pub consts_deduped: usize,
     pub fns_inlined: usize,
     pub calls_inlined: usize,
+    pub loops_canonicalized: usize,
+    pub ssa_ifs_collapsed: usize,
+    pub redundant_or0_stripped: usize,
+    pub builtins_aliased: usize,
     pub bigint_consts_hoisted: usize,
     pub esm_lowered: bool,
     pub minified: bool,
@@ -283,6 +304,10 @@ impl OptimizeStats {
         self.consts_deduped += other.consts_deduped;
         self.fns_inlined += other.fns_inlined;
         self.calls_inlined += other.calls_inlined;
+        self.loops_canonicalized += other.loops_canonicalized;
+        self.ssa_ifs_collapsed += other.ssa_ifs_collapsed;
+        self.redundant_or0_stripped += other.redundant_or0_stripped;
+        self.builtins_aliased += other.builtins_aliased;
         self.bigint_consts_hoisted += other.bigint_consts_hoisted;
         self.esm_lowered = self.esm_lowered || other.esm_lowered;
         self.minified = self.minified || other.minified;
@@ -294,6 +319,7 @@ pub struct OptimizedOutput {
     pub code: String,
     pub map: Option<String>,
     pub stats: OptimizeStats,
+    pub safe_core_fields: Vec<String>,
 }
 
 fn source_type_for(filename: &str) -> SourceType {
@@ -1112,12 +1138,23 @@ fn run_bigint_const_hoist(source: &str, filename: &str, stats: &mut OptimizeStat
 
 const MOONBIT_INTERNAL_PROP_PATTERN: &str = r"^(?:\$tag|capacity_mask|method_table|method_\d+)$";
 
+fn build_internal_prop_pattern(extra_core_fields: &[String]) -> String {
+    if extra_core_fields.is_empty() {
+        return MOONBIT_INTERNAL_PROP_PATTERN.to_owned();
+    }
+    format!(
+        r"^(?:\$tag|capacity_mask|method_table|method_\d+|{})$",
+        extra_core_fields.join("|")
+    )
+}
+
 fn run_oxc_minify(
     source: &str,
     filename: &str,
     emit_sourcemap: bool,
     mangle_top_level: bool,
     mangle_internal_props: bool,
+    extra_core_fields: &[String],
 ) -> Result<(String, Option<String>), String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type_for(filename)).parse();
@@ -1126,8 +1163,9 @@ fn run_oxc_minify(
     }
     let mut program = parsed.program;
     let mangle_properties = if mangle_internal_props {
+        let pattern = build_internal_prop_pattern(extra_core_fields);
         Some(
-            ManglePropertiesOptions::from_pattern(MOONBIT_INTERNAL_PROP_PATTERN)
+            ManglePropertiesOptions::from_pattern(&pattern)
                 .map_err(|e| format!("js minify property pattern error: {e}"))?,
         )
     } else {
@@ -1223,11 +1261,17 @@ pub fn optimize_source(
     }
 
     // Sub-pass B3: whole-program provably-private MoonBit struct property mangling
+    let mut safe_core_fields: Vec<String> = passes.extra_mangle_props.clone();
     if passes.private_props {
-        let (mangled, count) =
+        let (mangled, count, core_fields) =
             private_props::mangle_private_struct_props(&current, filename, source_type_for(filename))?;
         current = mangled;
         stats.private_props_mangled += count;
+        for f in core_fields {
+            if !safe_core_fields.contains(&f) {
+                safe_core_fields.push(f);
+            }
+        }
     }
 
     // Sub-pass B4: constructor -> own-$tag object-literal factory lowering
@@ -1239,7 +1283,7 @@ pub fn optimize_source(
         stats.new_calls_dropped += cf_stats.new_calls_dropped;
     }
 
-    // Sub-pass B5: immutable top-level constant pool deduplication
+    // Sub-pass B5: immutable top-level constant pool deduplication + primitive reduce_vars
     if passes.const_pool_dedup {
         let (deduped, count) =
             ctor_factory::run_const_pool_dedup(&current, filename, source_type_for(filename))?;
@@ -1254,6 +1298,22 @@ pub fn optimize_source(
         current = inlined;
         stats.fns_inlined += inl_stats.fns_inlined;
         stats.calls_inlined += inl_stats.calls_inlined;
+    }
+
+    // Sub-pass B7: tail-rec loop canonicalization, SSA if-assign collapse,
+    // redundant `| 0` stripping, and hot unbound builtin aliasing.
+    if passes.loop_canon {
+        let (canon, lc_stats) = loop_canon::run_loop_canon_and_builtins(
+            &current,
+            filename,
+            source_type_for(filename),
+            passes.alias_builtins,
+        )?;
+        current = canon;
+        stats.loops_canonicalized += lc_stats.loops_canonicalized;
+        stats.ssa_ifs_collapsed += lc_stats.ssa_ifs_collapsed;
+        stats.redundant_or0_stripped += lc_stats.redundant_or0_stripped;
+        stats.builtins_aliased += lc_stats.builtins_aliased;
     }
 
     // Sub-pass C: lower_esm_script
@@ -1283,6 +1343,7 @@ pub fn optimize_source(
             passes.sourcemap,
             true,
             passes.mangle_internal_props,
+            &safe_core_fields,
         )?;
         current = minified;
         stats.minified = true;
@@ -1322,5 +1383,6 @@ pub fn optimize_source(
         code: current,
         map: final_map,
         stats,
+        safe_core_fields,
     })
 }

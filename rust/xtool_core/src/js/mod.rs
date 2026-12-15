@@ -9,6 +9,8 @@ mod icf;
 #[cfg(feature = "js-bundler")]
 mod inline_fns;
 #[cfg(feature = "js-bundler")]
+mod loop_canon;
+#[cfg(feature = "js-bundler")]
 mod lower_esm;
 #[cfg(feature = "js-bundler")]
 mod optimize;
@@ -59,6 +61,7 @@ pub extern "C" fn xtool_js_capabilities(out_len: *mut usize) -> *mut u8 {
                 "ctor_to_factory",
                 "const_pool_dedup",
                 "inline_fns",
+                "loop_canon",
                 "bigint_const_hoist",
                 "lower_esm_script",
                 "mangle_internal_props",
@@ -510,16 +513,16 @@ console.log(write({ val: "" }, "hi"));
     #[test]
     fn folds_monomorphized_functions_forwarders_and_private_props() {
         let src = r#"
-function _M0TP5ArrayGInt(buf, len) { this.buf = buf; this.grow_at = len; }
-function _M0TP5ArrayGStr(b, l) { this.buf = b; this.grow_at = l; }
+function _M0TP5ArrayGInt(buf, len) { this.buf = buf; this.custom_limit = len; }
+function _M0TP5ArrayGStr(b, l) { this.buf = b; this.custom_limit = l; }
 function _M0DT4JsonA(v) { this._0 = v; }
 _M0DT4JsonA.prototype.$tag = 0;
 function _M0DT4JsonB(x) { this._0 = x; }
 _M0DT4JsonB.prototype.$tag = 0;
 function _M0DT4JsonC(x) { this._0 = x; }
 _M0DT4JsonC.prototype.$tag = 1;
-function _M0FP4pushInt(a, x) { a.buf.push(x); return a.grow_at; }
-function _M0FP4pushStr(arr, y) { arr.buf.push(y); return arr.grow_at; }
+function _M0FP4pushInt(a, x) { a.buf.push(x); return a.custom_limit; }
+function _M0FP4pushStr(arr, y) { arr.buf.push(y); return arr.custom_limit; }
 function _M0FP7wrapInt(a, x) { return _M0FP4pushInt(a, x); }
 function _M0FP7wrapStr(a, x) { return _M0FP4pushStr(a, x); }
 function _M0FP4sbStatic(sb) { sb.val = `${sb.val}bounds check failed`; }
@@ -541,12 +544,13 @@ console.log(
         let out = optimize_source(src, "icf.js", &passes).expect("optimize");
         assert!(out.stats.fns_folded >= 3, "expected >=3 ICF folds: {:?}", out.stats);
         assert!(out.stats.forwarders_inlined >= 2, "expected >=2 forwarders: {:?}", out.stats);
-        assert!(out.stats.private_props_mangled >= 1, "expected grow_at mangled: {:?}", out.stats);
+        assert!(out.stats.private_props_mangled >= 1, "expected custom_limit mangled: {:?}", out.stats);
+        assert!(out.safe_core_fields.contains(&"buf".to_owned()), "{:?}", out.safe_core_fields);
         assert_eq!(out.stats.string_builder_rewritten, 1);
         assert!(!out.code.contains("function _M0TP5ArrayGStr"), "{}", out.code);
         assert!(!out.code.contains("function _M0DT4JsonB"), "{}", out.code);
         assert!(out.code.contains("function _M0DT4JsonC"), "different $tag must stay distinct: {}", out.code);
-        assert!(!out.code.contains(".grow_at"), "private snake_case field should be mangled: {}", out.code);
+        assert!(!out.code.contains(".custom_limit"), "private snake_case field should be mangled: {}", out.code);
         assert!(out.code.contains(".extern_field"), "FFI field must never be mangled: {}", out.code);
         assert!(out.code.contains(".val += `bounds check failed`"), "{}", out.code);
     }
@@ -575,5 +579,69 @@ console.log(_M0K1.str, _M0K2.str, _M0K3.str, new _M0DT3Opt(_M0FP4onlyOnce(10, 20
         assert!(!out.code.contains(".prototype.$tag"), "{}", out.code);
         assert!(!out.code.contains("var _M0K2"), "{}", out.code);
         assert!(!out.code.contains("function _M0FP4onlyOnce"), "{}", out.code);
+    }
+
+    #[test]
+    fn canonicalizes_tailrec_loops_ssa_ifs_and_aliases_hot_builtins() {
+        let src = r#"
+var _M0S1 = "navigated";
+var _M0S2 = "navigated";
+var _M0S3 = "only_once_msg";
+function _M0FP4loop(n) {
+  let acc = 0;
+  let i = 0;
+  for (;;) {
+    const _tmp = i;
+    if (_tmp < n) {
+      let x;
+      if ((_tmp & 1) === 0) {
+        x = Math.imul(_tmp, 3) | 0;
+      } else {
+        x = Math.imul(_tmp, 5) | 0;
+      }
+      acc = (acc + x) | 0;
+      i = (_tmp + 1) | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return Math.imul(acc, 7) + Math.imul(acc, 11);
+}
+console.log(_M0S1, _M0S2, _M0S3, _M0FP4loop(10));
+"#;
+        let mut passes = ResolvedPasses::for_runtime(JsRuntime::Web, true, None);
+        passes.minify = false;
+        let out = optimize_source(src, "loop.js", &passes).expect("optimize");
+        assert_eq!(out.stats.loops_canonicalized, 1, "{:?}\n{}", out.stats, out.code);
+        assert_eq!(out.stats.ssa_ifs_collapsed, 1, "{:?}\n{}", out.stats, out.code);
+        assert!(out.stats.redundant_or0_stripped >= 2, "{:?}\n{}", out.stats, out.code);
+        assert_eq!(out.stats.builtins_aliased, 4, "{:?}\n{}", out.stats, out.code);
+        assert!(!out.code.contains("var _M0S2"), "{}", out.code);
+        assert!(!out.code.contains("var _M0S3"), "{}", out.code);
+        assert!(out.code.contains("const __mx_imul = Math.imul;"), "{}", out.code);
+        assert!(out.code.contains("for (; i < n; i = (i + 1) | 0)"), "{}", out.code);
+
+        // Regression test: update referencing a body-local `let next_idx` must stay in `while` body!
+        let local_upd = r#"
+function _M0FP4scan(n) {
+  let _tmp = 0;
+  while (true) {
+    const idx = _tmp;
+    if (idx < n) {
+      let next_idx = idx + 1 | 0;
+      _tmp = next_idx;
+      continue;
+    } else {
+      break;
+    }
+  }
+  return _tmp;
+}
+console.log(_M0FP4scan(5));
+"#;
+        let out2 = optimize_source(local_upd, "local_upd.js", &passes).expect("local_upd");
+        assert!(out2.code.contains("while (_tmp < n)"), "{}", out2.code);
+        assert!(!out2.code.contains("for (; _tmp < n; _tmp = next_idx)"), "{}", out2.code);
     }
 }

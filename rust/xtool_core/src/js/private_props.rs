@@ -19,9 +19,9 @@ use std::collections::{HashMap, HashSet};
 
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{
-    AssignmentExpression, AssignmentOperator, AssignmentTarget, Expression, Function,
-    IdentifierReference, ObjectProperty, Program, PropertyKey, Statement, StaticMemberExpression,
-    StringLiteral, TemplateLiteral,
+    AssignmentExpression, AssignmentOperator, AssignmentTarget, BinaryExpression, BinaryOperator,
+    ComputedMemberExpression, Expression, Function, IdentifierReference, ObjectProperty, Program,
+    PropertyKey, Statement, StaticMemberExpression, StringLiteral, TemplateLiteral,
 };
 use oxc_ast_visit::{walk, Visit};
 use oxc_parser::Parser;
@@ -78,6 +78,31 @@ const FFI_GLOBALS: &[&str] = &[
     "CSSStyleSheet",
 ];
 
+/// MoonBit internal runtime/stdlib struct field names that never collide with
+/// standard ECMAScript, DOM, Web, Node.js, or Cloudflare Workers APIs.
+/// Still subject to full FFI/computed-member taint verification per bundle!
+const MOONBIT_CORE_SAFE_FIELDS: &[&str] = &[
+    "_0",
+    "_1",
+    "_2",
+    "_3",
+    "_4",
+    "_5",
+    "_6",
+    "_7",
+    "buf",
+    "len",
+    "val",
+    "str",
+    "psl",
+    "grow_at",
+    "size_hint",
+];
+
+fn is_core_safe_field(name: &str) -> bool {
+    MOONBIT_CORE_SAFE_FIELDS.contains(&name)
+}
+
 fn is_candidate_snake_case(name: &str) -> bool {
     // Require `snake_case` containing `_`, not starting with `_` (excludes `_0`, `__proto__`, `__mbt_*`),
     // length >= 4 (so renaming to 2–3 chars is actually a win).
@@ -86,6 +111,10 @@ fn is_candidate_snake_case(name: &str) -> bool {
     }
     name.bytes()
         .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+}
+
+fn is_trackable_prop(name: &str) -> bool {
+    is_candidate_snake_case(name) || is_core_safe_field(name)
 }
 
 fn collect_template_snake_tokens(raw: &str, out: &mut HashSet<String>) {
@@ -142,7 +171,7 @@ impl<'a> Visit<'a> for FnProbe {
             if let AssignmentTarget::StaticMemberExpression(mem) = &assign.left {
                 if matches!(mem.object.without_parentheses(), Expression::ThisExpression(_)) {
                     let pname = mem.property.name.as_str();
-                    if is_candidate_snake_case(pname) {
+                    if is_trackable_prop(pname) {
                         self.this_assigned_snakes.push(pname.to_owned());
                     }
                 }
@@ -154,44 +183,55 @@ impl<'a> Visit<'a> for FnProbe {
     fn visit_static_member_expression(&mut self, mem: &StaticMemberExpression<'a>) {
         let pname = mem.property.name.as_str();
         self.all_prop_names.push(pname.to_owned());
-        if is_candidate_snake_case(pname) {
+        if is_trackable_prop(pname) {
             self.snake_prop_uses.push(pname.to_owned());
         }
         walk::walk_static_member_expression(self, mem);
+    }
+
+    fn visit_computed_member_expression(&mut self, mem: &ComputedMemberExpression<'a>) {
+        if let Expression::StringLiteral(lit) = mem.expression.without_parentheses() {
+            if let Some(s) = lit.value.as_str() {
+                if is_trackable_prop(s) {
+                    self.string_taints.push(s.to_owned());
+                }
+            }
+        }
+        walk::walk_computed_member_expression(self, mem);
+    }
+
+    fn visit_binary_expression(&mut self, bin: &BinaryExpression<'a>) {
+        if bin.operator == BinaryOperator::In {
+            if let Expression::StringLiteral(lit) = bin.left.without_parentheses() {
+                if let Some(s) = lit.value.as_str() {
+                    if is_trackable_prop(s) {
+                        self.string_taints.push(s.to_owned());
+                    }
+                }
+            }
+        }
+        walk::walk_binary_expression(self, bin);
     }
 
     fn visit_object_property(&mut self, prop: &ObjectProperty<'a>) {
         if let PropertyKey::StaticIdentifier(key_id) = &prop.key {
             let pname = key_id.name.as_str();
             self.all_prop_names.push(pname.to_owned());
-            if is_candidate_snake_case(pname) {
+            if is_trackable_prop(pname) {
                 self.snake_prop_uses.push(pname.to_owned());
             }
         }
         walk::walk_object_property(self, prop);
     }
 
-    fn visit_string_literal(&mut self, lit: &StringLiteral<'a>) {
-        if let Some(s) = lit.value.as_str() {
-            if is_candidate_snake_case(s) {
-                self.string_taints.push(s.to_owned());
-            } else if s.contains('_') {
-                let mut toks = HashSet::new();
-                collect_template_snake_tokens(s, &mut toks);
-                self.string_taints.extend(toks);
-            }
-        }
+    fn visit_string_literal(&mut self, _lit: &StringLiteral<'a>) {
+        // Pure MoonBit string literals (e.g. UI text, CSS classes, JSON keys built via
+        // `Json::object`, error messages) never dynamically index JS struct properties;
+        // dynamic accesses are caught by `visit_computed_member_expression`, `visit_binary_expression(In)`,
+        // and `TopLevelTaintScan` on FFI/non-`_M0` code.
     }
 
     fn visit_template_literal(&mut self, tpl: &TemplateLiteral<'a>) {
-        for q in &tpl.quasis {
-            let raw = q.value.raw.as_str();
-            if raw.contains('_') {
-                let mut toks = HashSet::new();
-                collect_template_snake_tokens(raw, &mut toks);
-                self.string_taints.extend(toks);
-            }
-        }
         walk::walk_template_literal(self, tpl);
     }
 }
@@ -205,7 +245,7 @@ impl<'a> Visit<'a> for TopLevelTaintScan {
     fn visit_static_member_expression(&mut self, mem: &StaticMemberExpression<'a>) {
         let pname = mem.property.name.as_str();
         self.all_prop_names.insert(pname.to_owned());
-        if is_candidate_snake_case(pname) {
+        if is_trackable_prop(pname) {
             self.unsafe_props.insert(pname.to_owned());
         }
         walk::walk_static_member_expression(self, mem);
@@ -215,7 +255,7 @@ impl<'a> Visit<'a> for TopLevelTaintScan {
         if let PropertyKey::StaticIdentifier(key_id) = &prop.key {
             let pname = key_id.name.as_str();
             self.all_prop_names.insert(pname.to_owned());
-            if is_candidate_snake_case(pname) {
+            if is_trackable_prop(pname) {
                 self.unsafe_props.insert(pname.to_owned());
             }
         }
@@ -224,7 +264,9 @@ impl<'a> Visit<'a> for TopLevelTaintScan {
 
     fn visit_string_literal(&mut self, lit: &StringLiteral<'a>) {
         if let Some(s) = lit.value.as_str() {
-            if s.contains('_') {
+            if is_trackable_prop(s) {
+                self.unsafe_props.insert(s.to_owned());
+            } else if s.contains('_') {
                 collect_template_snake_tokens(s, &mut self.unsafe_props);
             }
         }
@@ -310,13 +352,14 @@ fn generate_short_prop_name(mut idx: usize, existing: &HashSet<String>) -> (Stri
     }
 }
 
-/// Discovers and mangles provably-private MoonBit `snake_case` struct fields.
-/// Returns `(rewritten_source, unique_fields_mangled)`.
+/// Discovers and mangles provably-private MoonBit struct fields, and also
+/// returns the proven-safe core MoonBit stdlib field names (e.g. `_0`, `buf`,
+/// `len`, `val`, `str`, `psl`) so `oxc_minifier` can assign them 1-char names.
 pub fn mangle_private_struct_props(
     source: &str,
     filename: &str,
     source_type: SourceType,
-) -> Result<(String, usize), String> {
+) -> Result<(String, usize, Vec<String>), String> {
     let allocator = Allocator::default();
     let parsed = Parser::new(&allocator, source, source_type).parse();
     if let Some(err) = parsed.diagnostics.errors().next() {
@@ -354,16 +397,24 @@ pub fn mangle_private_struct_props(
             unsafe_props.extend(probe.string_taints);
 
             let is_mbt_ctor = fn_name.starts_with("_M0TP") || fn_name.starts_with("_M0DT");
+            if is_mbt_ctor && !probe.touches_ffi_global {
+                for f in &probe.this_assigned_snakes {
+                    candidates.insert(f.clone());
+                }
+            }
             if probe.touches_ffi_global {
-                // Any snake_case property touched in an FFI-calling function is tainted.
-                unsafe_props.extend(probe.snake_prop_uses);
-                unsafe_props.extend(probe.this_assigned_snakes);
-            } else {
-                if is_mbt_ctor {
-                    for f in &probe.this_assigned_snakes {
-                        candidates.insert(f.clone());
+                // Only taint non-core snake_case fields in small FFI wrapper functions;
+                // MoonBit core stdlib fields (`_0`, `buf`, `len`, `val`, `str`, `psl`, etc.)
+                // never exist on standard DOM/Web/Node/CF objects and are tainted only by
+                // explicit `extern "js"` top-level arrows, non-`_M0` code, or computed/in access.
+                for f in &probe.snake_prop_uses {
+                    if !is_core_safe_field(f) {
+                        unsafe_props.insert(f.clone());
+                    } else {
+                        *prop_freq.entry(f.clone()).or_insert(0) += 1;
                     }
                 }
+            } else {
                 for f in probe.snake_prop_uses {
                     *prop_freq.entry(f).or_insert(0) += 1;
                 }
@@ -428,10 +479,20 @@ pub fn mangle_private_struct_props(
         }
     }
 
-    // Filter to provably-private fields with positive savings and sort by byte savings descending
+    // Separate proven-safe core MoonBit stdlib fields (delegated to oxc_minifier for
+    // optimal 1-char names) from long snake_case app struct fields (mangled here to $a..$zz).
+    let mut safe_core_fields: Vec<String> = MOONBIT_CORE_SAFE_FIELDS
+        .iter()
+        .copied()
+        .filter(|&f| !unsafe_props.contains(f) && prop_freq.get(f).copied().unwrap_or(0) >= 1)
+        .map(str::to_owned)
+        .collect();
+    safe_core_fields.sort();
+
+    // Filter to provably-private snake_case app fields with positive savings
     let mut safe_fields: Vec<(String, usize)> = candidates
         .into_iter()
-        .filter(|f| !unsafe_props.contains(f))
+        .filter(|f| is_candidate_snake_case(f) && !is_core_safe_field(f) && !unsafe_props.contains(f))
         .filter_map(|f| {
             let count = prop_freq.get(&f).copied().unwrap_or(0);
             let savings = count * f.len().saturating_sub(3);
@@ -440,7 +501,7 @@ pub fn mangle_private_struct_props(
         .collect();
 
     if safe_fields.is_empty() {
-        return Ok((source.to_owned(), 0));
+        return Ok((source.to_owned(), 0, safe_core_fields));
     }
 
     safe_fields.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -457,7 +518,7 @@ pub fn mangle_private_struct_props(
     }
 
     if rename_map.is_empty() {
-        return Ok((source.to_owned(), 0));
+        return Ok((source.to_owned(), 0, safe_core_fields));
     }
 
     let mut renamer = PropRenamer {
@@ -468,5 +529,5 @@ pub fn mangle_private_struct_props(
     renamer.visit_program(program);
 
     let out = apply_edits(source, renamer.edits)?;
-    Ok((out, rename_map.len()))
+    Ok((out, rename_map.len(), safe_core_fields))
 }

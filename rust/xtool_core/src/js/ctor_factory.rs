@@ -479,7 +479,7 @@ fn extract_factory_prop_names(func: &Function<'_>) -> Option<Vec<String>> {
 
 struct ConstRewriteVisitor<'s> {
     scoping: &'s Scoping,
-    alias: &'s HashMap<SymbolId, SymbolId>,
+    replacements: &'s HashMap<SymbolId, String>,
     deleted_spans: &'s [(u32, u32)],
     edits: Vec<Edit>,
     shorthand_val_spans: HashSet<Span>,
@@ -508,12 +508,11 @@ impl<'a> Visit<'a> for ConstRewriteVisitor<'_> {
                         if let Some(sym) =
                             self.scoping.get_reference(val_id.reference_id()).symbol_id()
                         {
-                            if let Some(&canon) = self.alias.get(&sym) {
-                                let canon_name = self.scoping.symbol_name(canon);
+                            if let Some(repl) = self.replacements.get(&sym) {
                                 self.edits.push(Edit {
                                     start: val_id.span.start,
                                     end: val_id.span.end,
-                                    text: format!("{}: {canon_name}", key_id.name.as_str()),
+                                    text: format!("{}: {repl}", key_id.name.as_str()),
                                 });
                             }
                         }
@@ -530,12 +529,11 @@ impl<'a> Visit<'a> for ConstRewriteVisitor<'_> {
             return;
         }
         if let Some(sym) = self.scoping.get_reference(id.reference_id()).symbol_id() {
-            if let Some(&canon) = self.alias.get(&sym) {
-                let canon_name = self.scoping.symbol_name(canon);
+            if let Some(repl) = self.replacements.get(&sym) {
                 self.edits.push(Edit {
                     start: id.span.start,
                     end: id.span.end,
-                    text: canon_name.to_owned(),
+                    text: repl.clone(),
                 });
             }
         }
@@ -543,8 +541,10 @@ impl<'a> Visit<'a> for ConstRewriteVisitor<'_> {
 }
 
 /// Deduplicates identical top-level immutable constant bindings created via
-/// pure factories (`var a = StringView("bg-", 0, 3); var b = StringView("bg-", 0, 3);`)
-/// or pure immutable object literals (`var a = { $tag: 0 }; var b = { $tag: 0 };`).
+/// pure factories (`var a = StringView("bg-", 0, 3)`), immutable object literals
+/// (`var a = { $tag: 0 }`), or primitive literals (`var a = "navigated"`), and
+/// inlines single-use or ultra-short (`<= 5` bytes) top-level primitive constants
+/// (SWC `reduce_vars` / Closure `InlineVariables`).
 pub fn run_const_pool_dedup(
     source: &str,
     filename: &str,
@@ -620,8 +620,12 @@ pub fn run_const_pool_dedup(
         }
     }
 
-    // Step 3: group single-declarator top-level immutable constant bindings by exact key
+    // Step 3: group single-declarator top-level immutable constant bindings by exact key,
+    // and collect single-use / ultra-short primitive literal constants for direct inlining.
     let mut groups: HashMap<String, Vec<(usize, SymbolId, Span)>> = HashMap::new();
+    let mut inline_prim_text: HashMap<SymbolId, String> = HashMap::new();
+    let mut inline_prim_spans: Vec<(SymbolId, Span)> = Vec::new();
+
     for (idx, stmt) in program.body.iter().enumerate() {
         let Statement::VariableDeclaration(decl) = stmt else {
             continue;
@@ -643,6 +647,26 @@ pub fn run_const_pool_dedup(
         let Some(init) = &d.init else {
             continue;
         };
+
+        // Primitive literal top-level var/const (e.g. `var _M0... = "navigated";`)
+        if is_primitive_literal_expr(init) {
+            let lit_src = init.span().source_text(source);
+            let read_count = scoping
+                .get_resolved_references(sym)
+                .filter(|r| r.is_read())
+                .count();
+            if read_count == 1 || (read_count >= 2 && lit_src.len() <= 5) {
+                inline_prim_text.insert(sym, format!("({lit_src})"));
+                inline_prim_spans.push((sym, decl.span));
+            } else if read_count >= 2 {
+                groups
+                    .entry(format!("P:{lit_src}"))
+                    .or_default()
+                    .push((idx, sym, decl.span));
+            }
+            continue;
+        }
+
         let key_opt: Option<String> = match init.without_parentheses() {
             Expression::CallExpression(call) if !call.optional => {
                 if let Expression::Identifier(callee_id) = call.callee.without_parentheses() {
@@ -704,9 +728,18 @@ pub fn run_const_pool_dedup(
         }
     }
 
-    let mut alias: HashMap<SymbolId, SymbolId> = HashMap::new();
+    let mut replacement_text: HashMap<SymbolId, String> = inline_prim_text;
     let mut deleted_spans: Vec<(u32, u32)> = Vec::new();
     let mut edits: Vec<Edit> = Vec::new();
+
+    for (_, span) in inline_prim_spans {
+        deleted_spans.push((span.start, span.end));
+        edits.push(Edit {
+            start: span.start,
+            end: span.end,
+            text: String::new(),
+        });
+    }
 
     // Deterministic order: earliest declaration wins so initialization order is strictly preserved
     let mut ordered_groups: BTreeMap<usize, Vec<(usize, SymbolId, Span)>> = BTreeMap::new();
@@ -720,8 +753,9 @@ pub fn run_const_pool_dedup(
 
     for (_, items) in ordered_groups {
         let canon = items[0].1;
+        let canon_name = scoping.symbol_name(canon).to_owned();
         for &(_, dup_sym, dup_span) in items.iter().skip(1) {
-            alias.insert(dup_sym, canon);
+            replacement_text.insert(dup_sym, canon_name.clone());
             deleted_spans.push((dup_span.start, dup_span.end));
             edits.push(Edit {
                 start: dup_span.start,
@@ -731,19 +765,19 @@ pub fn run_const_pool_dedup(
         }
     }
 
-    if alias.is_empty() {
+    if replacement_text.is_empty() {
         return Ok((source.to_owned(), 0));
     }
 
     deleted_spans.sort_by_key(|&(s, _)| s);
     let mut rewriter = ConstRewriteVisitor {
         scoping: &scoping,
-        alias: &alias,
+        replacements: &replacement_text,
         deleted_spans: &deleted_spans,
         edits,
         shorthand_val_spans: HashSet::new(),
     };
     rewriter.visit_program(program);
     let out = apply_edits(source, rewriter.edits)?;
-    Ok((out, alias.len()))
+    Ok((out, replacement_text.len()))
 }

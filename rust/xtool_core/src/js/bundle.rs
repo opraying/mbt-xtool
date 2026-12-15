@@ -126,6 +126,7 @@ pub struct BundleOutput {
 struct MbtJsOptimizePlugin {
     passes: ResolvedPasses,
     stats: Arc<Mutex<OptimizeStats>>,
+    safe_core_fields: Arc<Mutex<Vec<String>>>,
 }
 
 impl Plugin for MbtJsOptimizePlugin {
@@ -153,6 +154,13 @@ impl Plugin for MbtJsOptimizePlugin {
             .map_err(|err| anyhow::anyhow!(err))?;
         if let Ok(mut guard) = self.stats.lock() {
             guard.merge_from(&out.stats);
+        }
+        if let Ok(mut fields) = self.safe_core_fields.lock() {
+            for f in out.safe_core_fields {
+                if !fields.contains(&f) {
+                    fields.push(f);
+                }
+            }
         }
         Ok(Some(HookRenderChunkOutput {
             code: out.code,
@@ -307,11 +315,13 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
     }
 
     let stats = Arc::new(Mutex::new(OptimizeStats::default()));
+    let safe_core_fields = Arc::new(Mutex::new(Vec::<String>::new()));
     let mut plugins: Vec<SharedPluginable> = Vec::new();
     if run_mbt_opt {
         plugins.push(Plugin::new_shared(MbtJsOptimizePlugin {
             passes: passes.clone(),
             stats: Arc::clone(&stats),
+            safe_core_fields: Arc::clone(&safe_core_fields),
         }));
     }
     if passes.lower_esm_script {
@@ -422,6 +432,10 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
 
     // Run Oxc minifier and post-minify BigInt LICM AFTER Rolldown + MBT-JS AST + LowerEsm.
     if passes.minify || passes.bigint_const_hoist {
+        let collected_core_fields = safe_core_fields
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
         let post_passes = ResolvedPasses {
             blit_memmove: false,
             blit_checked: false,
@@ -434,10 +448,13 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
             ctor_to_factory: false,
             const_pool_dedup: false,
             inline_fns: false,
+            loop_canon: false,
+            alias_builtins: false,
             bigint_const_hoist: passes.bigint_const_hoist,
             lower_esm_script: false,
             minify: passes.minify,
             mangle_internal_props: passes.mangle_internal_props,
+            extra_mangle_props: collected_core_fields,
             sourcemap: passes.sourcemap,
         };
         let post_out = optimize_source(&final_code, &chunk.filename, &post_passes)?;
