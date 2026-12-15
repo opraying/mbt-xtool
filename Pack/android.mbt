@@ -548,20 +548,27 @@ fn parse_dex_order(name : String) -> Int32 {
 }
 
 ///|
-pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
+fn validate_android_pack_inputs(
+  spec : AndroidPackSpec,
+) -> (String, String) raise PackError {
   if spec.package_id.is_empty() {
     raise PackError("Android package_id must not be empty")
   }
   let lib_slug = validate_filename_segment(spec.lib_slug, "Android lib_slug")
-  let abi = validate_filename_segment(spec.abi, "Android abi")
-  let apk_name = validate_filename_segment(spec.apk_name, "Android apk_name")
+  let abi = validate_filename_segment(
+    if spec.abi.trim().is_empty() {
+      "arm64-v8a"
+    } else {
+      spec.abi
+    },
+    "Android abi",
+  )
   let so_exists = @CoreFfi.fs_is_file(spec.native_lib_path) catch { _ => false }
   if !so_exists {
     raise PackError(
       "Android native library not found: '\{spec.native_lib_path}'",
     )
   }
-
   let elf_info = @CoreFfi.inspect_elf(spec.native_lib_path) catch {
     err =>
       raise PackError("inspect Android ELF '\{spec.native_lib_path}': \{err}")
@@ -591,6 +598,13 @@ pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
       )
     }
   }
+  (lib_slug, abi)
+}
+
+///|
+pub fn pack_android_apk(spec : AndroidPackSpec) -> PackOutput raise PackError {
+  let (lib_slug, abi) = validate_android_pack_inputs(spec)
+  let apk_name = validate_filename_segment(spec.apk_name, "Android apk_name")
 
   let tools = discover_android_tools(spec)
   @CoreFfi.fs_mkdir_all(spec.out_dir) catch {

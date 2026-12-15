@@ -29,7 +29,12 @@ if (-not $Version) {
   $Version = Resolve-LatestTag $Repo
 }
 
-$Archive = "mx-$Version-windows-x86_64.zip"
+$WinArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
+$Triple = switch ($WinArch.ToUpperInvariant()) {
+  "ARM64" { "windows-arm64" }
+  default { "windows-x86_64" }
+}
+$Archive = "mx-$Version-$Triple.zip"
 $Sums = "SHA256SUMS-cli-$Version.txt"
 $BaseUrl = "https://github.com/$Repo/releases/download/$Version"
 $TmpDir = Join-Path ([System.IO.Path]::GetTempPath()) ("mx-install-" + [System.Guid]::NewGuid().ToString("N"))

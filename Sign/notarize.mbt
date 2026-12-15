@@ -116,8 +116,14 @@ pub fn notarize_apple(
   if spec.key_path is Some(k) {
     secrets.push(k)
   }
+  if spec.key_id is Some(kid) {
+    secrets.push(kid)
+  }
   if spec.issuer_id is Some(i) {
     secrets.push(i)
+  }
+  if spec.keychain_profile is Some(kp) {
+    secrets.push(kp)
   }
 
   let is_dir = @CoreFfi.fs_is_dir(spec.artifact_path) catch { _ => false }
@@ -195,7 +201,11 @@ pub fn notarize_apple(
   }
 
   let mut stapled = false
-  if spec.staple && !spec.artifact_path.has_suffix(".zip") {
+  let low_art = spec.artifact_path.to_lower()
+  let is_staplable = low_art.has_suffix(".app") ||
+    low_art.has_suffix(".dmg") ||
+    low_art.has_suffix(".pkg")
+  if spec.staple && is_staplable {
     let st = @CoreFfi.exec("/usr/bin/xcrun", [
       "stapler",
       "staple",

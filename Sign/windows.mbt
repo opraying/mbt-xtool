@@ -92,6 +92,24 @@ fn discover_signtool_exe() -> String {
 }
 
 ///|
+fn has_cmd_meta(s : String) -> Bool {
+  for ch in s {
+    if ch == '"' ||
+      ch == '&' ||
+      ch == '|' ||
+      ch == '<' ||
+      ch == '>' ||
+      ch == '^' ||
+      ch == '%' ||
+      ch == '\r' ||
+      ch == '\n' {
+      return true
+    }
+  }
+  false
+}
+
+///|
 /// Signs a Windows `.exe`, `.dll`, or `.msix` using HSM custom command,
 /// `signtool.exe` (Windows), or `osslsigncode` (macOS/Linux).
 pub fn sign_windows(spec : WindowsSignSpec) -> String raise SignError {
@@ -107,14 +125,33 @@ pub fn sign_windows(spec : WindowsSignSpec) -> String raise SignError {
   }
 
   // 1. Custom HSM / Azure Trusted Signing command (`%1` placeholder)
+  // Pass artifact path via positional arg ($1 on Unix) or environment variable
+  // (%MX_SIGN_ARTIFACT% on Windows) so spaces & shell metacharacters cannot inject.
   if spec.sign_command is Some(tmpl) {
-    let expanded = tmpl.replace_all(old="%1", new=spec.path)
+    let cmd_env : Map[String, String] = { "MX_SIGN_ARTIFACT": spec.path }
     let (sh, args) = if is_win_host() {
+      if has_cmd_meta(spec.path) {
+        raise SignError(
+          "windows sign artifact path contains unsafe cmd.exe metacharacters: '\{spec.path}'",
+        )
+      }
+      let expanded = if tmpl.contains("\"%1\"") {
+        tmpl.replace_all(old="\"%1\"", new="\"%MX_SIGN_ARTIFACT%\"")
+      } else {
+        tmpl.replace_all(old="%1", new="\"%MX_SIGN_ARTIFACT%\"")
+      }
       ("cmd.exe", ["/C", expanded])
     } else {
-      ("/bin/sh", ["-c", expanded])
+      let rewritten = if tmpl.contains("\"%1\"") {
+        tmpl.replace_all(old="\"%1\"", new="\"$1\"")
+      } else if tmpl.contains("'%1'") {
+        tmpl.replace_all(old="'%1'", new="\"$1\"")
+      } else {
+        tmpl.replace_all(old="%1", new="\"$1\"")
+      }
+      ("/bin/sh", ["-c", rewritten, "mx-sign", spec.path])
     }
-    let res = @CoreFfi.exec(sh, args) catch {
+    let res = @CoreFfi.exec(sh, args, env=cmd_env) catch {
       err =>
         raise SignError(
           "custom windows sign command failed: \{redact_secrets("\{err}", secrets)}",
@@ -177,14 +214,22 @@ pub fn sign_windows(spec : WindowsSignSpec) -> String raise SignError {
       "Cross-host Windows signing requires --p12/--pfx <file.pfx> (with osslsigncode) or MX_WINDOWS_SIGN_COMMAND",
     )
   }
-  let tmp_out = "\{spec.path}.signed.tmp"
+  let tmp_out = "\{spec.path}.signed.\{@CoreFfi.monotonic_ms()}.tmp"
+  let mut pw_file : String? = None
+  if spec.pfx_password is Some(pw) && !pw.is_empty() {
+    let pf = "\{spec.path}.pw.\{@CoreFfi.monotonic_ms()}.tmp"
+    @CoreFfi.fs_write_text(pf, pw, mode=384) catch {
+      err => raise SignError("write temporary passfile: \{err}")
+    }
+    pw_file = Some(pf)
+  }
   let mut last_err = ""
   for tsa in spec.timestamp_urls {
     let _ = @CoreFfi.fs_remove_all(tmp_out) catch { _ => () }
     let args : Array[String] = ["sign", "-pkcs12", pfx, "-h", "sha256"]
-    if spec.pfx_password is Some(pw) && !pw.is_empty() {
-      args.push("-pass")
-      args.push(pw)
+    if pw_file is Some(pf) {
+      args.push("-readpass")
+      args.push(pf)
     }
     if spec.description is Some(desc) && !desc.is_empty() {
       args.push("-n")
@@ -205,12 +250,18 @@ pub fn sign_windows(spec : WindowsSignSpec) -> String raise SignError {
       }
     }
     if res.exit_code == 0 {
+      if pw_file is Some(pf) {
+        let _ = @CoreFfi.fs_remove_all(pf) catch { _ => () }
+      }
       @CoreFfi.fs_rename(tmp_out, spec.path) catch {
         err => raise SignError("replace signed windows artifact: \{err}")
       }
       return spec.path
     }
     last_err = redact_secrets(res.stderr + res.stdout, secrets)
+  }
+  if pw_file is Some(pf) {
+    let _ = @CoreFfi.fs_remove_all(pf) catch { _ => () }
   }
   let _ = @CoreFfi.fs_remove_all(tmp_out) catch { _ => () }
   raise SignError(

@@ -132,3 +132,23 @@ test "Plist parses CMS-wrapped .mobileprovision and validates wildcard bundle ID
   assert_eq(prof.matches_bundle_id("com.opraying.verxstudio"), true)
   assert_eq(prof.matches_bundle_id("com.other.app"), false)
 }
+
+///|
+test "Plist parses Int64::min_value and rejects 64-bit integer overflow" {
+  let min_xml =
+    #|<?xml version="1.0" encoding="UTF-8"?>
+    #|<plist version="1.0"><dict><key>Min</key><integer>-9223372036854775808</integer><key>Max</key><integer>9223372036854775807</integer></dict></plist>
+  let parsed = @Plist.parse_plist_dict(min_xml)
+  assert_eq(parsed.get("Min"), Some(@Plist.PInt(-9223372036854775808L)))
+  assert_eq(parsed.get("Max"), Some(@Plist.PInt(9223372036854775807L)))
+
+  let overflow_xml =
+    #|<?xml version="1.0" encoding="UTF-8"?>
+    #|<plist version="1.0"><dict><key>TooBig</key><integer>99999999999999999999</integer></dict></plist>
+  let r_over : Result[@Plist.PlistValue, @Plist.PlistError] = Ok(
+    @Plist.parse_plist(overflow_xml),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(r_over is Err(_))
+}

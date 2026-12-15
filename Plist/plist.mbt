@@ -52,19 +52,30 @@ fn parse_int64_str(raw : String) -> Int64 raise PlistError {
   if start >= chars.length() {
     raise PlistError("Invalid <integer> value '\{s}'")
   }
-  let mut acc : Int64 = 0L
+  // Accumulate as negative Int64 so Int64::min_value (-9223372036854775808) parses without overflow.
+  let min_div10 : Int64 = -922337203685477580L
+  let min_rem : Int64 = 8L
+  let max_rem : Int64 = 7L
+  let mut neg_acc : Int64 = 0L
   for i in start..<chars.length() {
     let ch = chars[i]
     if ch >= '0' && ch <= '9' {
-      acc = acc * 10L + (ch.to_int() - '0'.to_int()).to_int64()
+      let digit = (ch.to_int() - '0'.to_int()).to_int64()
+      let limit_rem = if neg { min_rem } else { max_rem }
+      if neg_acc < min_div10 || (neg_acc == min_div10 && digit > limit_rem) {
+        raise PlistError(
+          "<integer> value '\{s}' overflows 64-bit signed integer",
+        )
+      }
+      neg_acc = neg_acc * 10L - digit
     } else {
       raise PlistError("Invalid <integer> value '\{s}'")
     }
   }
   if neg {
-    -acc
+    neg_acc
   } else {
-    acc
+    -neg_acc
   }
 }
 

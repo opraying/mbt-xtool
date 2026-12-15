@@ -519,8 +519,14 @@ pub fn build_shim_manifest(
             let cf : Array[String] = ["-ffunction-sections", "-fdata-sections"]
             if !plan.release {
               cf.push("-g")
-            } else if plan.opt_size {
-              cf.push("-Os")
+            } else {
+              if plan.opt_size {
+                cf.push("-Os")
+              }
+              cf.push("-fdebug-compilation-dir=.")
+              if !plan.project_dir.is_empty() {
+                cf.push("-ffile-prefix-map=\{plan.project_dir}=.")
+              }
             }
             cf
           },
@@ -568,8 +574,14 @@ pub fn build_shim_manifest(
             ]
             if !plan.release {
               cf.push("-g")
-            } else if plan.opt_size {
-              cf.push("-Os")
+            } else {
+              if plan.opt_size {
+                cf.push("-Os")
+              }
+              cf.push("-fdebug-compilation-dir=.")
+              if !plan.project_dir.is_empty() {
+                cf.push("-ffile-prefix-map=\{plan.project_dir}=.")
+              }
             }
             cf
           },
@@ -809,6 +821,26 @@ let ios_shim_sys_vnode_h : String =
   #|
 
 ///|
+fn atomic_write_text_if_changed(path : String, body : String) -> Bool {
+  let cur = @CoreFfi.fs_read_text(path) catch { _ => "" }
+  if cur == body {
+    return true
+  }
+  let tmp = "\{path}.tmp.\{@CoreFfi.monotonic_ms()}"
+  let ok = try {
+    @CoreFfi.fs_write_text(tmp, body, mode=420)
+    @CoreFfi.fs_rename(tmp, path)
+    true
+  } catch {
+    _ => {
+      let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
+      false
+    }
+  }
+  ok
+}
+
+///|
 async fn ensure_ios_shims_dir() -> String {
   let shims_dir = join_path(join_path(cache_root_dir(), "include"), "ios-shims")
   let sys_dir = join_path(shims_dir, "sys")
@@ -822,11 +854,7 @@ async fn ensure_ios_shims_dir() -> String {
   ]
   for pair in pairs {
     let (p, body) = pair
-    if !(@fs.exists(p) catch { _ => false }) {
-      @fs.write_text(p, body, create_mode=CreateOrTruncate) catch {
-        _ => ()
-      }
-    }
+    let _ = atomic_write_text_if_changed(p, body)
   }
   shims_dir
 }
@@ -838,16 +866,7 @@ async fn ensure_android26_compat_header() -> String {
     _ => ()
   }
   let header_path = join_path(inc_dir, "android26-compat.h")
-  let exists = @fs.exists(header_path) catch { _ => false }
-  if !exists {
-    @fs.write_text(
-      header_path,
-      android26_compat_header,
-      create_mode=CreateOrTruncate,
-    ) catch {
-      _ => ()
-    }
-  }
+  let _ = atomic_write_text_if_changed(header_path, android26_compat_header)
   header_path
 }
 
@@ -928,18 +947,11 @@ async fn ensure_android_exports_map() -> String {
   @fs.mkdir(cache_root_dir(), recursive=true, allow_existing=true) catch {
     _ => return ""
   }
-  let cur = @fs.read_text(map_path) catch { _ => "" }
-  if cur == android_exports_map_content {
-    return map_path
+  if atomic_write_text_if_changed(map_path, android_exports_map_content) {
+    map_path
+  } else {
+    ""
   }
-  @fs.write_text(
-    map_path,
-    android_exports_map_content,
-    create_mode=CreateOrTruncate,
-  ) catch {
-    _ => return ""
-  }
-  map_path
 }
 
 ///|

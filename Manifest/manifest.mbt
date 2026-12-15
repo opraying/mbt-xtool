@@ -809,6 +809,9 @@ pub fn AppManifest::apply_variant(
   let new_id = "\{self.app.id}\{v.id_suffix}"
   let new_name = "\{self.app.name}\{v.name_suffix}"
   let new_ver = "\{self.app.version}\{v.version_suffix}"
+  check_safe_segment(new_name, "'app.name' (after variant '\{clean}')")
+  check_safe_segment(new_ver, "'app.version' (after variant '\{clean}')")
+  check_safe_segment(new_id, "'app.id' (after variant '\{clean}')")
   let new_channel = if v.channel.is_empty() {
     self.app.channel
   } else {

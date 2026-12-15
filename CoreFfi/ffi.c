@@ -307,6 +307,40 @@ MOONBIT_FFI_EXPORT int64_t mbt_xtool_file_size(
   if (!validate_slice(buf, off, len, &ptr, &slice_len) || slice_len == 0) {
     return -1;
   }
+  if (memchr(ptr, '\0', slice_len) != NULL) {
+    return -1;
+  }
+  int64_t out = -1;
+#ifdef _WIN32
+  if (slice_len > (size_t)INT32_MAX) {
+    return -1;
+  }
+  int wlen = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)ptr, (int)slice_len, NULL, 0);
+  if (wlen <= 0) {
+    return -1;
+  }
+  wchar_t wstack[512];
+  wchar_t *wpath = wstack;
+  if ((size_t)wlen + 1 > (sizeof(wstack) / sizeof(wstack[0]))) {
+    wpath = (wchar_t *)malloc(((size_t)wlen + 1) * sizeof(wchar_t));
+    if (wpath == NULL) {
+      return -1;
+    }
+  }
+  if (MultiByteToWideChar(
+          CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)ptr, (int)slice_len,
+          wpath, wlen) == wlen) {
+    wpath[wlen] = L'\0';
+    struct _stat64 st;
+    if (_wstat64(wpath, &st) == 0 && (st.st_mode & _S_IFREG) != 0) {
+      out = (int64_t)st.st_size;
+    }
+  }
+  if (wpath != wstack) {
+    free(wpath);
+  }
+#else
   char stack_buf[1024];
   char *path_c = stack_buf;
   if (slice_len + 1 > sizeof(stack_buf)) {
@@ -317,20 +351,13 @@ MOONBIT_FFI_EXPORT int64_t mbt_xtool_file_size(
   }
   memcpy(path_c, ptr, slice_len);
   path_c[slice_len] = '\0';
-  int64_t out = -1;
-#ifdef _WIN32
-  struct _stat64 st;
-  if (_stat64(path_c, &st) == 0 && (st.st_mode & _S_IFREG) != 0) {
-    out = (int64_t)st.st_size;
-  }
-#else
   struct stat st;
   if (stat(path_c, &st) == 0 && S_ISREG(st.st_mode)) {
     out = (int64_t)st.st_size;
   }
-#endif
   if (path_c != stack_buf) {
     free(path_c);
   }
+#endif
   return out;
 }

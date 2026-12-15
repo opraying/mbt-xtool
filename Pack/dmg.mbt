@@ -118,8 +118,77 @@ pub fn pack_macos_dmg(
 }
 
 ///|
+fn is_macho_file(path : String) -> Bool {
+  if (@CoreFfi.fs_is_symlink(path) catch { _ => true }) {
+    return false
+  }
+  let raw = @CoreFfi.fs_read_bytes(path) catch { _ => return false }
+  if raw.length() < 4 {
+    return false
+  }
+  // Thin 64/32-bit Mach-O magic (LE/BE): CF FA ED FE / FE ED FA CF / CE FA ED FE / FE ED FA CE
+  (
+    raw[0] == b'\xCF' &&
+    raw[1] == b'\xFA' &&
+    raw[2] == b'\xED' &&
+    raw[3] == b'\xFE'
+  ) ||
+  (
+    raw[0] == b'\xFE' &&
+    raw[1] == b'\xED' &&
+    raw[2] == b'\xFA' &&
+    raw[3] == b'\xCF'
+  ) ||
+  (
+    raw[0] == b'\xCE' &&
+    raw[1] == b'\xFA' &&
+    raw[2] == b'\xED' &&
+    raw[3] == b'\xFE'
+  ) ||
+  (
+    raw[0] == b'\xFE' &&
+    raw[1] == b'\xED' &&
+    raw[2] == b'\xFA' &&
+    raw[3] == b'\xCE'
+  )
+}
+
+///|
+fn lipo_merge_tree(
+  arm_dir : String,
+  x64_dir : String,
+  out_dir : String,
+  depth : Int32,
+) -> Unit raise PackError {
+  if depth > 6 ||
+    !(@CoreFfi.fs_is_dir(arm_dir) catch { _ => false }) ||
+    !(@CoreFfi.fs_is_dir(x64_dir) catch { _ => false }) {
+    return
+  }
+  let entries = @CoreFfi.fs_list_dir(arm_dir) catch { _ => return }
+  entries.sort()
+  for name in entries {
+    let a = join_path(arm_dir, name)
+    let x = join_path(x64_dir, name)
+    let o = join_path(out_dir, name)
+    if (@CoreFfi.fs_is_symlink(a) catch { _ => false }) {
+      continue
+    }
+    if (@CoreFfi.fs_is_dir(a) catch { _ => false }) {
+      lipo_merge_tree(a, x, o, depth + 1)
+    } else if (@CoreFfi.fs_is_file(a) catch { _ => false }) &&
+      (@CoreFfi.fs_is_file(x) catch { _ => false }) &&
+      is_macho_file(a) &&
+      is_macho_file(x) {
+      let _ = run_checked("/usr/bin/lipo", ["-create", a, x, "-output", o])
+    }
+  }
+}
+
+///|
 /// Merges `arm64_app` and `x86_64_app` bundles into a single Universal macOS `.app`
-/// using `lipo -create` on the main executable and any matching Frameworks `.dylib`s.
+/// using `lipo -create` on the main executable and all nested Mach-O binaries in
+/// `Contents/Frameworks`, `Contents/PlugIns`, and `Contents/Helpers`.
 pub fn merge_macos_universal(
   arm64_app : String,
   x86_64_app : String,
@@ -137,22 +206,13 @@ pub fn merge_macos_universal(
   let _ = run_checked("/usr/bin/lipo", [
     "-create", arm_bin, x64_bin, "-output", out_bin,
   ])
-  let arm_fw = join_path(arm64_app, "Contents/Frameworks")
-  let x64_fw = join_path(x86_64_app, "Contents/Frameworks")
-  let out_fw = join_path(out_app, "Contents/Frameworks")
-  if (@CoreFfi.fs_is_dir(arm_fw) catch { _ => false }) &&
-    (@CoreFfi.fs_is_dir(x64_fw) catch { _ => false }) {
-    let entries = @CoreFfi.fs_list_dir(arm_fw) catch { _ => [] }
-    for f in entries {
-      if f.has_suffix(".dylib") {
-        let a = join_path(arm_fw, f)
-        let x = join_path(x64_fw, f)
-        let o = join_path(out_fw, f)
-        if (@CoreFfi.fs_is_file(x) catch { _ => false }) {
-          let _ = run_checked("/usr/bin/lipo", ["-create", a, x, "-output", o])
-        }
-      }
-    }
+  for sub in ["Contents/Frameworks", "Contents/PlugIns", "Contents/Helpers"] {
+    lipo_merge_tree(
+      join_path(arm64_app, sub),
+      join_path(x86_64_app, sub),
+      join_path(out_app, sub),
+      0,
+    )
   }
   out_app
 }

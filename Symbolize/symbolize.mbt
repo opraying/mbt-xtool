@@ -16,6 +16,7 @@ pub(all) struct CrashFrame {
 priv struct ParsedFrame {
   frame : CrashFrame
   load_addr : String?
+  is_relative : Bool
 }
 
 ///|
@@ -218,6 +219,7 @@ fn parse_android_at(
       resolved_location: "",
     },
     load_addr: None,
+    is_relative: false,
   })
 }
 
@@ -308,6 +310,7 @@ fn parse_apple_frame(raw_line : String) -> ParsedFrame? {
       resolved_location: "",
     },
     load_addr,
+    is_relative: false,
   })
 }
 
@@ -359,6 +362,7 @@ fn parse_linux_frame(raw_line : String, auto_index : Int32) -> ParsedFrame? {
                 resolved_location: "",
               },
               load_addr: None,
+              is_relative: true,
             })
           }
         }
@@ -403,6 +407,7 @@ fn parse_linux_frame(raw_line : String, auto_index : Int32) -> ParsedFrame? {
       resolved_location: "",
     },
     load_addr: None,
+    is_relative: false,
   })
 }
 
@@ -464,6 +469,7 @@ fn parse_windows_frame(raw_line : String, auto_index : Int32) -> ParsedFrame? {
             resolved_location: "",
           },
           load_addr: None,
+          is_relative: true,
         })
       }
     }
@@ -997,6 +1003,7 @@ async fn resolve_batch_with_llvm(
   tool_path : String,
   binary_path : String,
   addrs : Array[String],
+  relative_address~ : Bool = false,
 ) -> Map[String, (String, String)] {
   let (obj_path, fallback_dir) = resolve_pe_or_pdb_obj(binary_path)
   let json_args : Array[String] = [
@@ -1004,6 +1011,9 @@ async fn resolve_batch_with_llvm(
     "--demangle",
     "--output-style=JSON",
   ]
+  if relative_address {
+    json_args.push("--relative-address")
+  }
   if fallback_dir is Some(dir) {
     json_args.push("--fallback-debug-path=\{dir}")
   }
@@ -1017,6 +1027,9 @@ async fn resolve_batch_with_llvm(
     }
   }
   let text_args : Array[String] = ["--obj=\{obj_path}", "--demangle"]
+  if relative_address {
+    text_args.push("--relative-address")
+  }
   if fallback_dir is Some(dir) {
     text_args.push("--fallback-debug-path=\{dir}")
   }
@@ -1080,9 +1093,29 @@ pub async fn symbolize_log(
     Some(t) => t
     None => return base_frames
   }
+  let target_mod = target_module_basename(bin).to_lower()
+  let mut has_matching_mod = false
+  if !target_mod.is_empty() {
+    for p in parsed {
+      let m = p.frame.module_name.trim().to_lower()
+      if m == target_mod {
+        has_matching_mod = true
+        break
+      }
+    }
+  }
   let seen : Map[String, Bool] = Map([])
   let unique_addrs : Array[String] = []
-  for f in base_frames {
+  let mut any_relative = false
+  for p in parsed {
+    let f = p.frame
+    let m = f.module_name.trim().to_lower()
+    if has_matching_mod && !m.is_empty() && m != target_mod {
+      continue
+    }
+    if p.is_relative {
+      any_relative = true
+    }
     if f.address.length() > 0 && seen.get(f.address) is None {
       seen[f.address] = true
       unique_addrs.push(f.address)
@@ -1091,8 +1124,21 @@ pub async fn symbolize_log(
   if unique_addrs.is_empty() {
     return base_frames
   }
+  let low_bin = bin.to_lower()
+  let use_relative = any_relative &&
+    (
+      low_bin.has_suffix(".exe") ||
+      low_bin.has_suffix(".dll") ||
+      low_bin.has_suffix(".pdb")
+    )
   let resolved = match tool.kind {
-    LlvmSymbolizer => resolve_batch_with_llvm(tool.path, bin, unique_addrs)
+    LlvmSymbolizer =>
+      resolve_batch_with_llvm(
+        tool.path,
+        bin,
+        unique_addrs,
+        relative_address=use_relative,
+      )
     Atos => {
       let (target_load, target_addrs) = resolve_target_load_address_and_addrs(
         parsed, bin,
@@ -1102,6 +1148,11 @@ pub async fn symbolize_log(
   }
   let out : Array[CrashFrame] = []
   for f in base_frames {
+    let m = f.module_name.trim().to_lower()
+    if has_matching_mod && !m.is_empty() && m != target_mod {
+      out.push(f)
+      continue
+    }
     match resolved.get(f.address) {
       Some((sym, loc)) =>
         out.push({

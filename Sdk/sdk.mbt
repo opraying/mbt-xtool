@@ -1309,7 +1309,7 @@ pub fn install_appimage_runtime(
     err => raise SdkError("mkdir '\{target_dir}': \{err}")
   }
   let dst = join_path(target_dir, "runtime-\{clean_arch}")
-  let tmp = "\{dst}.tmp"
+  let tmp = "\{dst}.tmp.\{@CoreFfi.monotonic_ms()}"
   let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
   let download_url = match url {
     Some(u) if !u.trim().is_empty() => u.trim().to_owned()
@@ -1327,20 +1327,17 @@ pub fn install_appimage_runtime(
       "failed to download AppImage runtime from '\{download_url}': \{(res.stderr + res.stdout).trim().to_owned()}",
     )
   }
-  let hdr = @CoreFfi.fs_read_bytes(tmp) catch {
+  let elf = @CoreFfi.inspect_elf(tmp) catch {
     err => {
       let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
-      raise SdkError("read downloaded AppImage runtime: \{err}")
+      raise SdkError("inspect downloaded AppImage runtime: \{err}")
     }
   }
-  if hdr.length() < 16 ||
-    hdr[0] != b'\x7f' ||
-    hdr[1] != b'E' ||
-    hdr[2] != b'L' ||
-    hdr[3] != b'F' {
+  let expected_machine = if clean_arch == "aarch64" { 183 } else { 62 }
+  if !elf.is_elf || elf.machine != expected_machine {
     let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
     raise SdkError(
-      "downloaded AppImage runtime from '\{download_url}' is not a valid ELF binary",
+      "downloaded AppImage runtime from '\{download_url}' is not a valid \{clean_arch} ELF binary (is_elf=\{elf.is_elf}, e_machine=\{elf.machine}, expected=\{expected_machine})",
     )
   }
   @CoreFfi.fs_chmod(tmp, 493) catch {

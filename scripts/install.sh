@@ -41,11 +41,13 @@ detect_triple() {
 }
 
 resolve_latest_tag() {
-  local loc
-  loc="$(curl -fsSI "https://github.com/${REPO}/releases/latest" \
-    | awk 'BEGIN{IGNORECASE=1} /^location:/ {print $2}' | tr -d '\r\n')"
-  [ -n "$loc" ] || die "Failed to resolve latest release redirect for ${REPO}"
-  echo "${loc##*/}"
+  local eff
+  eff="$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+  [ -n "$eff" ] || die "Failed to resolve latest release redirect for ${REPO}"
+  case "$eff" in
+    */releases/tag/*) echo "${eff##*/}" ;;
+    *) die "Unexpected latest release URL for ${REPO}: ${eff}" ;;
+  esac
 }
 
 verify_sha256() {
@@ -70,7 +72,8 @@ SUMS="SHA256SUMS-cli-${TAG}.txt"
 BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
 TMPDIR_WORK="$(mktemp -d)"
-trap 'rm -rf "$TMPDIR_WORK"' EXIT
+STAGED_BIN=""
+trap 'rm -rf "$TMPDIR_WORK" "${STAGED_BIN:-}"' EXIT
 
 info "Downloading ${ARCHIVE} (${TAG})..."
 curl -fsSL "${BASE_URL}/${ARCHIVE}" -o "${TMPDIR_WORK}/${ARCHIVE}"
@@ -87,8 +90,11 @@ NEW_BIN="${TMPDIR_WORK}/mx-${TAG}-${TRIPLE}/mx"
 
 VER_OUT="$("$NEW_BIN" version)" || die "Smoke test failed for downloaded mx binary"
 mkdir -p "$INSTALL_DIR"
-mv -f "$NEW_BIN" "${INSTALL_DIR}/mx.new"
-mv -f "${INSTALL_DIR}/mx.new" "${INSTALL_DIR}/mx"
+STAGED_BIN="$(mktemp "${INSTALL_DIR}/.mx.new.XXXXXX")"
+cp "$NEW_BIN" "$STAGED_BIN"
+chmod +x "$STAGED_BIN"
+mv -f "$STAGED_BIN" "${INSTALL_DIR}/mx"
+STAGED_BIN=""
 ok "Installed ${VER_OUT} -> ${INSTALL_DIR}/mx"
 
 case ":${PATH}:" in

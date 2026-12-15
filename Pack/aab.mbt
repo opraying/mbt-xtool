@@ -39,7 +39,8 @@ fn str_to_ascii_bytes(s : String) -> Bytes {
 
 ///|
 /// Encodes Google Play `BundleConfig.pb` (`bundletool.version = "1.18.1"`,
-/// ensuring native libraries remain uncompressed for 16 KiB page alignment).
+/// plus `optimizations.uncompress_native_libraries { enabled: true, alignment: PAGE_ALIGNMENT_16K }`
+/// so Google Play generates 16 KiB-aligned split APKs required on Android 15+).
 pub fn encode_bundle_config_pb(
   uncompressed_globs~ : Array[String] = [],
 ) -> Bytes {
@@ -47,6 +48,13 @@ pub fn encode_bundle_config_pb(
   pb_bytes(bundletool, 2, str_to_ascii_bytes("1.18.1"))
   let config : Array[Byte] = []
   pb_bytes(config, 1, Bytes::from_array(bundletool[:]))
+  // Field 2: Optimizations { field 2: UncompressNativeLibraries { enabled = true (1), alignment = PAGE_ALIGNMENT_16K (2) } }
+  let uncomp_native : Array[Byte] = []
+  pb_enum(uncomp_native, 1, 1UL)
+  pb_enum(uncomp_native, 2, 2UL)
+  let optimizations : Array[Byte] = []
+  pb_bytes(optimizations, 2, Bytes::from_array(uncomp_native[:]))
+  pb_bytes(config, 2, Bytes::from_array(optimizations[:]))
   if !uncompressed_globs.is_empty() {
     let comp : Array[Byte] = []
     for g in uncompressed_globs {
@@ -129,20 +137,22 @@ fn discover_jarsigner_bin(keytool_path : String) -> String {
 /// Packs and JAR-signs a Google Play-ready Android App Bundle (`.aab`)
 /// without Gradle or `bundletool`.
 pub fn pack_android_aab(spec : AndroidPackSpec) -> PackOutput raise PackError {
+  let (lib_slug, abi) = validate_android_pack_inputs(spec)
   let tools = discover_android_tools(spec)
-  let lib_slug = sanitize_slug(spec.lib_slug)
-  let abi = if spec.abi.trim().is_empty() { "arm64-v8a" } else { spec.abi }
   let aab_name = if spec.apk_name.trim().is_empty() {
     "\{lib_slug}.aab"
   } else if spec.apk_name.has_suffix(".aab") {
-    spec.apk_name
+    validate_filename_segment(spec.apk_name, "Android aab_name")
   } else if spec.apk_name.has_suffix(".apk") {
-    spec.apk_name
-    .clamped_view(start=0, end=spec.apk_name.length() - 4)
-    .to_owned() +
-    ".aab"
+    validate_filename_segment(
+      spec.apk_name
+      .clamped_view(start=0, end=spec.apk_name.length() - 4)
+      .to_owned() +
+      ".aab",
+      "Android aab_name",
+    )
   } else {
-    "\{spec.apk_name}.aab"
+    validate_filename_segment("\{spec.apk_name}.aab", "Android aab_name")
   }
 
   @CoreFfi.fs_mkdir_all(spec.out_dir) catch {
@@ -355,11 +365,11 @@ pub fn pack_android_aab(spec : AndroidPackSpec) -> PackOutput raise PackError {
     "XTOOL_KS_PASS": spec.keystore_pass,
     "XTOOL_KEY_PASS": spec.key_pass,
   }
+  // Let JDK jarsigner auto-select the signature algorithm matching the keystore key
+  // (RSA -> SHA256withRSA, EC -> SHA256withECDSA) so modern ECDSA Play keys work.
   run_checked(
     jarsigner,
     [
-      "-sigalg",
-      "SHA256withRSA",
       "-digestalg",
       "SHA-256",
       "-keystore",

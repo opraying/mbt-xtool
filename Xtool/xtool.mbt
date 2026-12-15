@@ -334,11 +334,15 @@ fn write_sidecar_build_log(
     sb.write_char('\n')
   }
   let content = sb.to_string()
-  if content.is_empty() || dir.trim().is_empty() {
+  if dir.trim().is_empty() {
+    return ""
+  }
+  let log_path = join_path(dir, "build.log")
+  if content.is_empty() {
+    let _ = @CoreFfi.fs_remove_all(log_path) catch { _ => () }
     return ""
   }
   let _ = @CoreFfi.fs_mkdir_all(dir) catch { _ => () }
-  let log_path = join_path(dir, "build.log")
   let ok = try {
     @CoreFfi.fs_write_text(log_path, content, mode=420)
     true
@@ -621,7 +625,29 @@ async fn prepare_pack_binary(
   let cache_sha_path = join_path(symbols_dir, ".strip-\{slug}.sha256")
   let cached_bin = join_path(symbols_dir, "\{slug}.stripped")
   let src_sha = @CoreFfi.sha256_file(binary_path) catch { _ => "" }
+  let sidecar_present = match target {
+    MacosArm64 | MacosX86_64 | IosArm64 | IosSimArm64 =>
+      if resolve_exe_in_path("dsymutil") is Some(_) {
+        @CoreFfi.fs_is_dir(join_path(symbols_dir, "\{slug}.dSYM")) catch {
+          _ => false
+        }
+      } else {
+        true
+      }
+    LinuxX86_64 | LinuxArm64 =>
+      @CoreFfi.fs_is_file(join_path(symbols_dir, "\{slug}.debug")) catch {
+        _ => false
+      }
+    AndroidArm64 | AndroidX86_64 => {
+      let lslug = slug.replace_all(old="-", new="_")
+      @CoreFfi.fs_is_file(join_path(symbols_dir, "lib\{lslug}.unstripped.so")) catch {
+        _ => false
+      }
+    }
+    _ => true
+  }
   if !src_sha.is_empty() &&
+    sidecar_present &&
     (@CoreFfi.fs_is_file(cached_bin) catch { _ => false }) {
     let prev_sha = (@CoreFfi.fs_read_text(cache_sha_path) catch { _ => "" })
       .trim()
@@ -637,61 +663,92 @@ async fn prepare_pack_binary(
   @CoreFfi.fs_copy_file(binary_path, staged, mode=493) catch {
     _ => return (binary_path, None, false)
   }
+  let save_strip_cache = fn() {
+    if !src_sha.is_empty() {
+      let ts = @CoreFfi.monotonic_ms()
+      let tmp_bin = "\{cached_bin}.tmp.\{ts}"
+      let tmp_sha = "\{cache_sha_path}.tmp.\{ts}"
+      let copied = try {
+        @CoreFfi.fs_copy_file(staged, tmp_bin, mode=493)
+        @CoreFfi.fs_rename(tmp_bin, cached_bin)
+        true
+      } catch {
+        _ => {
+          let _ = @CoreFfi.fs_remove_all(tmp_bin) catch { _ => () }
+          false
+        }
+      }
+      if copied {
+        let _ = try {
+          @CoreFfi.fs_write_text(tmp_sha, src_sha, mode=420)
+          @CoreFfi.fs_rename(tmp_sha, cache_sha_path)
+        } catch {
+          _ => {
+            let _ = @CoreFfi.fs_remove_all(tmp_sha) catch { _ => () }
+          }
+        }
+      }
+    }
+  }
   match target {
     MacosArm64 | MacosX86_64 | IosArm64 | IosSimArm64 => {
       let dsym_out = join_path(symbols_dir, "\{slug}.dSYM")
       @CoreFfi.fs_remove_all(dsym_out) catch {
         _ => ()
       }
+      let mut dsym_ok = true
       if resolve_exe_in_path("dsymutil") is Some(dsym_bin) {
-        let _ = run_tool_quiet(dsym_bin, [binary_path, "-o", dsym_out])
+        let (drc, _) = run_tool_quiet(dsym_bin, [binary_path, "-o", dsym_out])
+        dsym_ok = drc == 0
       }
+      let mut strip_ok = false
       if @async.platform is MacOS {
         let strip_bin = resolve_exe_in_path("strip").unwrap_or("/usr/bin/strip")
-        let _ = run_tool_quiet(strip_bin, ["-x", staged])
+        let (src, _) = run_tool_quiet(strip_bin, ["-x", staged])
+        strip_ok = src == 0
       } else if (@Build.discover_llvm_bin("llvm-strip") catch { _ => None })
         is Some(lstrip) {
-        let _ = run_tool_quiet(lstrip, ["--strip-unneeded", staged])
+        let (src, _) = run_tool_quiet(lstrip, ["--strip-unneeded", staged])
+        strip_ok = src == 0
       }
-      if !src_sha.is_empty() {
-        let _ = @CoreFfi.fs_copy_file(staged, cached_bin, mode=493) catch {
-          _ => ()
-        }
-        let _ = @CoreFfi.fs_write_text(cache_sha_path, src_sha, mode=420) catch {
-          _ => ()
-        }
+      if strip_ok && dsym_ok {
+        save_strip_cache()
       }
       (staged, Some(staged), false)
     }
     LinuxX86_64 | LinuxArm64 => {
       let sym_out = join_path(symbols_dir, "\{slug}.debug")
-      @CoreFfi.fs_copy_file(binary_path, sym_out, mode=420) catch {
-        _ => ()
+      let sym_ok = try {
+        @CoreFfi.fs_copy_file(binary_path, sym_out, mode=420)
+        true
+      } catch {
+        _ => false
       }
+      let mut strip_ok = false
       match (@Build.discover_llvm_bin("llvm-strip") catch { _ => None }) {
         Some(lstrip) => {
-          let _ = run_tool_quiet(lstrip, ["--strip-unneeded", staged])
+          let (src, _) = run_tool_quiet(lstrip, ["--strip-unneeded", staged])
+          strip_ok = src == 0
         }
         None =>
           if resolve_exe_in_path("strip") is Some(sbin) {
-            let _ = run_tool_quiet(sbin, ["--strip-unneeded", staged])
+            let (src, _) = run_tool_quiet(sbin, ["--strip-unneeded", staged])
+            strip_ok = src == 0
           }
       }
-      if !src_sha.is_empty() {
-        let _ = @CoreFfi.fs_copy_file(staged, cached_bin, mode=493) catch {
-          _ => ()
-        }
-        let _ = @CoreFfi.fs_write_text(cache_sha_path, src_sha, mode=420) catch {
-          _ => ()
-        }
+      if strip_ok && sym_ok {
+        save_strip_cache()
       }
       (staged, Some(staged), false)
     }
     AndroidArm64 | AndroidX86_64 => {
       let lib_slug = slug.replace_all(old="-", new="_")
       let sym_out = join_path(symbols_dir, "lib\{lib_slug}.unstripped.so")
-      @CoreFfi.fs_copy_file(binary_path, sym_out, mode=420) catch {
-        _ => ()
+      let sym_ok = try {
+        @CoreFfi.fs_copy_file(binary_path, sym_out, mode=420)
+        true
+      } catch {
+        _ => false
       }
       let strip_bin : String? = match
         (@Build.discover_android_ndk(26) catch { _ => None }) {
@@ -715,16 +772,13 @@ async fn prepare_pack_binary(
         }
         None => @Build.discover_llvm_bin("llvm-strip") catch { _ => None }
       }
+      let mut strip_ok = false
       if strip_bin is Some(sb) {
-        let _ = run_tool_quiet(sb, ["--strip-unneeded", staged])
+        let (src, _) = run_tool_quiet(sb, ["--strip-unneeded", staged])
+        strip_ok = src == 0
       }
-      if !src_sha.is_empty() {
-        let _ = @CoreFfi.fs_copy_file(staged, cached_bin, mode=493) catch {
-          _ => ()
-        }
-        let _ = @CoreFfi.fs_write_text(cache_sha_path, src_sha, mode=420) catch {
-          _ => ()
-        }
+      if strip_ok && sym_ok {
+        save_strip_cache()
       }
       (staged, Some(staged), false)
     }
@@ -893,10 +947,11 @@ async fn prepare_android_mbt_activity(
     "JNI_STUB_LOAD_LIB": "0",
     "JNI_STUBS": stub_paths.join(" "),
   }
+  let jni_build_dir = join_path(stage_root, "jnihostgen-build")
   let (gen_rc, gen_err) = if @async.platform is Windows {
     run_tool_quiet(
       moon_bin,
-      ["run", "--target", "native", "JniHostGen"],
+      ["run", "--target", "native", "--target-dir", jni_build_dir, "JniHostGen"],
       cwd=jni_dir,
       extra_env=jni_env,
     )
@@ -905,7 +960,7 @@ async fn prepare_android_mbt_activity(
       "env",
       [
         "-u", "MOON_CC", "-u", "MOON_AR", "-u", "JNI_TARGET", moon_bin, "run", "--target",
-        "native", "JniHostGen",
+        "native", "--target-dir", jni_build_dir, "JniHostGen",
       ],
       cwd=jni_dir,
       extra_env=jni_env,
@@ -1679,6 +1734,15 @@ pub async fn XtoolContext::pack(
     bres.stdout,
     bres.stderr,
   )
+  let effective_bundle_id = match target {
+    AndroidArm64 | AndroidX86_64 =>
+      if self.manifest.android.application_id.is_empty() {
+        sanitize_android_id(self.manifest.app.id)
+      } else {
+        sanitize_android_id(self.manifest.android.application_id)
+      }
+    _ => self.manifest.app.id
+  }
   {
     target: tid,
     format: pout.format,
@@ -1686,7 +1750,7 @@ pub async fn XtoolContext::pack(
     target_dir: bres.target_dir,
     sha256: pout.sha256,
     slug: self.manifest.app.slug,
-    bundle_id: self.manifest.app.id,
+    bundle_id: effective_bundle_id,
     build_stdout: bres.stdout,
     build_stderr: bres.stderr,
     build_ms: bres.elapsed_ms,
@@ -1891,14 +1955,47 @@ pub async fn XtoolContext::pack_macos_universal(
   if !skip_codesign {
     let sign_t0 = @CoreFfi.monotonic_ms()
     emit_phase("sign")
-    let spec = @Sign.AppleSignSpec::new(
+    let caps = @Manifest.map_capabilities(
+      self.manifest.capabilities.allow,
+      self.manifest.capabilities.reasons,
+    ) catch {
+      err => raise XtoolError("Capability mapping error: \{err}")
+    }
+    let ent_stage = join_path(uni_dir, ".entitlements_macos-universal.plist")
+    let ent_path : String? = match
+      render_entitlements_plist(
+        caps.apple_entitlements,
+        self.manifest.apple.macos.entitlements,
+      ) {
+      Some(plist_xml) => {
+        @CoreFfi.fs_write_text(ent_stage, plist_xml, mode=420) catch {
+          err => raise XtoolError("write universal entitlements: \{err}")
+        }
+        Some(ent_stage)
+      }
+      None => None
+    }
+    let signing_id : String? = if self.manifest.apple.signing.trim().is_empty() {
+      None
+    } else {
+      Some(self.manifest.apple.signing.trim().to_owned())
+    }
+    @Pack.sign_macos_bundle(
       merged,
-      identity="adhoc",
-      identifier=Some(self.manifest.app.id),
+      bundle_id=self.manifest.app.id,
+      codesign_identity=signing_id,
+      entitlements_plist=ent_path,
       hardened_runtime=self.manifest.apple.macos.hardened_runtime,
-    )
-    let _ = @Sign.sign_apple(spec) catch {
-      err => raise XtoolError("sign macos-universal failed: \{err}")
+    ) catch {
+      err => {
+        if ent_path is Some(ep) {
+          let _ = @CoreFfi.fs_remove_all(ep) catch { _ => () }
+        }
+        raise XtoolError("sign macos-universal failed: \{err}")
+      }
+    }
+    if ent_path is Some(ep) {
+      let _ = @CoreFfi.fs_remove_all(ep) catch { _ => () }
     }
     record_stage("sign", @CoreFfi.monotonic_ms() - sign_t0)
   }

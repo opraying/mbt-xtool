@@ -196,3 +196,25 @@ test "sign_linux_package validates missing artifact and LinuxSignSpec defaults" 
   }
   assert_true(err_hit)
 }
+
+///|
+test "sign_windows custom sign_command safely handles spaces and shell metacharacters without injection" {
+  if !@CoreFfi.fs_is_file("/bin/sh") {
+    return
+  }
+  let base = "scratchpad/sign_win_cmd_injection_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let evil_path = "\{base}/my app $(touch \{base}/PWNED).exe"
+  let out_capture = "\{base}/captured_arg.txt"
+  @CoreFfi.fs_write_bytes(evil_path, b"MZ_DUMMY")
+  let spec = @Sign.WindowsSignSpec::new(
+    evil_path,
+    sign_command=Some("printf '%s' %1 > '\{out_capture}'"),
+  )
+  let signed = @Sign.sign_windows(spec)
+  assert_eq(signed, evil_path)
+  assert_false(@CoreFfi.fs_is_file("\{base}/PWNED"))
+  assert_eq(@CoreFfi.fs_read_text(out_capture), evil_path)
+  @CoreFfi.fs_remove_all(base)
+}

@@ -290,7 +290,7 @@ pub fn XtoolContext::check(
         hint: "Set a real reverse-DNS [app].id before publishing to app stores",
       })
     }
-    if self.manifest.entry.macos is Some(_) &&
+    if @Manifest.resolve_entry_pkg(self.manifest, "macos") is Some(_) &&
       !self.manifest.apple.macos.hardened_runtime {
       findings.push({
         severity: "error",
@@ -299,7 +299,7 @@ pub fn XtoolContext::check(
         hint: "Enable hardened_runtime = true in [apple.macos]",
       })
     }
-    if self.manifest.entry.android is Some(_) &&
+    if @Manifest.resolve_entry_pkg(self.manifest, "android") is Some(_) &&
       self.manifest.android.target_sdk < 35 {
       findings.push({
         severity: "error",
@@ -372,7 +372,7 @@ pub fn XtoolContext::check(
   }
 
   // Validate macOS config & existing bundle
-  if self.manifest.entry.macos is Some(_) &&
+  if @Manifest.resolve_entry_pkg(self.manifest, "macos") is Some(_) &&
     matches_target_filter(target_filter, "macos") {
     let mp = self.manifest.apple.macos.info_plist_merge.trim().to_owned()
     if !mp.is_empty() {
@@ -412,7 +412,7 @@ pub fn XtoolContext::check(
         }
       }
     }
-    for tid in ["macos-arm64", "macos-x86_64"] {
+    for tid in ["macos-arm64", "macos-x86_64", "macos-universal"] {
       let bundle = join_path(
         join_path(self.out_dir, tid),
         "\{self.manifest.app.name}.app",
@@ -422,7 +422,7 @@ pub fn XtoolContext::check(
   }
 
   // Validate iOS UISceneDelegate lifecycle contract & existing bundle
-  if self.manifest.entry.ios is Some(ios_pkg) &&
+  if @Manifest.resolve_entry_pkg(self.manifest, "ios") is Some(ios_pkg) &&
     matches_target_filter(target_filter, "ios") {
     let detected = scan_ios_entry_scene_delegates(self.project_dir, ios_pkg)
     let cfg_sd = self.manifest.apple.ios.scene_delegate.trim().to_owned()
@@ -571,7 +571,7 @@ pub fn XtoolContext::check(
   }
 
   // Validate Android manifest & existing APK
-  if self.manifest.entry.android is Some(and_pkg) &&
+  if @Manifest.resolve_entry_pkg(self.manifest, "android") is Some(and_pkg) &&
     matches_target_filter(target_filter, "android") {
     let manifest_xml_path = join_path(
       join_path(self.project_dir, and_pkg),
@@ -642,7 +642,7 @@ pub fn XtoolContext::check(
             continue
           }
           let apk_path = join_path(tid_dir, f)
-          let tmp_dir = join_path(tid_dir, ".mx-check-apk-tmp")
+          let tmp_dir = make_unique_inspect_tmp("mx-check-apk")
           let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
           let extracted = match
             (Ok(@CoreFfi.fs_extract_zip(apk_path, tmp_dir)) catch {
@@ -758,7 +758,7 @@ pub fn XtoolContext::check(
   }
 
   // Validate Windows WinUI 3 runtime prerequisites
-  if self.manifest.entry.windows is Some(_) &&
+  if @Manifest.resolve_entry_pkg(self.manifest, "windows") is Some(_) &&
     matches_target_filter(target_filter, "windows") {
     let backend = self.manifest.windows.ui_backend.trim().to_lower()
     if backend == "winui3" {
@@ -821,7 +821,7 @@ pub fn XtoolContext::check(
   }
 
   // Validate Linux ELF artifacts & inferred .deb Depends
-  if self.manifest.entry.linux is Some(_) &&
+  if @Manifest.resolve_entry_pkg(self.manifest, "linux") is Some(_) &&
     matches_target_filter(target_filter, "linux") {
     let mut checked_any = false
     for tid in ["linux-x86_64", "linux-arm64"] {

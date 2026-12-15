@@ -36,4 +36,28 @@ test "Manifest parses [app].channel and [variant.<name>] overlays" {
     err => Err(err)
   }
   assert_true(missing is Err(_))
+
+  let bad_toml =
+    #|schema_version = 1
+    #|[app]
+    #|name = "Verx Studio"
+    #|id = "com.opraying.verxstudio"
+    #|version = "1.0.0"
+    #|[variant.evil_name]
+    #|name_suffix = "/../escape"
+    #|[variant.evil_ver]
+    #|version_suffix = "../bad"
+  let bad_base = @Manifest.parse_manifest(bad_toml)
+  let r_name : Result[@Manifest.AppManifest, @Manifest.ManifestError] = Ok(
+    bad_base.apply_variant("evil_name"),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(r_name is Err(_))
+  let r_ver : Result[@Manifest.AppManifest, @Manifest.ManifestError] = Ok(
+    bad_base.apply_variant("evil_ver"),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(r_ver is Err(_))
 }

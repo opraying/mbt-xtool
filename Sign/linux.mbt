@@ -52,8 +52,26 @@ fn gpg_detach_sign(path : String, gpg_key : String?) -> String raise SignError {
 }
 
 ///|
+fn find_linux_sign_tool(name : String) -> String? {
+  guard @env.get_env_var("PATH") is Some(path_env) else { return None }
+  let sep = if is_win_host() { ";" } else { ":" }
+  for raw in path_env.split(sep) {
+    let dir = raw.trim().to_owned()
+    if dir.is_empty() {
+      continue
+    }
+    let cand = join_path(dir, name)
+    if (@CoreFfi.fs_is_file(cand) catch { _ => false }) {
+      return Some(cand)
+    }
+  }
+  None
+}
+
+///|
 /// Signs a Linux package (`.deb`, `.rpm`, `.tar.gz`, `.AppImage`) using GPG.
-/// Returns the signed artifact path (or `.asc` detached signature path).
+/// Only falls back to detached `.asc` when `dpkg-sig`/`debsigs`/`rpmsign` are
+/// not installed; real signing errors from installed tools are surfaced directly.
 pub fn sign_linux_package(spec : LinuxSignSpec) -> String raise SignError {
   if spec.path.trim().is_empty() {
     raise SignError("linux sign path must not be empty")
@@ -66,39 +84,59 @@ pub fn sign_linux_package(spec : LinuxSignSpec) -> String raise SignError {
   }
   let low = spec.path.to_lower()
   if low.has_suffix(".deb") {
-    // Prefer dpkg-sig, then debsigs, then detached gpg .asc
-    let args : Array[String] = ["--sign", "builder"]
-    if spec.gpg_key is Some(k) && !k.is_empty() {
-      args.push("-k")
-      args.push(k)
+    if find_linux_sign_tool("dpkg-sig") is Some(bin) {
+      let args : Array[String] = ["--sign", "builder"]
+      if spec.gpg_key is Some(k) && !k.is_empty() {
+        args.push("-k")
+        args.push(k)
+      }
+      args.push(spec.path)
+      let res = @CoreFfi.exec(bin, args) catch {
+        err => raise SignError("failed to invoke dpkg-sig: \{err}")
+      }
+      if res.exit_code != 0 {
+        raise SignError(
+          "dpkg-sig exited \{res.exit_code}: \{(res.stderr + res.stdout).trim().to_owned()}",
+        )
+      }
+      return spec.path
     }
-    args.push(spec.path)
-    match (Ok(@CoreFfi.exec("dpkg-sig", args)) catch { _ => Err(()) }) {
-      Ok(res) if res.exit_code == 0 => return spec.path
-      _ => ()
-    }
-    let ds_args : Array[String] = ["--sign=origin"]
-    if spec.gpg_key is Some(k) && !k.is_empty() {
-      ds_args.push("-k")
-      ds_args.push(k)
-    }
-    ds_args.push(spec.path)
-    match (Ok(@CoreFfi.exec("debsigs", ds_args)) catch { _ => Err(()) }) {
-      Ok(res) if res.exit_code == 0 => return spec.path
-      _ => ()
+    if find_linux_sign_tool("debsigs") is Some(bin) {
+      let ds_args : Array[String] = ["--sign=origin"]
+      if spec.gpg_key is Some(k) && !k.is_empty() {
+        ds_args.push("-k")
+        ds_args.push(k)
+      }
+      ds_args.push(spec.path)
+      let res = @CoreFfi.exec(bin, ds_args) catch {
+        err => raise SignError("failed to invoke debsigs: \{err}")
+      }
+      if res.exit_code != 0 {
+        raise SignError(
+          "debsigs exited \{res.exit_code}: \{(res.stderr + res.stdout).trim().to_owned()}",
+        )
+      }
+      return spec.path
     }
     return gpg_detach_sign(spec.path, spec.gpg_key)
   }
   if low.has_suffix(".rpm") {
-    let args : Array[String] = ["--addsign"]
-    if spec.gpg_key is Some(k) && !k.is_empty() {
-      args.push("--define")
-      args.push("_gpg_name \{k}")
-    }
-    args.push(spec.path)
-    match (Ok(@CoreFfi.exec("rpmsign", args)) catch { _ => Err(()) }) {
-      Ok(res) if res.exit_code == 0 => return spec.path
-      _ => ()
+    if find_linux_sign_tool("rpmsign") is Some(bin) {
+      let args : Array[String] = ["--addsign"]
+      if spec.gpg_key is Some(k) && !k.is_empty() {
+        args.push("--define")
+        args.push("_gpg_name \{k}")
+      }
+      args.push(spec.path)
+      let res = @CoreFfi.exec(bin, args) catch {
+        err => raise SignError("failed to invoke rpmsign: \{err}")
+      }
+      if res.exit_code != 0 {
+        raise SignError(
+          "rpmsign exited \{res.exit_code}: \{(res.stderr + res.stdout).trim().to_owned()}",
+        )
+      }
+      return spec.path
     }
     return gpg_detach_sign(spec.path, spec.gpg_key)
   }

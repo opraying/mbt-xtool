@@ -60,12 +60,20 @@ fn trim_trailing_slash(p : String) -> String {
 }
 
 ///|
-fn parent_dir_str(path : String) -> String {
-  match path.rev_find("/") {
-    Some(i) if i > 0 => path.clamped_view(start=0, end=i).to_owned()
-    Some(_) => "/"
-    None => "."
+fn make_unique_inspect_tmp(prefix : String) -> String {
+  let base = match @env.get_env_var("TMPDIR") {
+    Some(v) if !v.trim().is_empty() => v.trim().to_owned()
+    _ =>
+      match @env.get_env_var("TEMP") {
+        Some(v) if !v.trim().is_empty() => v.trim().to_owned()
+        _ =>
+          match @env.get_env_var("TMP") {
+            Some(v) if !v.trim().is_empty() => v.trim().to_owned()
+            _ => "/tmp"
+          }
+      }
   }
+  join_path(base, "\{prefix}-\{@CoreFfi.monotonic_ms()}")
 }
 
 ///|
@@ -176,8 +184,7 @@ fn inspect_apple_bundle(path : String) -> InspectReport raise XtoolError {
 
 ///|
 fn inspect_apk_file(path : String) -> InspectReport raise XtoolError {
-  let parent = parent_dir_str(path)
-  let tmp_dir = join_path(parent, ".mx-inspect-apk-tmp")
+  let tmp_dir = make_unique_inspect_tmp("mx-inspect-apk")
   let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
   @CoreFfi.fs_extract_zip(path, tmp_dir) catch {
     err => raise XtoolError("extract APK '\{path}': \{err}")
@@ -320,8 +327,7 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
     return inspect_apk_file(clean)
   }
   if lower.has_suffix(".aab") {
-    let parent = parent_dir_str(clean)
-    let tmp_dir = join_path(parent, ".mx-inspect-aab-tmp")
+    let tmp_dir = make_unique_inspect_tmp("mx-inspect-aab")
     let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
     @CoreFfi.fs_extract_zip(clean, tmp_dir) catch {
       err => raise XtoolError("extract AAB '\{clean}': \{err}")

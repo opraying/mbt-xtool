@@ -194,8 +194,16 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
             IconGenerateSpec::new(src_png=png, icns_path=Some(icns_dst)),
           )
           |> ignore
-          let _ = @CoreFfi.fs_copy_file(icns_dst, cached_icns, mode=420) catch {
-            _ => ()
+          let cache_tmp = "\{cached_icns}.tmp.\{@CoreFfi.monotonic_ms()}"
+          if (Ok(@CoreFfi.fs_copy_file(icns_dst, cache_tmp, mode=420)) catch {
+              _ => Err(())
+            })
+            is Ok(_) {
+            let _ = @CoreFfi.fs_rename(cache_tmp, cached_icns) catch {
+              _ => {
+                let _ = @CoreFfi.fs_remove_all(cache_tmp) catch { _ => () }
+              }
+            }
           }
           used_cache = true
         }
@@ -241,85 +249,102 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
   }
 
   if !spec.skip_codesign {
-    // Strip macOS Finder/quarantine extended attributes before signing to
-    // prevent ITMS-91109 and codesign resource-fork detritus rejections.
-    if !is_windows_host() &&
-      (@CoreFfi.fs_is_file("/usr/bin/xattr") catch { _ => false }) {
-      try run_checked("/usr/bin/xattr", ["-cr", app_dir]) |> ignore catch {
-        _ => ()
-      }
-    }
-    let identity = match spec.codesign_identity {
-      Some(id) if !id.is_empty() => id
-      _ => "-"
-    }
-    // Inside-out signing: sign nested dylibs/frameworks/plugins/helpers before outer .app
-    for
-      sub_dir_rel in [
-        "Contents/Frameworks", "Contents/PlugIns", "Contents/Helpers",
-      ] {
-      let sub_dir = join_path(app_dir, sub_dir_rel)
-      if (@CoreFfi.fs_is_dir(sub_dir) catch { _ => false }) {
-        let items = @CoreFfi.fs_list_dir(sub_dir) catch { _ => [] }
-        items.sort()
-        for item in items {
-          let item_path = join_path(sub_dir, item)
-          if identity == "-" || identity == "adhoc" {
-            let sub_spec = Json::object({
-              "path": Json::string(item_path),
-              "identity": Json::string("adhoc"),
-              "hardened_runtime": Json::boolean(spec.hardened_runtime),
-            })
-            let _ = @CoreFfi.apple_sign(sub_spec.stringify()) catch { _ => "" }
-          } else if !is_windows_host() &&
-            (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
-            let sub_args : Array[String] = ["--force", "--sign", identity]
-            if spec.hardened_runtime {
-              sub_args.push("--options")
-              sub_args.push("runtime")
-            }
-            sub_args.push(item_path)
-            run_checked("/usr/bin/codesign", sub_args) |> ignore
-          }
-        }
-      }
-    }
-    if identity == "-" || identity == "adhoc" {
-      let sign_fields : Map[String, Json] = {
-        "path": Json::string(app_dir),
-        "identity": Json::string("adhoc"),
-        "identifier": Json::string(spec.bundle_id),
-        "hardened_runtime": Json::boolean(spec.hardened_runtime),
-      }
-      if spec.entitlements_plist is Some(ep) && !ep.is_empty() {
-        sign_fields["entitlements_path"] = Json::string(ep)
-      }
-      let sign_spec = Json::object(sign_fields)
-      let _ = @CoreFfi.apple_sign(sign_spec.stringify()) catch {
-        err => raise PackError("apple_sign '\{app_dir}': \{err}")
-      }
-    } else if !is_windows_host() &&
-      (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
-      let cs_args : Array[String] = ["--force", "--sign", identity]
-      if spec.hardened_runtime {
-        cs_args.push("--options")
-        cs_args.push("runtime")
-      }
-      if spec.entitlements_plist is Some(ep) && !ep.is_empty() {
-        cs_args.push("--entitlements")
-        cs_args.push(ep)
-      }
-      cs_args.push(app_dir)
-      run_checked("/usr/bin/codesign", cs_args) |> ignore
-    } else {
-      raise PackError(
-        "macOS Keychain signing identity '\{identity}' requires a macOS host; pass ad-hoc identity '-' or use `mx sign --p12/--cert-pem`",
-      )
-    }
+    sign_macos_bundle(
+      app_dir,
+      bundle_id=spec.bundle_id,
+      codesign_identity=spec.codesign_identity,
+      entitlements_plist=spec.entitlements_plist,
+      hardened_runtime=spec.hardened_runtime,
+    )
   }
 
   let sha256 = @CoreFfi.sha256_file(exe_dst) catch {
     err => raise PackError("sha256 '\{exe_dst}': \{err}")
   }
   { artifact_path: app_dir, format: "macos-app", sha256, extra_files, }
+}
+
+///|
+/// Strips extended attributes (`xattr -cr`), performs strict inside-out signing
+/// of nested `Frameworks`/`PlugIns`/`Helpers`, and signs the outer macOS `.app`
+/// bundle with optional entitlements, hardened runtime, and Keychain/ad-hoc identity.
+pub fn sign_macos_bundle(
+  app_dir : String,
+  bundle_id~ : String,
+  codesign_identity~ : String? = None,
+  entitlements_plist~ : String? = None,
+  hardened_runtime~ : Bool = false,
+) -> Unit raise PackError {
+  if !is_windows_host() &&
+    (@CoreFfi.fs_is_file("/usr/bin/xattr") catch { _ => false }) {
+    try run_checked("/usr/bin/xattr", ["-cr", app_dir]) |> ignore catch {
+      _ => ()
+    }
+  }
+  let identity = match codesign_identity {
+    Some(id) if !id.is_empty() => id
+    _ => "-"
+  }
+  for
+    sub_dir_rel in [
+      "Contents/Frameworks", "Contents/PlugIns", "Contents/Helpers",
+    ] {
+    let sub_dir = join_path(app_dir, sub_dir_rel)
+    if (@CoreFfi.fs_is_dir(sub_dir) catch { _ => false }) {
+      let items = @CoreFfi.fs_list_dir(sub_dir) catch { _ => [] }
+      items.sort()
+      for item in items {
+        let item_path = join_path(sub_dir, item)
+        if identity == "-" || identity == "adhoc" {
+          let sub_spec = Json::object({
+            "path": Json::string(item_path),
+            "identity": Json::string("adhoc"),
+            "hardened_runtime": Json::boolean(hardened_runtime),
+          })
+          let _ = @CoreFfi.apple_sign(sub_spec.stringify()) catch { _ => "" }
+        } else if !is_windows_host() &&
+          (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
+          let sub_args : Array[String] = ["--force", "--sign", identity]
+          if hardened_runtime {
+            sub_args.push("--options")
+            sub_args.push("runtime")
+          }
+          sub_args.push(item_path)
+          run_checked("/usr/bin/codesign", sub_args) |> ignore
+        }
+      }
+    }
+  }
+  if identity == "-" || identity == "adhoc" {
+    let sign_fields : Map[String, Json] = {
+      "path": Json::string(app_dir),
+      "identity": Json::string("adhoc"),
+      "identifier": Json::string(bundle_id),
+      "hardened_runtime": Json::boolean(hardened_runtime),
+    }
+    if entitlements_plist is Some(ep) && !ep.is_empty() {
+      sign_fields["entitlements_path"] = Json::string(ep)
+    }
+    let sign_spec = Json::object(sign_fields)
+    let _ = @CoreFfi.apple_sign(sign_spec.stringify()) catch {
+      err => raise PackError("apple_sign '\{app_dir}': \{err}")
+    }
+  } else if !is_windows_host() &&
+    (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
+    let cs_args : Array[String] = ["--force", "--sign", identity]
+    if hardened_runtime {
+      cs_args.push("--options")
+      cs_args.push("runtime")
+    }
+    if entitlements_plist is Some(ep) && !ep.is_empty() {
+      cs_args.push("--entitlements")
+      cs_args.push(ep)
+    }
+    cs_args.push(app_dir)
+    run_checked("/usr/bin/codesign", cs_args) |> ignore
+  } else {
+    raise PackError(
+      "macOS Keychain signing identity '\{identity}' requires a macOS host; pass ad-hoc identity '-' or use `mx sign --p12/--cert-pem`",
+    )
+  }
 }

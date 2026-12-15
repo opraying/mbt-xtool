@@ -984,7 +984,11 @@ async fn cmd_dev(
   let initial = ctx.pack(target, release~) catch {
     err => log.fail("Initial dev pack failed: \{err}")
   }
-  log.ok("dev", "ready: \{initial.target} -> \{initial.artifact_path}")
+  if log.json {
+    println(initial.to_json())
+  } else {
+    log.ok("dev", "ready: \{initial.target} -> \{initial.artifact_path}")
+  }
   if once {
     return
   }
@@ -1185,6 +1189,13 @@ async fn cmd_run(
         sim_launch_args,
       )
     } else if tid.has_prefix("android-") {
+      if artifact.to_lower().has_suffix(".aab") {
+        log.fail(
+          "Cannot deploy Android App Bundle (.aab) directly via adb install",
+          hint="Re-run without -f aab (or pass -f apk) for device/emulator deployment",
+          code=2,
+        )
+      }
       let mut dev_id = device_id
       if dev_id.is_empty() {
         let devs = @Devices.list_devices()
@@ -1382,7 +1393,17 @@ async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
       let out = @Sdk.extract_xcode_xip(xip_path, out_dir~, slim~) catch {
         err => log.fail("sdk extract-xcode failed: \{err}")
       }
-      println(out)
+      if log.json {
+        println(
+          Json::object({
+            "ok": Json::boolean(true),
+            "path": Json::string(out),
+            "slim": Json::boolean(slim),
+          }).stringify(indent=2),
+        )
+      } else {
+        println(out)
+      }
     }
     Some(("install", inst)) =>
       match inst.subcommand {
@@ -1402,10 +1423,20 @@ async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
           ) catch {
             err => log.fail("sdk install linux-stubs failed: \{err}")
           }
-          log.ok(
-            "sdk",
-            "installed \{stubs.length()} Linux stub .so files (arch=\{arch})",
-          )
+          if log.json {
+            println(
+              Json::object({
+                "ok": Json::boolean(true),
+                "arch": Json::string(arch),
+                "count": Json::number(stubs.length().to_double()),
+              }).stringify(indent=2),
+            )
+          } else {
+            log.ok(
+              "sdk",
+              "installed \{stubs.length()} Linux stub .so files (arch=\{arch})",
+            )
+          }
         }
         Some(("windows", sub)) => {
           let out_dir = m_opt_some(sub, "out")
@@ -1428,7 +1459,17 @@ async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
           ) catch {
             err => log.fail("sdk install windows failed: \{err}", code=2)
           }
-          println(out)
+          if log.json {
+            println(
+              Json::object({
+                "ok": Json::boolean(true),
+                "path": Json::string(out),
+                "arches": Json::array(arches.map(fn(a) { Json::string(a) })),
+              }).stringify(indent=2),
+            )
+          } else {
+            println(out)
+          }
         }
         Some(("winappsdk", sub)) => {
           let version = match m_opt_some(sub, "version") {
@@ -1465,7 +1506,18 @@ async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
             "Windows App SDK \{version} (\{arch})",
             @CoreFfi.monotonic_ms() - t0,
           )
-          println(out)
+          if log.json {
+            println(
+              Json::object({
+                "ok": Json::boolean(true),
+                "version": Json::string(version),
+                "arch": Json::string(arch),
+                "path": Json::string(out),
+              }).stringify(indent=2),
+            )
+          } else {
+            println(out)
+          }
         }
         Some(("appimage-runtime", sub)) => {
           let arch = match m_opt_some(sub, "arch") {
@@ -1700,12 +1752,29 @@ async fn cmd_cap_gen(m : @argparse.Matches, log : CliLogger) -> Unit {
     err => log.fail("cap-gen failed: \{err}")
   }
   if out_file.is_empty() {
-    println(code)
+    if log.json {
+      println(
+        Json::object({ "ok": Json::boolean(true), "code": Json::string(code) }).stringify(
+          indent=2,
+        ),
+      )
+    } else {
+      println(code)
+    }
   } else {
     @fs.write_text(out_file, code, create_mode=CreateOrTruncate) catch {
       err => log.fail("Failed to write '\{out_file}': \{err}")
     }
-    log.ok("cap-gen", "generated capability scope -> \{out_file}")
+    if log.json {
+      println(
+        Json::object({
+          "ok": Json::boolean(true),
+          "out": Json::string(out_file),
+        }).stringify(indent=2),
+      )
+    } else {
+      log.ok("cap-gen", "generated capability scope -> \{out_file}")
+    }
   }
 }
 
@@ -1723,10 +1792,34 @@ async fn cmd_linux_stubs(m : @argparse.Matches, log : CliLogger) -> Unit {
   ) catch {
     err => log.fail("linux-stubs failed: \{err}")
   }
-  log.ok(
-    "linux-stubs",
-    "generated \{stubs.length()} ELF stub .so files in \{out_dir}",
-  )
+  if log.json {
+    println(
+      Json::object({
+        "ok": Json::boolean(true),
+        "arch": Json::string(arch),
+        "out": Json::string(out_dir),
+        "count": Json::number(stubs.length().to_double()),
+      }).stringify(indent=2),
+    )
+  } else {
+    log.ok(
+      "linux-stubs",
+      "generated \{stubs.length()} ELF stub .so files in \{out_dir}",
+    )
+  }
+}
+
+///|
+fn has_cli_flag_before_sep(args : Array[String], flag : String) -> Bool {
+  for a in args {
+    if a == "--" {
+      return false
+    }
+    if a == flag {
+      return true
+    }
+  }
+  false
 }
 
 ///|
@@ -1757,8 +1850,8 @@ async fn main {
     Help(text) => println(text)
     Version(text) => println(text)
     Failed(err) => {
-      let json_req = cli_args.contains("--json")
-      let no_color = cli_args.contains("--no-color")
+      let json_req = has_cli_flag_before_sep(cli_args, "--json")
+      let no_color = has_cli_flag_before_sep(cli_args, "--no-color")
       let fallback_log : CliLogger = {
         color: detect_color_enabled(
           no_color,

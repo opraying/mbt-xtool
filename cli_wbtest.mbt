@@ -196,4 +196,15 @@ test "CLI formatter helpers and new sdk/sign subcommands work cleanly" {
   assert_eq(m_flag(gsub, "gpg"), true)
   assert_eq(m_flag(gsub, "detached"), true)
   assert_eq(m_opt(gsub, "gpg-key"), "DEADBEEF")
+
+  // Ensure `--json` after `--` pass-through separator is ignored
+  assert_eq(has_cli_flag_before_sep(["--json", "build"], "--json"), true)
+  assert_eq(
+    has_cli_flag_before_sep(["run", "--", "--json", "--no-color"], "--json"),
+    false,
+  )
+  assert_eq(
+    has_cli_flag_before_sep(["run", "--no-color", "--", "--json"], "--no-color"),
+    true,
+  )
 }

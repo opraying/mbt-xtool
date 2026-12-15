@@ -307,3 +307,53 @@ test "inspect_artifact inspects AAB structure and JAR signature presence" {
   assert_true(rendered.contains("jar_signed"))
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+async test "XtoolContext::check runs store compliance via [entry].default fallback" {
+  let base = "scratchpad/xtool_check_default_entry_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let toml =
+    #|schema_version = 1
+    #|
+    #|[app]
+    #|name = "DefaultEntryApp"
+    #|slug = "default-entry"
+    #|id = "com.opraying.defaultentry"
+    #|version = "1.0.0"
+    #|channel = "store"
+    #|
+    #|[entry]
+    #|model = "native"
+    #|default = "app"
+    #|
+    #|[apple.macos]
+    #|hardened_runtime = false
+    #|
+    #|[android]
+    #|target_sdk = 33
+    #|
+  @CoreFfi.fs_write_text("\{base}/mbt-app.toml", toml)
+  let ctx = @Xtool.XtoolContext::load(project_dir=base)
+  let rep = ctx.check()
+  assert_true(rep.error_count() >= 2)
+  assert_true(
+    rep.findings
+    .iter()
+    .any(fn(f) {
+      f.severity == "error" &&
+      f.category == "store" &&
+      f.message.contains("hardened_runtime")
+    }),
+  )
+  assert_true(
+    rep.findings
+    .iter()
+    .any(fn(f) {
+      f.severity == "error" &&
+      f.category == "store" &&
+      f.message.contains("target_sdk")
+    }),
+  )
+  @CoreFfi.fs_remove_all(base)
+}

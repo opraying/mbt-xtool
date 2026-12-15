@@ -1,18 +1,28 @@
 ///|
-test "encode_bundle_config_pb emits bundletool 1.18.1 and uncompressed globs" {
+test "encode_bundle_config_pb emits bundletool 1.18.1, 16KB native alignment, and uncompressed globs" {
   let minimal = @Pack.encode_bundle_config_pb()
-  // Field 1 (Bundletool, len 8): [0x0A, 0x08, 0x12, 0x06, '1','.','1','8','.','1']
-  assert_eq(minimal.length(), 10)
+  // Field 1 (Bundletool, 10 bytes): [0x0A, 0x08, 0x12, 0x06, '1','.','1','8','.','1']
+  // Field 2 (Optimizations -> UncompressNativeLibraries { enabled: true, alignment: PAGE_ALIGNMENT_16K(2) }, 8 bytes):
+  //   [0x12, 0x06, 0x12, 0x04, 0x08, 0x01, 0x10, 0x02]
+  assert_eq(minimal.length(), 18)
   assert_eq(minimal[0], b'\x0A')
   assert_eq(minimal[1], b'\x08')
   assert_eq(minimal[2], b'\x12')
   assert_eq(minimal[3], b'\x06')
   assert_eq(minimal[4], b'1')
   assert_eq(minimal[9], b'1')
+  assert_eq(minimal[10], b'\x12') // field 2 (Optimizations)
+  assert_eq(minimal[11], b'\x06')
+  assert_eq(minimal[12], b'\x12') // field 2 (UncompressNativeLibraries)
+  assert_eq(minimal[13], b'\x04')
+  assert_eq(minimal[14], b'\x08') // enabled = true
+  assert_eq(minimal[15], b'\x01')
+  assert_eq(minimal[16], b'\x10') // alignment = PAGE_ALIGNMENT_16K (2)
+  assert_eq(minimal[17], b'\x02')
 
   let with_glob = @Pack.encode_bundle_config_pb(uncompressed_globs=["**/*.so"])
   assert_true(with_glob.length() > minimal.length())
-  assert_eq(with_glob[10], b'\x1A') // field 3 (Compression), wire type 2
+  assert_eq(with_glob[18], b'\x1A') // field 3 (Compression), wire type 2
 }
 
 ///|
