@@ -35,6 +35,20 @@ Cross-platform native build, packaging, signing, and deployment CLI (`opraying/x
 - **No machine-local paths or SDK redistribution**: Never commit `/Users/...` paths or proprietary Apple/Microsoft/Google SDK binaries.
 - **Inner `ccache` rule**: Never wrap the `cc` shim externally with `ccache`; expand `--target` and `--sysroot` inside `Shim` before invoking `ccache` on `-c` calls only.
 
+## Forced Recipes
+
+| # | Situation | Command (from repo root) | Forbidden substitutes |
+| --- | --- | --- | --- |
+| R1 | Rebuild Rust core after `rust/xtool_core` edit | `./scripts/build-core.sh` then `MOON_WORK=off moon check --deny-warn --target native` | leaving stale `target/<triple>/release/libxtool_core.a` |
+| R3 | Whole-module 0-warning check | `MOON_WORK=off moon check --deny-warn --target native` | per-package `moon check` loop |
+| R4 | Full unit & integration test suite | `MOON_WORK=off moon test --target native` | skipping `cargo test` after Rust edits |
+| R6 | Release CLI binary | `MOON_WORK=off moon build --release --target native .` | shipping unstripped debug binary |
+
+## Guardrails
+
+- **Write-if-changed & `.mbti` sync**: Run `MOON_WORK=off moon info` and `MOON_WORK=off moon fmt --check` before committing; keep public `.mbti` additive unless a breaking change is intentional.
+- **Core manifest sync**: After cutting a `core-v*` release, run `./scripts/local-release-core.sh --sync-from-release <tag>` and `--verify-manifest`.
+
 ## Workspace & Temporary Files
 
 - **Shared workspace**: Use `MOON_WORK=off` when developing/testing `mbt-xtool` itself; `mbt-xtool` discovers active `MOON_WORK` for target apps and isolates per-triple outputs under `<workspace>/_build/xtool/<triple>` without unsetting `MOON_REGISTRY_API`.
