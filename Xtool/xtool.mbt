@@ -1890,7 +1890,12 @@ pub async fn XtoolContext::pack(
         mangle_internal_props=self.manifest.js.mangle_internal_props,
         format=self.manifest.js.format,
         external=self.manifest.js.external,
+        aliases=self.manifest.js.aliases,
         defines=self.manifest.js.defines,
+        jsx=self.manifest.js.jsx,
+        jsx_module=self.manifest.js.jsx_module,
+        jsx_generate=self.manifest.js.jsx_generate,
+        node_builtins_external=self.manifest.js.node_builtins_external,
       )
       let html_template : String? = if !self.manifest.web.html.trim().is_empty() {
         let p = self.manifest.web.html.trim().to_owned()
@@ -1947,7 +1952,12 @@ pub async fn XtoolContext::pack(
         mangle_internal_props=self.manifest.js.mangle_internal_props,
         format=self.manifest.js.format,
         external=self.manifest.js.external,
+        aliases=self.manifest.js.aliases,
         defines=self.manifest.js.defines,
+        jsx=self.manifest.js.jsx,
+        jsx_module=self.manifest.js.jsx_module,
+        jsx_generate=self.manifest.js.jsx_generate,
+        node_builtins_external=self.manifest.js.node_builtins_external,
       )
       let entry_wrapper : String? = if target == Workerd {
         match @Manifest.resolve_entry_pkg(self.manifest, "workerd") {

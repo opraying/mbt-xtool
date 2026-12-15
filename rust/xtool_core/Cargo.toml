@@ -9,7 +9,8 @@ name = "xtool_core"
 crate-type = ["staticlib"]
 
 [features]
-default = ["js-bundler"]
+default = ["js-bundler", "ts-solid"]
+ts-solid = ["js-bundler", "dep:solid-jsx", "dep:rolldown_ecmascript"]
 js-bundler = [
     "dep:anyhow",
     "dep:oxc_allocator",
@@ -18,12 +19,15 @@ js-bundler = [
     "dep:oxc_codegen",
     "dep:oxc_minifier",
     "dep:oxc_parser",
+    "dep:oxc_resolver",
     "dep:oxc_semantic",
     "dep:oxc_span",
     "dep:rolldown",
     "dep:rolldown_common",
     "dep:rolldown_error",
+    "dep:rolldown_fs",
     "dep:rolldown_plugin",
+    "dep:rolldown_resolver",
     "dep:rolldown_sourcemap",
     "dep:rolldown_utils",
     "dep:string_wizard",
@@ -47,6 +51,7 @@ oxc_ast_visit = { version = "0.162.0", optional = true }
 oxc_codegen = { version = "0.162.0", optional = true }
 oxc_minifier = { version = "0.162.0", optional = true }
 oxc_parser = { version = "0.162.0", optional = true }
+oxc_resolver = { version = "11.25.0", optional = true }
 oxc_semantic = { version = "0.162.0", optional = true }
 oxc_span = { version = "0.162.0", optional = true }
 pem = "3"
@@ -54,8 +59,11 @@ plist = "1.7"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "http2", "json", "rustls-tls-native-roots"] }
 rolldown = { version = "1.5.0", optional = true }
 rolldown_common = { version = "1.5.0", optional = true }
+rolldown_ecmascript = { version = "1.5.0", optional = true }
 rolldown_error = { version = "1.5.0", optional = true }
+rolldown_fs = { version = "1.5.0", optional = true }
 rolldown_plugin = { version = "1.5.0", optional = true }
+rolldown_resolver = { version = "1.5.0", optional = true }
 rolldown_sourcemap = { version = "1.5.0", optional = true }
 rolldown_utils = { version = "1.5.0", optional = true }
 rpm = { version = "0.30", default-features = false, features = ["payload", "gzip-compression"] }
@@ -63,6 +71,7 @@ semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
+solid-jsx = { path = "../vendor/solid-jsx", optional = true }
 string_wizard = { version = "1.5.0", optional = true }
 tar = "0.4"
 tokio = { version = "1.52.3", features = ["rt", "rt-multi-thread"], optional = true }

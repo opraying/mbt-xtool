@@ -142,7 +142,12 @@ pub(all) struct JsSection {
   mangle_internal_props : Bool?
   format : String
   external : Array[String]
+  aliases : Map[String, String]
   defines : Map[String, String]
+  jsx : String
+  jsx_module : String
+  jsx_generate : String
+  node_builtins_external : Bool?
   hermes_bytecode : Bool
   hermesc : String
   hermes_bin : String
@@ -827,7 +832,8 @@ fn parse_js_section(
 ) -> JsSection raise ManifestError {
   check_allowed_keys("js", tbl, [
     "bundler", "optimize", "minify", "sourcemap", "blit_checked", "bigint_const_hoist",
-    "mangle_internal_props", "format", "external", "define", "hermes_bytecode", "hermesc",
+    "mangle_internal_props", "format", "external", "alias", "define", "jsx", "jsx_module",
+    "jsx_generate", "node_builtins_external", "hermes_bytecode", "hermesc",
     "hermes_bin", "bun_bytecode", "bun_bin", "workerd_compat_date", "workerd_nodejs_compat",
     "workerd_port",
   ])
@@ -847,6 +853,11 @@ fn parse_js_section(
       "Invalid 'js.workerd_port' \{workerd_port}; expected 1..65535",
     )
   }
+  let alias_tbl = get_opt_table("js.alias", tbl, "alias")
+  let aliases : Map[String, String] = Map([])
+  for k, v in alias_tbl {
+    aliases[k] = expect_str("js.alias", k, v)
+  }
   let define_tbl = get_opt_table("js.define", tbl, "define")
   let defines : Map[String, String] = Map([])
   for k, v in define_tbl {
@@ -864,7 +875,14 @@ fn parse_js_section(
     ),
     format,
     external: get_opt_str_array("js", tbl, "external", []),
+    aliases,
     defines,
+    jsx: get_opt_str("js", tbl, "jsx", ""),
+    jsx_module: get_opt_str("js", tbl, "jsx_module", ""),
+    jsx_generate: get_opt_str("js", tbl, "jsx_generate", ""),
+    node_builtins_external: get_opt_bool_option(
+      "js", tbl, "node_builtins_external",
+    ),
     hermes_bytecode: get_opt_bool("js", tbl, "hermes_bytecode", true),
     hermesc: get_opt_str("js", tbl, "hermesc", ""),
     hermes_bin: get_opt_str("js", tbl, "hermes_bin", ""),

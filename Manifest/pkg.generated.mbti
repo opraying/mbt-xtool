@@ -165,7 +165,12 @@ pub(all) struct JsSection {
   mangle_internal_props : Bool?
   format : String
   external : Array[String]
+  aliases : Map[String, String]
   defines : Map[String, String]
+  jsx : String
+  jsx_module : String
+  jsx_generate : String
+  node_builtins_external : Bool?
   hermes_bytecode : Bool
   hermesc : String
   hermes_bin : String

@@ -12,7 +12,12 @@ pub(all) struct JsBuildOptions {
   mangle_internal_props : Bool?
   format : String
   external : Array[String]
+  aliases : Map[String, String]
   defines : Map[String, String]
+  jsx : String
+  jsx_module : String
+  jsx_generate : String
+  node_builtins_external : Bool?
 }
 
 ///|
@@ -28,7 +33,12 @@ pub fn JsBuildOptions::default(release~ : Bool = false) -> JsBuildOptions {
     mangle_internal_props: None,
     format: "",
     external: [],
+    aliases: Map([]),
     defines: Map([]),
+    jsx: "",
+    jsx_module: "",
+    jsx_generate: "",
+    node_builtins_external: None,
   }
 }
 
@@ -44,7 +54,12 @@ pub fn JsBuildOptions::new(
   mangle_internal_props~ : Bool? = None,
   format~ : String = "",
   external~ : Array[String] = [],
+  aliases~ : Map[String, String] = Map([]),
   defines~ : Map[String, String] = Map([]),
+  jsx~ : String = "",
+  jsx_module~ : String = "",
+  jsx_generate~ : String = "",
+  node_builtins_external~ : Bool? = None,
 ) -> JsBuildOptions {
   {
     bundler,
@@ -57,7 +72,12 @@ pub fn JsBuildOptions::new(
     mangle_internal_props,
     format,
     external,
+    aliases,
     defines,
+    jsx,
+    jsx_module,
+    jsx_generate,
+    node_builtins_external,
   }
 }
 
@@ -125,6 +145,25 @@ pub fn run_js_pipeline_full(
       fields["external"] = Json::array(
         opts.external.map(fn(s) { Json::string(s) }),
       )
+    }
+    if !opts.aliases.is_empty() {
+      let alias_obj : Map[String, Json] = Map([])
+      for k, v in opts.aliases {
+        alias_obj[k] = Json::string(v)
+      }
+      fields["alias"] = Json::object(alias_obj)
+    }
+    if !opts.jsx.trim().is_empty() {
+      fields["jsx"] = Json::string(opts.jsx.trim().to_owned())
+    }
+    if !opts.jsx_module.trim().is_empty() {
+      fields["jsx_module"] = Json::string(opts.jsx_module.trim().to_owned())
+    }
+    if !opts.jsx_generate.trim().is_empty() {
+      fields["jsx_generate"] = Json::string(opts.jsx_generate.trim().to_owned())
+    }
+    if opts.node_builtins_external is Some(nbe) {
+      fields["node_builtins_external"] = Json::boolean(nbe)
     }
     if !opts.defines.is_empty() {
       let def_obj : Map[String, Json] = Map([])

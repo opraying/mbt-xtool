@@ -1,0 +1,23 @@
+# dom-expressions' Oxc JSX compiler (`@dom-expressions/compiler`), vendored
+# without its Node-API adapter and aligned to the guest compiler's Oxc. See
+# README.md for the upstream revision and the local changes.
+[package]
+name = "solid-jsx"
+description = "Solid JSX lowering over an Oxc AST (vendored dom-expressions compiler)"
+version = "0.0.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[dependencies]
+html5ever = "0.39.0"
+htmlize = { version = "1", features = ["unescape"] }
+markup5ever_rcdom = "0.39.0"
+oxc_allocator = "0.162.0"
+oxc_ast = "0.162.0"
+oxc_ast_visit = "0.162.0"
+oxc_codegen = "0.162.0"
+oxc_parser = "0.162.0"
+oxc_span = "0.162.0"
+oxc_str = "0.162.0"
+oxc_syntax = "0.162.0"

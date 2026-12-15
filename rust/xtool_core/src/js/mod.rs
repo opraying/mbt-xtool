@@ -19,6 +19,10 @@ mod optimize;
 #[cfg(feature = "js-bundler")]
 mod private_props;
 #[cfg(feature = "js-bundler")]
+mod shared_fs;
+#[cfg(feature = "ts-solid")]
+mod solid;
+#[cfg(feature = "js-bundler")]
 mod split;
 #[cfg(feature = "js-bundler")]
 mod str_match;
@@ -481,20 +485,13 @@ function $panic() { throw new Error("panic"); }
         let w_req = JsBundleRequest {
             entry: dir.join("entry.js").to_string_lossy().into_owned(),
             cwd: Some(dir.to_string_lossy().into_owned()),
-            output_path: None,
-            sourcemap_path: None,
             runtime: Some("workerd".into()),
             profile: Some("release".into()),
-            format: None,
-            platform: None,
             minify: Some(true),
             sourcemap: Some(false),
-            external: None,
-            define: None,
-            conditions: None,
             optimize_mbt_js: Some(true),
-            passes: None,
             return_code: Some(true),
+            ..Default::default()
         };
         let w_out = bundle_js(&w_req).expect("workerd bundle");
         assert!(w_out.stats.minified);
@@ -505,20 +502,13 @@ function $panic() { throw new Error("panic"); }
         let h_req = JsBundleRequest {
             entry: dir.join("entry.js").to_string_lossy().into_owned(),
             cwd: Some(dir.to_string_lossy().into_owned()),
-            output_path: None,
-            sourcemap_path: None,
             runtime: Some("hermes".into()),
             profile: Some("debug".into()),
-            format: None,
-            platform: None,
             minify: Some(false),
             sourcemap: Some(false),
-            external: None,
-            define: None,
-            conditions: None,
             optimize_mbt_js: Some(true),
-            passes: None,
             return_code: Some(true),
+            ..Default::default()
         };
         let h_out = bundle_js(&h_req).expect("hermes bundle");
         assert!(h_out.stats.esm_lowered);
@@ -967,5 +957,113 @@ function f(bare) {
         // Value-position void 0 aliased to short `let <u>;`, while `===void 0` kept intact
         assert!(out.code.contains("===void 0") || out.code.contains("void 0==="), "{}", out.code);
         assert!(out.code.matches("void 0").count() <= 3, "value void 0 should be aliased: {}", out.code);
+    }
+
+    #[test]
+    fn bundles_in_memory_ts_with_aliases_and_lazy_routes() {
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "/app/shims/fs.ts".to_owned(),
+            "export function readText(p: string): string { return 'VFS:' + p; }\n".to_owned(),
+        );
+        files.insert(
+            "/app/settings.ts".to_owned(),
+            "import { readText } from 'node:fs';\nexport function renderSettings(u: string): string { const r = readText('/cfg/' + u); return 'SETTINGS:' + r; }\n".to_owned(),
+        );
+        files.insert(
+            "/app/main.ts".to_owned(),
+            "import { renderSettings } from './settings';\nconst __mx_lazy_import = <T,>(_n: string, f: () => T) => Promise.resolve(f());\nexport function open(user: string): Promise<string> { return __mx_lazy_import('settings', () => renderSettings(user)); }\n".to_owned(),
+        );
+        let mut alias = std::collections::BTreeMap::new();
+        alias.insert("node:fs".to_owned(), "/app/shims/fs.ts".to_owned());
+
+        let req = JsBundleRequest {
+            entry: "/app/main.ts".to_owned(),
+            cwd: Some("/app".to_owned()),
+            output_path: None,
+            sourcemap_path: None,
+            runtime: Some("web".to_owned()),
+            profile: Some("release".to_owned()),
+            format: Some("esm".to_owned()),
+            platform: None,
+            minify: Some(true),
+            sourcemap: Some(false),
+            external: None,
+            alias: Some(alias),
+            files: Some(files),
+            memory_only: Some(true),
+            jsx: None,
+            jsx_module: None,
+            jsx_generate: None,
+            node_builtins_external: Some(false),
+            define: None,
+            conditions: None,
+            optimize_mbt_js: Some(true),
+            passes: None,
+            return_code: Some(true),
+        };
+        let out = bundle_js(&req).expect("in-memory TS bundle");
+        assert!(
+            out.extra_chunks
+                .iter()
+                .any(|c| c.file_name.starts_with("route-settings.") && c.is_lazy),
+            "expected lazy route chunk from TS entry: {:?}\n{}",
+            out.extra_chunks,
+            out.code
+        );
+        let route = out
+            .extra_chunks
+            .iter()
+            .find(|c| c.file_name.starts_with("route-settings."))
+            .unwrap();
+        assert!(route.code.contains("VFS:") || out.code.contains("VFS:"), "alias shim missing");
+        assert!(route.code.contains("SETTINGS:"), "{}", route.code);
+        assert!(!out.code.contains("SETTINGS:"), "entry must not include lazy route code");
+    }
+
+    #[cfg(feature = "ts-solid")]
+    #[test]
+    fn bundles_in_memory_solid_tsx_universal_and_dom() {
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "/app/renderer.ts".to_owned(),
+            "export function createElement(tag: string) { return { tag, props: {} as any, children: [] as any[] }; }\n\
+             export function setProp(el: any, k: string, v: any) { el.props[k] = v; }\n\
+             export function insert(el: any, v: any) { el.children.push(typeof v === 'function' ? v() : v); }\n\
+             export function effect(fn: () => void) { fn(); }\n\
+             export function createComponent(fn: any, props: any) { return fn(props); }\n"
+                .to_owned(),
+        );
+        files.insert(
+            "/app/App.tsx".to_owned(),
+            "const Badge = (props: { label: string }) => <view class=\"badge\">{props.label}</view>;\n\
+             export function mount(name: string) { return <Badge label={name} />; }\n"
+                .to_owned(),
+        );
+        let mut alias = std::collections::BTreeMap::new();
+        alias.insert("holt/renderer".to_owned(), "/app/renderer.ts".to_owned());
+
+        let req = JsBundleRequest {
+            entry: "/app/App.tsx".to_owned(),
+            cwd: Some("/app".to_owned()),
+            runtime: Some("hermes".to_owned()),
+            profile: Some("debug".to_owned()),
+            format: Some("esm".to_owned()),
+            minify: Some(false),
+            sourcemap: Some(false),
+            alias: Some(alias),
+            files: Some(files),
+            memory_only: Some(true),
+            jsx: Some("solid".to_owned()),
+            jsx_module: Some("holt/renderer".to_owned()),
+            jsx_generate: Some("universal".to_owned()),
+            optimize_mbt_js: Some(false),
+            return_code: Some(true),
+            ..Default::default()
+        };
+        let out = bundle_js(&req).expect("solid tsx universal bundle");
+        assert!(out.code.contains("createElement(\"view\")"), "{}", out.code);
+        assert!(out.code.contains("createComponent("), "{}", out.code);
+        assert!(!out.code.contains("<view"), "JSX must be lowered: {}", out.code);
     }
 }

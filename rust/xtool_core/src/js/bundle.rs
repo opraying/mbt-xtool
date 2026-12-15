@@ -16,14 +16,16 @@ use rolldown::{
 use rolldown_common::bundler_options::{BundlerTransformOptions, TypeScriptOptions};
 use rolldown_common::{
     BundleMode, CodeSplittingMode, Output, PreserveEntrySignatures, RawMinifyOptions,
-    ResolveOptions, SourceMapType,
+    ResolveOptions, SourceMapType, TsConfig,
 };
 use rolldown_error::EventKind;
 use rolldown_plugin::__inner::SharedPluginable;
 use rolldown_plugin::{
-    HookRenderChunkArgs, HookRenderChunkOutput, HookRenderChunkReturn, HookTransformOutputMap,
-    HookUsage, Plugin, PluginContext,
+    HookRenderChunkArgs, HookRenderChunkOutput, HookRenderChunkReturn, HookResolveIdArgs,
+    HookResolveIdOutput, HookResolveIdReturn, HookTransformOutputMap, HookUsage, Plugin,
+    PluginContext,
 };
+use rolldown_resolver::Resolver;
 use rolldown_utils::indexmap::FxIndexMap;
 use serde::Deserialize;
 
@@ -32,6 +34,7 @@ use super::optimize::{
     optimize_source, JsPassOptions, JsRuntime, OptimizeStats, ResolvedPasses,
 };
 use super::private_props;
+use super::shared_fs::{normalize as normalize_vfs_path, OsDiskLoader, SharedFs};
 use super::split::{self, EmittedChunk};
 
 fn tokio_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
@@ -81,7 +84,7 @@ impl BundleFormat {
 }
 
 /// JSON request payload for `xtool_js_bundle`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct JsBundleRequest {
     pub entry: String,
     #[serde(default)]
@@ -104,6 +107,30 @@ pub struct JsBundleRequest {
     pub sourcemap: Option<bool>,
     #[serde(default)]
     pub external: Option<Vec<String>>,
+    /// Exact specifier -> replacement file path or package specifier (e.g.
+    /// `"node:fs" -> "/app/shims/fs.ts"`, `"solid-js" -> "/app/reactive.ts"`).
+    #[serde(default)]
+    pub alias: Option<BTreeMap<String, String>>,
+    /// Optional in-memory virtual files (`path -> source`) for disk-free or
+    /// editor-overlay bundling via `SharedFs`.
+    #[serde(default)]
+    pub files: Option<BTreeMap<String, String>>,
+    /// When `true` and `files` is provided, disables OS disk fallback completely.
+    #[serde(default)]
+    pub memory_only: Option<bool>,
+    /// JSX transform mode (`"preserve"`, `"react-jsx"`, `"react"`, or `"solid"`).
+    #[serde(default)]
+    pub jsx: Option<String>,
+    /// Module specifier imported for Solid JSX runtime helpers (e.g. `"holt/renderer"`).
+    #[serde(default)]
+    pub jsx_module: Option<String>,
+    /// Solid JSX codegen mode (`"universal"` or `"dom"`).
+    #[serde(default)]
+    pub jsx_generate: Option<String>,
+    /// Overrides default runtime `node:*` externalization (set `false` when
+    /// supplying custom `node:*` shims through `alias`).
+    #[serde(default)]
+    pub node_builtins_external: Option<bool>,
     #[serde(default)]
     pub define: Option<BTreeMap<String, String>>,
     #[serde(default)]
@@ -123,6 +150,47 @@ pub struct BundleOutput {
     pub extra_chunks: Vec<EmittedChunk>,
     pub stats: OptimizeStats,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug)]
+struct AliasPlugin {
+    alias: BTreeMap<String, String>,
+    cwd: PathBuf,
+}
+
+impl Plugin for AliasPlugin {
+    fn name(&self) -> Cow<'static, str> {
+        "mx:alias".into()
+    }
+
+    fn register_hook_usage(&self) -> HookUsage {
+        HookUsage::ResolveId
+    }
+
+    async fn resolve_id(
+        &self,
+        _ctx: &PluginContext,
+        args: &HookResolveIdArgs<'_>,
+    ) -> HookResolveIdReturn {
+        let target = self.alias.get(args.specifier).or_else(|| {
+            args.specifier
+                .strip_prefix("node:")
+                .and_then(|bare| self.alias.get(bare))
+        });
+        let Some(mapped) = target else {
+            return Ok(None);
+        };
+        let resolved = if mapped.starts_with('/') {
+            mapped.clone()
+        } else if mapped.starts_with("./") || mapped.starts_with("../") {
+            normalize_vfs_path(&self.cwd.join(mapped))
+                .to_string_lossy()
+                .into_owned()
+        } else {
+            mapped.clone()
+        };
+        Ok(Some(HookResolveIdOutput::from_id(resolved)))
+    }
 }
 
 #[derive(Debug)]
@@ -253,6 +321,9 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
     }
     let run_mbt_opt = req.optimize_mbt_js.unwrap_or(true);
 
+    let use_vfs = req.files.as_ref().is_some_and(|m| !m.is_empty());
+    let memory_only = req.memory_only.unwrap_or(use_vfs);
+
     let raw_entry = Path::new(&req.entry);
     let raw_cwd = req
         .cwd
@@ -260,29 +331,49 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from);
     let proc_cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-    let abs_cwd = match &raw_cwd {
-        Some(c) if c.is_absolute() => c.clone(),
-        Some(c) => proc_cwd.join(c),
-        None => proc_cwd.clone(),
-    };
-    let abs_entry = if raw_entry.is_absolute() {
-        raw_entry.to_path_buf()
-    } else if proc_cwd.join(raw_entry).exists() {
-        proc_cwd.join(raw_entry)
+    let (resolved_entry, cwd) = if use_vfs && memory_only {
+        let vfs_cwd = raw_cwd
+            .as_deref()
+            .map(normalize_vfs_path)
+            .unwrap_or_else(|| {
+                let norm_entry = normalize_vfs_path(raw_entry);
+                norm_entry
+                    .parent()
+                    .filter(|p| !p.as_os_str().is_empty())
+                    .map(Path::to_path_buf)
+                    .unwrap_or_else(|| PathBuf::from("/"))
+            });
+        let vfs_entry = if raw_entry.is_absolute() {
+            normalize_vfs_path(raw_entry)
+        } else {
+            normalize_vfs_path(&vfs_cwd.join(raw_entry))
+        };
+        (vfs_entry.to_string_lossy().into_owned(), vfs_cwd)
     } else {
-        abs_cwd.join(raw_entry)
+        let abs_cwd = match &raw_cwd {
+            Some(c) if c.is_absolute() => c.clone(),
+            Some(c) => proc_cwd.join(c),
+            None => proc_cwd.clone(),
+        };
+        let abs_entry = if raw_entry.is_absolute() {
+            raw_entry.to_path_buf()
+        } else if proc_cwd.join(raw_entry).exists() {
+            proc_cwd.join(raw_entry)
+        } else {
+            abs_cwd.join(raw_entry)
+        };
+        let abs_entry = std::fs::canonicalize(&abs_entry).unwrap_or(abs_entry);
+        let cwd = if raw_cwd.is_some() {
+            std::fs::canonicalize(&abs_cwd).unwrap_or(abs_cwd)
+        } else {
+            abs_entry
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+                .unwrap_or(abs_cwd)
+        };
+        (abs_entry.to_string_lossy().into_owned(), cwd)
     };
-    let abs_entry = std::fs::canonicalize(&abs_entry).unwrap_or(abs_entry);
-    let cwd = if raw_cwd.is_some() {
-        std::fs::canonicalize(&abs_cwd).unwrap_or(abs_cwd)
-    } else {
-        abs_entry
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map(Path::to_path_buf)
-            .unwrap_or(abs_cwd)
-    };
-    let resolved_entry = abs_entry.to_string_lossy().into_owned();
 
     let conditions = req
         .conditions
@@ -293,12 +384,28 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         ..Default::default()
     };
 
+    let alias_map = req.alias.clone().unwrap_or_default();
+    let alias_keys: Arc<Vec<String>> = Arc::new(alias_map.keys().cloned().collect());
+    let node_builtins_external = req.node_builtins_external;
     let user_externals: Arc<Vec<String>> = Arc::new(req.external.clone().unwrap_or_default());
     let external = IsExternal::Fn(Some(Arc::new(move |id: &str, _importer: Option<&str>, _resolved: bool| {
-        let matched = is_runtime_builtin(runtime, id)
-            || user_externals.iter().any(|ext| {
-                ext == id || (ext.ends_with('*') && id.starts_with(&ext[..ext.len() - 1]))
-            });
+        // Explicit user `alias` always wins over default runtime builtin externalization.
+        let is_aliased = alias_keys.iter().any(|k| {
+            k == id || id.strip_prefix("node:").is_some_and(|bare| k == bare)
+        });
+        let matched = if is_aliased {
+            false
+        } else {
+            let builtin = match node_builtins_external {
+                Some(false) if id.starts_with("node:") => false,
+                Some(true) if id.starts_with("node:") => true,
+                _ => is_runtime_builtin(runtime, id),
+            };
+            builtin
+                || user_externals.iter().any(|ext| {
+                    ext == id || (ext.ends_with('*') && id.starts_with(&ext[..ext.len() - 1]))
+                })
+        };
         Box::pin(async move { Ok(matched) })
     })));
 
@@ -320,6 +427,33 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
     let stats = Arc::new(Mutex::new(OptimizeStats::default()));
     let safe_core_fields = Arc::new(Mutex::new(Vec::<String>::new()));
     let mut plugins: Vec<SharedPluginable> = Vec::new();
+    if !alias_map.is_empty() {
+        plugins.push(Plugin::new_shared(AliasPlugin {
+            alias: alias_map,
+            cwd: cwd.clone(),
+        }));
+    }
+    #[cfg(feature = "ts-solid")]
+    if req
+        .jsx
+        .as_deref()
+        .is_some_and(|j| j.trim().eq_ignore_ascii_case("solid"))
+    {
+        let default_gen = if runtime == JsRuntime::Web {
+            "dom"
+        } else {
+            "universal"
+        };
+        let gen_mode = req
+            .jsx_generate
+            .as_deref()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(default_gen);
+        let jsx_mod = req.jsx_module.as_deref().unwrap_or("");
+        plugins.push(Plugin::new_shared(super::solid::SolidJsxPlugin::new(
+            jsx_mod, gen_mode,
+        )));
+    }
     if run_mbt_opt {
         plugins.push(Plugin::new_shared(MbtJsOptimizePlugin {
             passes: passes.clone(),
@@ -328,12 +462,21 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         }));
     }
 
+    let jsx_transform = match req.jsx.as_deref().map(str::trim) {
+        Some("preserve") | Some("solid") => Some(rolldown::Either::Left("preserve".to_owned())),
+        Some("react-jsx") | Some("automatic") => {
+            Some(rolldown::Either::Left("react-jsx".to_owned()))
+        }
+        Some("react") | Some("classic") => Some(rolldown::Either::Left("react".to_owned())),
+        _ => None,
+    };
+
     let bundler_options = BundlerOptions {
         input: Some(vec![InputItem {
             import: resolved_entry,
             name: None,
         }]),
-        cwd: Some(cwd),
+        cwd: Some(cwd.clone()),
         platform: Some(platform),
         format: Some(match format {
             BundleFormat::Esm | BundleFormat::Script => OutputFormat::Esm,
@@ -355,8 +498,9 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
             None
         },
         define: (!define.is_empty()).then_some(define),
-        resolve: Some(resolve),
+        resolve: Some(resolve.clone()),
         transform: Some(BundlerTransformOptions {
+            jsx: jsx_transform,
             target: Some(rolldown::Either::Left("es2022".to_owned())),
             typescript: Some(TypeScriptOptions {
                 only_remove_type_imports: Some(true),
@@ -375,18 +519,52 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
     })
     .map_err(|err| format!("js bundle: init failed: {err:?}"))?;
 
-    let bundle = factory
-        .create_bundle(BundleMode::FullBuild, None)
-        .map_err(|err| format!("js bundle: create_bundle failed: {err:?}"))?;
-    let output = tokio_runtime()?
-        .block_on(async move { Box::pin(bundle.generate()).await })
-        .map_err(|errors| {
-            errors
-                .iter()
-                .map(|e| format!("js bundle: {e}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        })?;
+    let output = if let Some(virtual_files) = req.files.as_ref().filter(|m| !m.is_empty()) {
+        let store = if memory_only {
+            SharedFs::default()
+        } else {
+            SharedFs::with_loader(Arc::new(OsDiskLoader))
+        };
+        for (k, v) in virtual_files {
+            let p = Path::new(k);
+            let full = if p.is_absolute() {
+                normalize_vfs_path(p)
+            } else {
+                normalize_vfs_path(&cwd.join(p))
+            };
+            store.insert_text(&full.to_string_lossy(), v.clone());
+        }
+        let resolver = Arc::new(Resolver::new(
+            store.clone(),
+            cwd,
+            platform,
+            &TsConfig::default(),
+            resolve,
+        ));
+        let bundle = factory.create_bundle_with_fs(store, resolver);
+        tokio_runtime()?
+            .block_on(async move { Box::pin(bundle.generate()).await })
+            .map_err(|errors| {
+                errors
+                    .iter()
+                    .map(|e| format!("js bundle: {e}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })?
+    } else {
+        let bundle = factory
+            .create_bundle(BundleMode::FullBuild, None)
+            .map_err(|err| format!("js bundle: create_bundle failed: {err:?}"))?;
+        tokio_runtime()?
+            .block_on(async move { Box::pin(bundle.generate()).await })
+            .map_err(|errors| {
+                errors
+                    .iter()
+                    .map(|e| format!("js bundle: {e}"))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })?
+    };
 
     // For Hermes/Script targets, unresolved imports are fatal (no runtime module loader).
     if format == BundleFormat::Script {
