@@ -712,7 +712,10 @@ pub fn run_icf_and_forwarders(
             groups.entry((tag, norm_tokens)).or_default().push(sym);
         }
 
-        // Deterministic canonical selection: exported first, else earliest fn_index
+        // Deterministic layer-aware canonical selection: exported first, then lowest
+        // architectural module layer (`core` < foundation < `ui` < `tailwind` < `ui-kit` < app),
+        // then earliest fn_index. This preserves 100% of ICF folding while preventing artificial
+        // `core -> vendor` or `tailwind -> ui-kit` SCC cycles during Web chunk splitting.
         let mut merges: BTreeMap<usize, (SymbolId, Vec<SymbolId>)> = BTreeMap::new();
         for (_, mut syms) in groups {
             if syms.len() < 2 {
@@ -720,7 +723,11 @@ pub fn run_icf_and_forwarders(
             }
             syms.sort_by_key(|&s| {
                 let info = &fn_infos[&s];
-                (!info.is_exported, info.fn_index)
+                (
+                    !info.is_exported,
+                    super::split::module_layer_rank(scoping.symbol_name(s)),
+                    info.fn_index,
+                )
             });
             let canon = syms[0];
             let dups: Vec<SymbolId> = syms

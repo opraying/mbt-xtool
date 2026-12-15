@@ -40,7 +40,7 @@ use super::optimize::{apply_edits, run_oxc_minify};
 /// Minimum whole-bundle size (bytes, pre-minify) before automatic module chunking activates.
 const AUTO_SPLIT_MIN_TOTAL_BYTES: usize = 350 * 1024;
 /// Minimum non-entry vendor module size (bytes, pre-minify) to earn its own static chunk.
-const AUTO_SPLIT_MIN_MODULE_BYTES: usize = 150 * 1024;
+const AUTO_SPLIT_MIN_MODULE_BYTES: usize = 350 * 1024;
 
 /// A single emitted ESM chunk produced by `split_web_esm`.
 #[derive(Clone, Debug)]
@@ -114,6 +114,35 @@ fn decode_mbt_module(sym: &str) -> Option<String> {
         Some(format!("{}/{}", segs[0], segs[1]))
     } else {
         None
+    }
+}
+
+/// Returns the architectural dependency layer rank for a MoonBit symbol name so ICF
+/// canonical selection prefers lower-layer (`core` < foundation < `ui`/`ui-host` < `tailwind`
+/// < `ui-kit` < app) representatives, preventing artificial upward `core -> vendor` SCC cycles.
+pub(super) fn module_layer_rank(sym: &str) -> u8 {
+    let Some(m) = decode_mbt_module(sym) else {
+        return 0; // MoonBit stdlib / runtime / core
+    };
+    match m.as_str() {
+        "opraying/js"
+        | "opraying/concurrent"
+        | "opraying/effect"
+        | "opraying/colors"
+        | "opraying/reactive"
+        | "opraying/reconciler"
+        | "opraying/taffy"
+        | "opraying/fabric"
+        | "opraying/webgpu"
+        | "opraying/devtools" => 1,
+        "opraying/ui"
+        | "opraying/ui-host"
+        | "opraying/ui-native"
+        | "opraying/motion" => 2,
+        "opraying/tailwind" => 3,
+        "opraying/ui-kit" => 4,
+        _ if m.starts_with("moonbitlang/") => 0,
+        _ => 5, // App module
     }
 }
 
@@ -881,6 +910,57 @@ fn split_esm_impl(
             }
         }
         if !pulled {
+            break;
+        }
+    }
+
+    // Demote any leaf constant / helper (in `entry` or a vendor chunk `cid >= 2`) that is
+    // referenced by at least one OTHER chunk AND does not itself reference any non-`core`
+    // chunk down into `core` (chunk 1). This eliminates artificial cross-vendor cycles
+    // created when `const_pool_dedup` picks a single canonical constant shared across modules
+    // (e.g. `StringView("", 0, 0)` shared by `core`, `tailwind`, and `ui-kit`).
+    loop {
+        let mut demoted = false;
+        let mut external_ref_stmts: HashSet<usize> = HashSet::new();
+        for st in &stmts {
+            let Some(src_c) = stmt_chunk[st.idx] else {
+                continue;
+            };
+            for &sym in &st.refs {
+                if let Some(&tidx) = sym_to_stmt.get(&sym) {
+                    if let Some(dst_c) = stmt_chunk[tidx] {
+                        if dst_c != 1 && dst_c != src_c {
+                            external_ref_stmts.insert(tidx);
+                        }
+                    }
+                }
+            }
+        }
+        for tidx in external_ref_stmts {
+            if stmts[tidx].is_import_or_export
+                || matches!(program.body[tidx], Statement::ExpressionStatement(_))
+            {
+                continue;
+            }
+            let hosts_lazy = lazy_calls.iter().any(|lc| {
+                lc.call_span.start >= stmts[tidx].span.start
+                    && lc.call_span.end <= stmts[tidx].span.end
+            });
+            if hosts_lazy {
+                continue;
+            }
+            let refs_non_core = stmts[tidx].refs.iter().any(|sym| {
+                sym_to_stmt
+                    .get(sym)
+                    .and_then(|&d| stmt_chunk[d])
+                    .is_some_and(|c| c != 1)
+            });
+            if !refs_non_core {
+                stmt_chunk[tidx] = Some(1);
+                demoted = true;
+            }
+        }
+        if !demoted {
             break;
         }
     }
