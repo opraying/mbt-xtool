@@ -1,0 +1,308 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "opraying/xtool/Axml"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn encode(AxmlDoc) -> Bytes raise AxmlError
+
+pub fn encode_arsc(ResTable) -> Bytes raise ArscError
+
+pub fn inspect_android_manifest(Bytes, arsc_bytes? : Bytes?) -> AndroidManifestSummary raise AxmlError
+
+pub fn parse(Bytes) -> AxmlDoc raise AxmlError
+
+pub fn parse_arsc(Bytes) -> ResTable raise ArscError
+
+pub fn resolve_attr_value(AxmlDoc, ResTable, XmlAttribute) -> ResolvedAttr
+
+pub fn resolve_attr_value_multi(AxmlDoc, ResTableSet, XmlAttribute) -> ResolvedAttr
+
+pub fn resolve_attr_value_with_config(AxmlDoc, ResTable, XmlAttribute, ResConfig) -> ResolvedAttr
+
+pub fn resolve_attr_value_with_theme(AxmlDoc, ResTable, XmlAttribute, UInt32, ResConfig) -> ResolvedAttr
+
+// Errors
+#derive(@debug.Debug)
+pub suberror ArscError {
+  Eof(Int32)
+  BadChunk(Int32, UInt32)
+  BadHeader(Int32, Int32)
+  BadPool(Int32, String)
+  BadIndex(Int32)
+  BadTable(Int32, String)
+  BadQualifier(String)
+  BagNotComplex(UInt32)
+  BagMissingParent(UInt32)
+  BagCycle(UInt32)
+  AttrMissing(UInt32)
+  AttrCycle(UInt32)
+}
+pub fn ArscError::to_repr(Self) -> @debug.Repr
+
+#derive(@debug.Debug)
+pub suberror AxmlError {
+  UnexpectedEof(Int32)
+  BadChunkType(Int32, UInt32)
+  BadHeaderSize(Int32, Int32)
+  BadStringPool(Int32, String)
+  InvalidStringIndex(Int32)
+  InvalidNodeIndex(Int32)
+  UnsupportedEncoding(String)
+  VendorVariant(String)
+}
+pub fn AxmlError::to_repr(Self) -> @debug.Repr
+pub impl Show for AxmlError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct AndroidManifestSummary {
+  package_id : String
+  version_code : Int32?
+  version_name : String
+  min_sdk : Int32?
+  target_sdk : Int32?
+  permissions : Array[String]
+  activities : Array[String]
+  has_main_launcher : Bool
+  supports_rtl : Bool?
+}
+
+pub(all) struct AxmlDoc {
+  pool : StringPool
+  nodes : Array[XmlNode]
+  roots : Array[Int32]
+  resource_map : Array[UInt32]
+}
+pub fn AxmlDoc::elements(Self) -> Array[XmlNode] raise AxmlError
+pub fn AxmlDoc::node_at(Self, Int32) -> XmlNode raise AxmlError
+pub fn AxmlDoc::string_at(Self, Int32) -> String raise AxmlError
+
+pub(all) enum ChunkType {
+  StringPool
+  XmlTree
+  StartNamespace
+  EndNamespace
+  StartElement
+  EndElement
+  CData
+  ResourceMap
+}
+
+pub(all) struct DynamicRefView {
+  origin_id : UInt32
+  runtime_package_id : Int32
+  library_name : String?
+}
+
+pub(all) struct FlattenedBag {
+  id : UInt32
+  attrs : Array[ResMap]
+}
+
+pub(all) struct ResBag {
+  parent : UInt32
+  maps : Array[ResMap]
+}
+
+pub(all) struct ResConfig {
+  size : Int32
+  mcc : Int32
+  mnc : Int32
+  language : String
+  country : String
+  orientation : Int32
+  touchscreen : Int32
+  density : Int32
+  keyboard : Int32
+  navigation : Int32
+  input_flags : Int32
+  screen_width : Int32
+  screen_height : Int32
+  sdk_version : Int32
+  screen_layout : Int32
+  ui_mode : Int32
+  smallest_screen_width_dp : Int32
+  screen_width_dp : Int32
+  screen_height_dp : Int32
+  locale_script : String
+  color_mode : Int32
+  raw : Bytes
+}
+pub fn ResConfig::from_qualifiers(String) -> Self raise ArscError
+pub fn ResConfig::from_qualifiers_ext(String) -> Self raise ArscError
+pub fn ResConfig::is_better_than(Self, Self, Self) -> Bool
+pub fn ResConfig::is_default(Self) -> Bool
+pub fn ResConfig::matches(Self, Self) -> Bool
+
+pub(all) enum ResDataType {
+  Null
+  Reference
+  Attribute
+  String
+  Float
+  Dimension
+  Fraction
+  DynamicReference
+  DynamicAttribute
+  IntDec
+  IntHex
+  IntBoolean
+  IntColorArgb8
+  IntColorRgb8
+  IntColorArgb4
+  IntColorRgb4
+  Unknown(Int32)
+}
+
+pub(all) struct ResEntry {
+  key : Int32
+  key_name : String
+  flags : Int32
+  value : ResEntryValue
+}
+
+pub(all) enum ResEntryValue {
+  Simple(ResValue)
+  Complex(ResBag)
+}
+
+pub(all) struct ResLibrary {
+  package_id : Int32
+  name : String
+}
+
+pub(all) struct ResLookup {
+  package_name : String
+  type_name : String
+  entry_name : String
+  type_id : Int32
+  entry_id : Int32
+  config : ResConfig
+  entry : ResEntry
+}
+
+pub(all) struct ResMap {
+  name : UInt32
+  value : ResValue
+}
+
+pub(all) struct ResPackage {
+  id : Int32
+  name : String
+  type_id_offset : Int32
+  type_pool : StringPool
+  key_pool : StringPool
+  types : Array[ResTypeSpec]
+  libraries : Array[ResLibrary]
+}
+
+pub(all) struct ResTable {
+  global_pool : StringPool
+  packages : Array[ResPackage]
+  package_count : Int32
+}
+pub fn ResTable::dynamic_ref_view(Self, UInt32) -> DynamicRefView
+pub fn ResTable::eval_theme_attr(Self, UInt32, UInt32, ResConfig) -> ResValue raise ArscError
+pub fn ResTable::find_id(Self, String, String) -> UInt32?
+pub fn ResTable::flatten_bag(Self, UInt32, ResConfig) -> FlattenedBag raise ArscError
+pub fn ResTable::format_value(Self, ResValue) -> String
+pub fn ResTable::library_by_id(Self, Int32) -> ResLibrary?
+pub fn ResTable::lookup(Self, UInt32) -> ResLookup?
+pub fn ResTable::lookup_all(Self, UInt32) -> Array[ResLookup]
+pub fn ResTable::lookup_with(Self, UInt32, ResConfig) -> ResLookup?
+pub fn ResTable::package_by_id(Self, Int32) -> ResPackage?
+pub fn ResTable::resolve_id(Self, UInt32) -> String
+
+pub(all) struct ResTableSet {
+  tables : Array[ResTable]
+}
+
+pub(all) struct ResTypeConfig {
+  id : Int32
+  flags : Int32
+  config : ResConfig
+  entries : Array[ResEntry?]
+}
+
+pub(all) struct ResTypeSpec {
+  id : Int32
+  types_count : Int32
+  entry_count : Int32
+  spec_flags : Array[UInt32]
+  configs : Array[ResTypeConfig]
+}
+
+pub(all) struct ResValue {
+  data_type : ResDataType
+  data : UInt32
+}
+
+pub(all) enum ResolveOrigin {
+  Literal
+  FromId
+  FromName
+  FromTheme
+  Unresolved(String)
+}
+
+pub(all) struct ResolvedAttr {
+  text : String
+  id : UInt32?
+  origin : ResolveOrigin
+}
+
+pub(all) enum StringEncoding {
+  Utf8
+  Utf16
+}
+
+pub(all) struct StringPool {
+  encoding : StringEncoding
+  strings : Array[String]
+  styles : Bytes
+}
+
+pub(all) enum ValueType {
+  Null
+  Reference
+  Attribute
+  String
+  Float
+  Dimension
+  Fraction
+  IntDec
+  IntHex
+  IntBoolean
+  Unknown(Int32)
+}
+
+pub(all) struct XmlAttribute {
+  ns : String?
+  name : String
+  raw_value : String?
+  value_type : ValueType
+  res0 : Byte
+  raw_data : UInt32
+  line : Int32
+}
+
+pub(all) struct XmlNode {
+  line : Int32
+  ns : String?
+  name : String
+  attributes : Array[XmlAttribute]
+  children : Array[Int32]
+  parent : Int32?
+  chunk : ChunkType
+}
+pub fn XmlNode::attrs(Self) -> Array[XmlAttribute]
+
+// Type aliases
+pub type NodeIndex = Int32
+
+pub type StringIndex = Int32
+
+// Traits

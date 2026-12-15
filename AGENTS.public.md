@@ -2,14 +2,15 @@
 
 ## Overview
 
-`opraying/xtool` (CLI binary: **`mx`**) is a cross-platform native build, packaging, signing, and device deployment toolchain for MoonBit (`opraying/ui-native`, `opraying/verx`) and Holt applications. It can be consumed both as a CLI (standalone `mx` release binary or `moon install opraying/xtool`) and as a native MoonBit library (`opraying/xtool/Xtool`, `opraying/xtool/Xml`, `opraying/xtool/Plist`, `opraying/xtool/Desktop`).
+`opraying/xtool` (CLI binary: **`mx`**) is a cross-platform native build, packaging, signing, and device deployment toolchain for MoonBit (`opraying/ui-native`, `opraying/verx`) and Holt applications. It can be consumed both as a CLI (standalone `mx` release binary or `moon install opraying/xtool`) and as a native MoonBit library (`opraying/xtool/Xtool`, `opraying/xtool/Xml`, `opraying/xtool/Plist`, `opraying/xtool/Axml`, `opraying/xtool/Desktop`).
 
 ## Packages
 
 - `opraying/xtool` (`native`): `mx` CLI entrypoint and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatch.
 - `opraying/xtool/Xtool` (`native`): Programmatic MoonBit facade (`version()`, `XtoolContext::load`, `build`, `pack`, `check`, `sign_apple`, `inject_holt`, `doctor`, `devices`, `sdks`, `symbolize`, `generate_cap_scope`).
-- `opraying/xtool/Xml` (`native`): Standalone pure-MoonBit XML 1.0 parser, typed DOM AST & deterministic serializer.
-- `opraying/xtool/Plist` (`native`): Standalone pure-MoonBit Apple XML Property List (`Info.plist` / `.entitlements`) parser, typed `PlistValue` AST, deep-merge & serializer.
+- `opraying/xtool/Xml` (`native`): Standalone pure-MoonBit W3C XML 1.0 parser, typed DOM AST & deterministic serializer.
+- `opraying/xtool/Plist` (`native`): Standalone pure-MoonBit Apple XML & Binary (`bplist00`) Property List parser, typed `PlistValue` AST, deep-merge & serializer.
+- `opraying/xtool/Axml` (`native`): Standalone pure-MoonBit Android Binary XML (`AXML`) & `resources.arsc` parser, encoder, and APK manifest inspector.
 - `opraying/xtool/Desktop` (`native`): Standalone pure-MoonBit freedesktop.org `.desktop` entry parser, AST & deterministic serializer.
 - `opraying/xtool/Manifest` (`native`): Strict `mbt-app.toml` parser, capability scope mapping, and `cap-gen`.
 - `opraying/xtool/Build` & `opraying/xtool/Shim` (`native`): `MOON_WORK` integration, per-triple `_build/xtool/<triple>` isolation, unified `MOON_CC`/`ar` shim, and inner `ccache`.

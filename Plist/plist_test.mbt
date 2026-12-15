@@ -51,3 +51,54 @@ test "Plist supports Apple array entitlements (NFC formats)" {
   let reparsed = @Plist.parse_plist_dict(xml)
   assert_eq(reparsed, ent)
 }
+
+///|
+test "Plist binary bplist00 encode/decode round-trip, UTF-16 Unicode, dates, and data" {
+  let dict : Map[String, @Plist.PlistValue] = {
+    "CFBundleDisplayName": PString("Verx 工作室 🎨"),
+    "CFBundleIdentifier": PString("com.opraying.verxstudio"),
+    "LSRequiresIPhoneOS": PBool(true),
+    "BuildNumber": PInt(42L),
+    "NegInt": PInt(-123456L),
+    "Scale": PReal("2.5"),
+    "ReleasedAt": PDate("2026-12-15T12:00:00Z"),
+    "RawToken": PData(@Plist.encode_base64(b"\xDE\xAD\xBE\xEF")),
+    "UIDeviceFamily": PArray([PInt(1L), PInt(2L)]),
+    "UIApplicationSceneManifest": PDict({
+      "UIApplicationSupportsMultipleScenes": PBool(false),
+    }),
+  }
+  let bin = @Plist.encode_binary_plist(PDict(dict))
+  assert_eq(@Plist.detect_plist_format(bin), Binary)
+  let info = @Plist.inspect_binary_plist(bin)
+  assert_true(info.object_count > 10)
+  let decoded = @Plist.parse_plist_dict_bytes(bin)
+  assert_eq(decoded, dict)
+
+  // Auto-detect XML bytes as well
+  let xml_str = @Plist.render_plist_dict(dict)
+  let xml_bytes = @utf8.encode(xml_str[:])
+  assert_eq(@Plist.detect_plist_format(xml_bytes), Xml)
+  let decoded_xml = @Plist.parse_plist_dict_bytes(xml_bytes)
+  assert_eq(decoded_xml, dict)
+}
+
+///|
+test "Plist rejects duplicate XML dict keys and malformed bplist00" {
+  let dup_xml =
+    #|<?xml version="1.0" encoding="UTF-8"?>
+    #|<plist version="1.0"><dict><key>A</key><string>1</string><key>A</key><string>2</string></dict></plist>
+  let r1 : Result[@Plist.PlistValue, @Plist.PlistError] = Ok(
+    @Plist.parse_plist(dup_xml),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(r1 is Err(_))
+
+  let r2 : Result[@Plist.PlistValue, @Plist.PlistError] = Ok(
+    @Plist.parse_binary_plist(b"bplist00short"),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(r2 is Err(_))
+}

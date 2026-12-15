@@ -544,7 +544,7 @@ fn parse_apple_ios_section(
     }
   }
   {
-    min_os: get_opt_str("apple.ios", tbl, "min_os", "17.0"),
+    min_os: get_opt_str("apple.ios", tbl, "min_os", "16.0"),
     devices: get_opt_str_array("apple.ios", tbl, "devices", ["iphone", "ipad"]),
     orientations,
     scene_delegate: get_opt_str("apple.ios", tbl, "scene_delegate", ""),
@@ -869,7 +869,7 @@ pub fn default_manifest_toml(
     $|notarize = false
     $|
     $|[apple.ios]
-    $|min_os = "17.0"
+    $|min_os = "16.0"
     $|devices = ["iphone", "ipad"]
     $|orientations = ["portrait", "landscape-left", "landscape-right"]
     $|

@@ -100,7 +100,11 @@ fn decode_plist_element(el : @Xml.XmlElement) -> PlistValue raise PlistError {
           )
         }
         let val_el = elems[i + 1]
-        out[key_el.text_content()] = decode_plist_element(val_el)
+        let key_name = key_el.text_content()
+        if out.contains(key_name) {
+          raise PlistError("Duplicate key '\{key_name}' in plist <dict>")
+        }
+        out[key_name] = decode_plist_element(val_el)
         i += 2
       }
       PDict(out)

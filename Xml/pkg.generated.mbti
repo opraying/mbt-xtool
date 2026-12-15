@@ -10,6 +10,8 @@ pub fn escape_xml(String) -> String
 
 pub fn escape_xml_text(String) -> String
 
+pub fn is_valid_xml_char(Int32) -> Bool
+
 pub fn parse_xml(String) -> XmlDoc raise XmlError
 
 pub fn render_xml(XmlDoc, indent? : String) -> String

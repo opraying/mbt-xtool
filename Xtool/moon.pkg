@@ -4,6 +4,7 @@ import {
   "moonbitlang/core/async/process",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
+  "opraying/xtool/Axml",
   "opraying/xtool/Build",
   "opraying/xtool/CoreFfi",
   "opraying/xtool/Devices",

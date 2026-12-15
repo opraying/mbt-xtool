@@ -43,3 +43,58 @@ test "XML rejects mismatched closing tag" {
   }
   assert_true(res is Err(_))
 }
+
+///|
+test "XML W3C 1.0 conformance: BOM, CR escape, whitespace leaf, duplicate attr, bad refs" {
+  // UTF-8 BOM + whitespace-only leaf preserved + CR round-trip
+  let src = "\u{FEFF}<root><space>   </space><cr>a&#13;b</cr></root>"
+  let doc = @Xml.parse_xml(src)
+  assert_eq(
+    doc.root.first_child("space").map(fn(e) { e.text_content() }),
+    Some("   "),
+  )
+  assert_eq(
+    doc.root.first_child("cr").map(fn(e) { e.text_content() }),
+    Some("a\rb"),
+  )
+  let rendered = @Xml.render_xml(doc)
+  assert_true(rendered.contains("a&#13;b"))
+
+  // Duplicate attribute rejected
+  let dup : Result[@Xml.XmlDoc, @Xml.XmlError] = Ok(
+    @Xml.parse_xml("<root a=\"1\" a=\"2\"/>"),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(dup is Err(_))
+
+  // Invalid comment containing -- rejected
+  let bad_comment : Result[@Xml.XmlDoc, @Xml.XmlError] = Ok(
+    @Xml.parse_xml("<root><!-- a -- b --></root>"),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(bad_comment is Err(_))
+
+  // Invalid numeric char ref &#0; and uppercase &#X41; rejected
+  let bad_null : Result[@Xml.XmlDoc, @Xml.XmlError] = Ok(
+    @Xml.parse_xml("<root>&#0;</root>"),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(bad_null is Err(_))
+  let bad_upper : Result[@Xml.XmlDoc, @Xml.XmlError] = Ok(
+    @Xml.parse_xml("<root>&#X41;</root>"),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(bad_upper is Err(_))
+
+  // Trailing garbage after root element rejected
+  let trailing : Result[@Xml.XmlDoc, @Xml.XmlError] = Ok(
+    @Xml.parse_xml("<root/>garbage"),
+  ) catch {
+    err => Err(err)
+  }
+  assert_true(trailing is Err(_))
+}

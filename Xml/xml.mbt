@@ -139,6 +139,16 @@ pub fn XmlDoc::new(
 }
 
 ///|
+pub fn is_valid_xml_char(code : Int32) -> Bool {
+  code == 0x9 ||
+  code == 0xA ||
+  code == 0xD ||
+  (code >= 0x20 && code <= 0xD7FF) ||
+  (code >= 0xE000 && code <= 0xFFFD) ||
+  (code >= 0x10000 && code <= 0x10FFFF)
+}
+
+///|
 pub fn escape_xml(s : String) -> String {
   let buf = StringBuilder()
   for ch in s {
@@ -148,6 +158,7 @@ pub fn escape_xml(s : String) -> String {
       '>' => buf.write_string("&gt;")
       '"' => buf.write_string("&quot;")
       '\'' => buf.write_string("&apos;")
+      '\r' => buf.write_string("&#13;")
       _ => buf.write_char(ch)
     }
   }
@@ -162,6 +173,7 @@ pub fn escape_xml_text(s : String) -> String {
       '&' => buf.write_string("&amp;")
       '<' => buf.write_string("&lt;")
       '>' => buf.write_string("&gt;")
+      '\r' => buf.write_string("&#13;")
       _ => buf.write_char(ch)
     }
   }
@@ -188,6 +200,9 @@ fn parse_uint_radix(s : String, radix : Int32) -> Int32? {
       return None
     }
     acc = acc * radix + digit
+    if acc > 0x10FFFF {
+      return None
+    }
   }
   Some(acc)
 }
@@ -226,18 +241,22 @@ pub fn unescape_xml(s : String) -> String raise XmlError {
       "quot" => buf.write_char('"')
       "apos" => buf.write_char('\'')
       _ =>
-        if ent.has_prefix("#x") || ent.has_prefix("#X") {
+        if ent.has_prefix("#x") {
           let hex = ent.clamped_view(start=2, end=ent.length()).to_owned()
           match parse_uint_radix(hex, 16) {
-            Some(cp) if cp > 0 && cp <= 0x10FFFF =>
+            Some(cp) if is_valid_xml_char(cp) =>
               buf.write_char(Int32::unsafe_to_char(cp))
             _ =>
               raise XmlError("Invalid hex XML character reference '&\{ent};'")
           }
+        } else if ent.has_prefix("#X") {
+          raise XmlError(
+            "Hex XML character reference must use lowercase 'x': '&\{ent};'",
+          )
         } else if ent.has_prefix("#") {
           let dec = ent.clamped_view(start=1, end=ent.length()).to_owned()
           match parse_uint_radix(dec, 10) {
-            Some(cp) if cp > 0 && cp <= 0x10FFFF =>
+            Some(cp) if is_valid_xml_char(cp) =>
               buf.write_char(Int32::unsafe_to_char(cp))
             _ =>
               raise XmlError(
@@ -304,14 +323,36 @@ fn is_xml_ws(ch : Char) -> Bool {
 }
 
 ///|
-fn is_xml_name_char(ch : Char) -> Bool {
-  (ch >= 'a' && ch <= 'z') ||
-  (ch >= 'A' && ch <= 'Z') ||
-  (ch >= '0' && ch <= '9') ||
-  ch == '_' ||
-  ch == '-' ||
+fn is_xml_name_start_char(ch : Char) -> Bool {
+  let c = ch.to_int()
   ch == ':' ||
-  ch == '.'
+  ch == '_' ||
+  (ch >= 'A' && ch <= 'Z') ||
+  (ch >= 'a' && ch <= 'z') ||
+  (c >= 0xC0 && c <= 0xD6) ||
+  (c >= 0xD8 && c <= 0xF6) ||
+  (c >= 0xF8 && c <= 0x2FF) ||
+  (c >= 0x370 && c <= 0x37D) ||
+  (c >= 0x37F && c <= 0x1FFF) ||
+  (c >= 0x200C && c <= 0x200D) ||
+  (c >= 0x2070 && c <= 0x218F) ||
+  (c >= 0x2C00 && c <= 0x2FEF) ||
+  (c >= 0x3001 && c <= 0xD7FF) ||
+  (c >= 0xF900 && c <= 0xFDCF) ||
+  (c >= 0xFDF0 && c <= 0xFFFD) ||
+  (c >= 0x10000 && c <= 0xEFFFF)
+}
+
+///|
+fn is_xml_name_char(ch : Char) -> Bool {
+  let c = ch.to_int()
+  is_xml_name_start_char(ch) ||
+  ch == '-' ||
+  ch == '.' ||
+  (ch >= '0' && ch <= '9') ||
+  c == 0xB7 ||
+  (c >= 0x0300 && c <= 0x036F) ||
+  (c >= 0x203F && c <= 0x2040)
 }
 
 ///|
@@ -324,11 +365,12 @@ fn XmlParser::skip_ws(self : XmlParser) -> Unit {
 ///|
 fn XmlParser::read_name(self : XmlParser) -> String raise XmlError {
   let start = self.pos
+  if self.eof() || !is_xml_name_start_char(self.chars[self.pos]) {
+    raise XmlError("Expected XML name at offset \{self.pos}")
+  }
+  self.pos += 1
   while !self.eof() && is_xml_name_char(self.chars[self.pos]) {
     self.pos += 1
-  }
-  if self.pos == start {
-    raise XmlError("Expected XML name at offset \{self.pos}")
   }
   let buf = StringBuilder()
   for i in start..<self.pos {
@@ -397,19 +439,35 @@ fn XmlParser::read_attr_value(self : XmlParser) -> String raise XmlError {
     if ch == q {
       return unescape_xml(buf.to_string())
     }
+    if ch == '<' {
+      raise XmlError("Unescaped '<' is forbidden inside XML attribute value")
+    }
+    if !is_valid_xml_char(ch.to_int()) {
+      raise XmlError("Invalid XML character in attribute value")
+    }
     buf.write_char(ch)
   }
   raise XmlError("Unterminated XML attribute string")
 }
 
 ///|
-fn XmlParser::parse_element(self : XmlParser) -> XmlElement raise XmlError {
+let max_xml_depth : Int32 = 256
+
+///|
+fn XmlParser::parse_element(
+  self : XmlParser,
+  depth : Int32,
+) -> XmlElement raise XmlError {
+  if depth > max_xml_depth {
+    raise XmlError("XML nesting exceeds maximum depth (\{max_xml_depth})")
+  }
   guard self.peek() is Some('<') else {
     raise XmlError("Expected '<' to start XML element at offset \{self.pos}")
   }
   self.pos += 1
   let name = self.read_name()
   let attrs : Array[(String, String)] = []
+  let seen_attrs : Map[String, Bool] = Map([])
   while true {
     self.skip_ws()
     if self.starts_with("/>") {
@@ -424,6 +482,10 @@ fn XmlParser::parse_element(self : XmlParser) -> XmlElement raise XmlError {
       raise XmlError("Unexpected EOF inside opening tag <\{name}>")
     }
     let k = self.read_name()
+    if seen_attrs.contains(k) {
+      raise XmlError("Duplicate XML attribute '\{k}' on <\{name}>")
+    }
+    seen_attrs[k] = true
     self.skip_ws()
     guard self.peek() is Some('=') else {
       raise XmlError("Expected '=' after attribute '\{k}' in <\{name}>")
@@ -434,7 +496,8 @@ fn XmlParser::parse_element(self : XmlParser) -> XmlElement raise XmlError {
     attrs.push((k, v))
   }
 
-  let children : Array[XmlNode] = []
+  let raw_children : Array[XmlNode] = []
+  let mut has_child_elem = false
   while !self.eof() {
     if self.starts_with("</") {
       self.pos += 2
@@ -449,18 +512,38 @@ fn XmlParser::parse_element(self : XmlParser) -> XmlElement raise XmlError {
           "Mismatched closing tag: expected </\{name}>, got </\{close_name}>",
         )
       }
+      let children : Array[XmlNode] = if has_child_elem {
+        let filtered : Array[XmlNode] = []
+        for n in raw_children {
+          match n {
+            Text(s) if s.trim().is_empty() => ()
+            _ => filtered.push(n)
+          }
+        }
+        filtered
+      } else {
+        raw_children
+      }
       return { name, attrs, children, }
     }
     if self.starts_with("<!--") {
       self.pos += 4
       let c = self.read_until("-->")
-      children.push(Comment(c))
+      if c.contains("--") || c.has_suffix("-") {
+        raise XmlError("XML comment must not contain '--' or end with '-'")
+      }
+      raw_children.push(Comment(c))
       continue
     }
     if self.starts_with("<![CDATA[") {
       self.pos += 9
       let cd = self.read_until("]]>")
-      children.push(CData(cd))
+      for ch in cd {
+        if !is_valid_xml_char(ch.to_int()) {
+          raise XmlError("Invalid XML character inside CDATA section")
+        }
+      }
+      raw_children.push(CData(cd))
       continue
     }
     if self.starts_with("<?") {
@@ -469,18 +552,26 @@ fn XmlParser::parse_element(self : XmlParser) -> XmlElement raise XmlError {
       continue
     }
     if self.peek() is Some('<') {
-      children.push(Element(self.parse_element()))
+      has_child_elem = true
+      raw_children.push(Element(self.parse_element(depth + 1)))
       continue
     }
     let text_buf = StringBuilder()
     while !self.eof() && self.chars[self.pos] != '<' {
-      text_buf.write_char(self.chars[self.pos])
+      let ch = self.chars[self.pos]
+      if !is_valid_xml_char(ch.to_int()) {
+        raise XmlError("Invalid XML character in text content")
+      }
+      text_buf.write_char(ch)
       self.pos += 1
     }
     let raw_text = text_buf.to_string()
+    if raw_text.contains("]]>") {
+      raise XmlError("Sequence ']]>' is forbidden in XML character data")
+    }
     let decoded = unescape_xml(raw_text)
-    if !decoded.trim().is_empty() {
-      children.push(Text(decoded))
+    if !decoded.is_empty() {
+      raw_children.push(Text(decoded))
     }
   }
   raise XmlError("Unclosed XML element <\{name}>")
@@ -506,7 +597,10 @@ pub fn parse_xml(src : String) -> XmlDoc raise XmlError {
     }
     if p.starts_with("<!--") {
       p.pos += 4
-      ignore(p.read_until("-->"))
+      let c = p.read_until("-->")
+      if c.contains("--") || c.has_suffix("-") {
+        raise XmlError("XML comment must not contain '--' or end with '-'")
+      }
       continue
     }
     if p.starts_with("<!DOCTYPE") || p.starts_with("<!doctype") {
@@ -516,7 +610,26 @@ pub fn parse_xml(src : String) -> XmlDoc raise XmlError {
     break
   }
   p.skip_ws()
-  let root = p.parse_element()
+  let root = p.parse_element(0)
+  while !p.eof() {
+    p.skip_ws()
+    if p.starts_with("<!--") {
+      p.pos += 4
+      let c = p.read_until("-->")
+      if c.contains("--") || c.has_suffix("-") {
+        raise XmlError("XML comment must not contain '--' or end with '-'")
+      }
+      continue
+    }
+    if p.starts_with("<?") {
+      p.pos += 2
+      ignore(p.read_until("?>"))
+      continue
+    }
+    if !p.eof() {
+      raise XmlError("Unexpected trailing content after root XML element")
+    }
+  }
   { prolog, doctype, root, }
 }
 

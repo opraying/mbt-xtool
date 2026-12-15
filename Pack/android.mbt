@@ -56,7 +56,7 @@ pub fn AndroidPackSpec::new(
   out_dir~ : String,
   version_code~ : Int32 = 1,
   version_name~ : String = "1.0.0",
-  min_sdk~ : Int32 = 24,
+  min_sdk~ : Int32 = 26,
   target_sdk~ : Int32 = 35,
   abi~ : String = "arm64-v8a",
   extra_native_libs~ : Array[(String, String)] = [],

@@ -1,0 +1,26 @@
+opraying/xtool (mx)
+Copyright 2026 opraying
+
+This product includes software adapted from or inspired by the following
+open-source MoonBit projects:
+
+1. Han-Wentao/moonplist (https://github.com/Han-Wentao/moonplist)
+   License: Apache-2.0
+   Used in: Plist/binary.mbt (bplist00 binary property list codec, bounded
+   decoding limits, CoreFoundation date conversion, UTF-16 XML detection,
+   and strict Base64 codec).
+
+2. hnlyxiaobing/axml (https://github.com/hnlyxiaobing/axml)
+   License: Apache-2.0
+   Used in: Axml/ (Android Binary XML / AXML and resources.arsc parser,
+   resource table resolver, and binary encoder).
+
+3. Milky2018/xml / moonbit-community/xml-mbt
+   (https://github.com/moonbit-community/xml-mbt)
+   License: Apache-2.0
+   Used in: Xml/xml.mbt (W3C XML 1.0 character/name validation, entity and
+   numeric character reference bounds checks, carriage return escaping).
+
+4. justjavac/moonbit-xml (https://github.com/justjavac/moonbit-xml)
+   License: MIT
+   Referenced for: Xml/xml.mbt XML 1.0 well-formedness rules.

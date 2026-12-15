@@ -7,8 +7,9 @@ Cross-platform native build, packaging, signing, and deployment CLI (`opraying/x
 | Path | Role |
 | :--- | :--- |
 | `main.mbt`, `moon.pkg` | `mx` CLI entrypoint and fast `argv[0]` `cc`/`ar`/`ranlib` shim dispatcher |
-| `Xml/` | Standalone pure-MoonBit XML 1.0 parser, typed DOM AST, namespace-safe builder & deterministic serializer |
-| `Plist/` | Standalone pure-MoonBit Apple XML Property List (`Info.plist` / `.entitlements`) parser, typed `PlistValue` AST, deep-merge & serializer |
+| `Xml/` | Standalone pure-MoonBit W3C XML 1.0 parser, typed DOM AST, character/name validator & deterministic serializer |
+| `Plist/` | Standalone pure-MoonBit Apple XML & Binary (`bplist00`) Property List parser, typed `PlistValue` AST, deep-merge, Base64/CFDate & bounded decoder |
+| `Axml/` | Standalone pure-MoonBit Android Binary XML (`AXML`) & `resources.arsc` parser, encoder, and compiled APK manifest inspector |
 | `Desktop/` | Standalone pure-MoonBit freedesktop.org `.desktop` entry parser, AST & deterministic serializer |
 | `Manifest/` | Strict `mbt-app.toml` parser, unknown-key rejection, `[capabilities]` OS mapper (typed `PlistValue` entitlements, TCC reasons, Android optional features) & `cap-gen` |
 | `Doctor/` | Host, `MOON_WORK`, Apple/Android/Linux/Windows toolchain & SDK diagnostics (`--json`) |

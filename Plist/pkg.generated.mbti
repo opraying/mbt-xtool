@@ -6,11 +6,31 @@ import {
 }
 
 // Values
+pub fn decode_base64(String, limits? : PlistLimits) -> Bytes raise PlistError
+
+pub fn detect_plist_format(Bytes) -> PlistFormat
+
+pub fn encode_base64(Bytes) -> String
+
+pub fn encode_binary_plist(PlistValue, limits? : PlistLimits) -> Bytes raise PlistError
+
+pub fn format_plist_date(Double) -> String raise PlistError
+
+pub fn inspect_binary_plist(Bytes, limits? : PlistLimits) -> BinaryPlistInfo raise PlistError
+
 pub fn merge_plist_dict(Map[String, PlistValue], Map[String, PlistValue]) -> Map[String, PlistValue]
+
+pub fn parse_binary_plist(Bytes, limits? : PlistLimits) -> PlistValue raise PlistError
 
 pub fn parse_plist(String) -> PlistValue raise PlistError
 
+pub fn parse_plist_bytes(Bytes, limits? : PlistLimits) -> PlistValue raise PlistError
+
+pub fn parse_plist_date(String) -> Double raise PlistError
+
 pub fn parse_plist_dict(String) -> Map[String, PlistValue] raise PlistError
+
+pub fn parse_plist_dict_bytes(Bytes, limits? : PlistLimits) -> Map[String, PlistValue] raise PlistError
 
 pub fn render_plist(PlistValue) -> String
 
@@ -24,6 +44,30 @@ pub(all) suberror PlistError {
 pub impl Show for PlistError
 
 // Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct BinaryPlistInfo {
+  object_count : Int32
+  root_id : Int32
+  offset_table : Int32
+  offset_width : Int32
+  reference_width : Int32
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum PlistFormat {
+  Xml
+  Binary
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct PlistLimits {
+  max_bytes : Int32
+  max_objects : Int32
+  max_depth : Int32
+  max_items : Int32
+}
+pub fn PlistLimits::default() -> Self
+
 #derive(Eq, @debug.Debug)
 pub(all) enum PlistValue {
   PString(String)

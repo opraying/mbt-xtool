@@ -190,7 +190,7 @@ fn check_apple_bundle_artifact(
   if !(@CoreFfi.fs_is_file(plist_path) catch { _ => false }) {
     return
   }
-  let raw_plist = @CoreFfi.fs_read_text(plist_path) catch {
+  let raw_plist = @CoreFfi.fs_read_bytes(plist_path) catch {
     err => {
       findings.push({
         severity: "error",
@@ -201,12 +201,16 @@ fn check_apple_bundle_artifact(
       return
     }
   }
-  let parsed = @Plist.parse_plist_dict(raw_plist) catch {
+  let fmt_label = match @Plist.detect_plist_format(raw_plist) {
+    Binary => "bplist00"
+    Xml => "XML"
+  }
+  let parsed = @Plist.parse_plist_dict_bytes(raw_plist) catch {
     err => {
       findings.push({
         severity: "error",
         category,
-        message: "Invalid XML plist at '\{plist_path}': \{err}",
+        message: "Invalid \{fmt_label} plist at '\{plist_path}': \{err}",
         hint: "Inspect Info.plist and any info_plist_merge file",
       })
       return
@@ -241,7 +245,7 @@ fn check_apple_bundle_artifact(
   findings.push({
     severity: "ok",
     category,
-    message: "Packaged bundle '\{app_bundle_dir}' Info.plist round-trip valid (CFBundleExecutable=\{exec_name})",
+    message: "Packaged bundle '\{app_bundle_dir}' Info.plist (\{fmt_label}) valid (CFBundleExecutable=\{exec_name})",
     hint: "",
   })
   let inspect = @Sign.verify_apple(bin_path) catch { _ => return }
@@ -338,7 +342,7 @@ pub fn XtoolContext::check(
       } else {
         join_path(self.project_dir, mp)
       }
-      let raw = @CoreFfi.fs_read_text(abs) catch { _ => "" }
+      let raw = @CoreFfi.fs_read_bytes(abs) catch { _ => b"" }
       if raw.is_empty() {
         findings.push({
           severity: "error",
@@ -347,20 +351,24 @@ pub fn XtoolContext::check(
           hint: "Create the plist file or remove info_plist_merge",
         })
       } else {
-        match (Ok(@Plist.parse_plist_dict(raw)) catch { e => Err(e) }) {
+        let fmt_s = match @Plist.detect_plist_format(raw) {
+          Binary => "bplist00"
+          Xml => "XML"
+        }
+        match (Ok(@Plist.parse_plist_dict_bytes(raw)) catch { e => Err(e) }) {
           Ok(_) =>
             findings.push({
               severity: "ok",
               category: "macos",
-              message: "apple.macos.info_plist_merge '\{mp}' parsed cleanly",
+              message: "apple.macos.info_plist_merge '\{mp}' (\{fmt_s}) parsed cleanly",
               hint: "",
             })
           Err(e) =>
             findings.push({
               severity: "error",
               category: "macos",
-              message: "Invalid plist in apple.macos.info_plist_merge '\{mp}': \{e}",
-              hint: "Fix XML Property List syntax",
+              message: "Invalid \{fmt_s} plist in apple.macos.info_plist_merge '\{mp}': \{e}",
+              hint: "Fix Property List syntax or binary format",
             })
         }
       }
@@ -420,7 +428,7 @@ pub fn XtoolContext::check(
       } else {
         join_path(self.project_dir, mp)
       }
-      let raw = @CoreFfi.fs_read_text(abs) catch { _ => "" }
+      let raw = @CoreFfi.fs_read_bytes(abs) catch { _ => b"" }
       if raw.is_empty() {
         findings.push({
           severity: "error",
@@ -429,20 +437,24 @@ pub fn XtoolContext::check(
           hint: "Create the plist file or remove info_plist_merge",
         })
       } else {
-        match (Ok(@Plist.parse_plist_dict(raw)) catch { e => Err(e) }) {
+        let fmt_s = match @Plist.detect_plist_format(raw) {
+          Binary => "bplist00"
+          Xml => "XML"
+        }
+        match (Ok(@Plist.parse_plist_dict_bytes(raw)) catch { e => Err(e) }) {
           Ok(_) =>
             findings.push({
               severity: "ok",
               category: "ios",
-              message: "apple.ios.info_plist_merge '\{mp}' parsed cleanly",
+              message: "apple.ios.info_plist_merge '\{mp}' (\{fmt_s}) parsed cleanly",
               hint: "",
             })
           Err(e) =>
             findings.push({
               severity: "error",
               category: "ios",
-              message: "Invalid plist in apple.ios.info_plist_merge '\{mp}': \{e}",
-              hint: "Fix XML Property List syntax",
+              message: "Invalid \{fmt_s} plist in apple.ios.info_plist_merge '\{mp}': \{e}",
+              hint: "Fix Property List syntax or binary format",
             })
         }
       }
@@ -531,6 +543,126 @@ pub fn XtoolContext::check(
             message: "\{tid} native library '\{unstripped}' is not an ELF shared object (ET_DYN)",
             hint: "Ensure Android entry uses pkgtype(kind: \"foreign_library\")",
           })
+        }
+      }
+      let tid_dir = join_path(self.out_dir, tid)
+      if (@CoreFfi.fs_is_dir(tid_dir) catch { _ => false }) {
+        let entries = @CoreFfi.fs_list_dir(tid_dir) catch { _ => [] }
+        for f in entries {
+          if !f.has_suffix(".apk") {
+            continue
+          }
+          let apk_path = join_path(tid_dir, f)
+          let tmp_dir = join_path(tid_dir, ".mx-check-apk-tmp")
+          let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
+          let extracted = match
+            (Ok(@CoreFfi.fs_extract_zip(apk_path, tmp_dir)) catch {
+              e => Err(e)
+            }) {
+            Ok(_) => true
+            Err(e) => {
+              findings.push({
+                severity: "error",
+                category: "android",
+                message: "Failed to unpack APK '\{apk_path}' for AXML audit: \{e}",
+                hint: "Re-run `mx pack -t \{tid}`",
+              })
+              false
+            }
+          }
+          if extracted {
+            let bin_manifest = join_path(tmp_dir, "AndroidManifest.xml")
+            let arsc_path = join_path(tmp_dir, "resources.arsc")
+            let axml_bytes = @CoreFfi.fs_read_bytes(bin_manifest) catch {
+              _ => b""
+            }
+            let arsc_bytes : Bytes? = if (@CoreFfi.fs_is_file(arsc_path) catch {
+                _ => false
+              }) {
+              Some(@CoreFfi.fs_read_bytes(arsc_path)) catch {
+                _ => None
+              }
+            } else {
+              None
+            }
+            if axml_bytes.is_empty() {
+              findings.push({
+                severity: "error",
+                category: "android",
+                message: "APK '\{apk_path}' is missing compiled AndroidManifest.xml",
+                hint: "Re-run `mx pack -t \{tid}`",
+              })
+            } else {
+              match
+                (Ok(@Axml.inspect_android_manifest(axml_bytes, arsc_bytes~)) catch {
+                  e => Err(e)
+                }) {
+                Ok(sum) => {
+                  let expected_pkg = if self.manifest.android.application_id
+                    .trim()
+                    .is_empty() {
+                    sanitize_android_id(self.manifest.app.id)
+                  } else {
+                    self.manifest.android.application_id.trim().to_owned()
+                  }
+                  if !sum.package_id.is_empty() &&
+                    sum.package_id != expected_pkg {
+                    findings.push({
+                      severity: "error",
+                      category: "android",
+                      message: "APK '\{f}' AXML package '\{sum.package_id}' does not match expected '\{expected_pkg}'",
+                      hint: "Check [android].application_id in mbt-app.toml",
+                    })
+                  }
+                  if !sum.has_main_launcher {
+                    findings.push({
+                      severity: "error",
+                      category: "android",
+                      message: "APK '\{f}' AXML has no MAIN+LAUNCHER activity (app will not appear in Android launcher)",
+                      hint: "Ensure an <activity> declares android.intent.action.MAIN + android.intent.category.LAUNCHER",
+                    })
+                  }
+                  let missing_perms : Array[String] = []
+                  for req in caps.android_permissions {
+                    if !sum.permissions.contains(req) {
+                      missing_perms.push(req)
+                    }
+                  }
+                  if !missing_perms.is_empty() {
+                    let miss_str = missing_perms.join(", ")
+                    findings.push({
+                      severity: "warn",
+                      category: "android",
+                      message: "APK '\{f}' AXML is missing declared permissions: \{miss_str}",
+                      hint: "Re-run `mx pack -t \{tid}` or add them to your custom AndroidManifest.xml",
+                    })
+                  }
+                  let min_s = match sum.min_sdk {
+                    Some(v) => "\{v}"
+                    None => "?"
+                  }
+                  let tgt_s = match sum.target_sdk {
+                    Some(v) => "\{v}"
+                    None => "?"
+                  }
+                  findings.push({
+                    severity: "ok",
+                    category: "android",
+                    message: "APK '\{f}' binary AndroidManifest.xml (AXML) verified (pkg=\{sum.package_id}, minSdk=\{min_s}, targetSdk=\{tgt_s}, perms=\{sum.permissions.length()}, launcher=\{sum.has_main_launcher})",
+                    hint: "",
+                  })
+                }
+                Err(e) =>
+                  findings.push({
+                    severity: "error",
+                    category: "android",
+                    message: "Failed to decode binary AndroidManifest.xml in '\{apk_path}': \{e}",
+                    hint: "Inspect aapt2 packaging step",
+                  })
+              }
+            }
+          }
+          let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
         }
       }
     }

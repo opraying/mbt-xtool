@@ -40,7 +40,7 @@ For full per-host × per-target build, pack, sign, and deploy support details an
 
 ## Library Usage (`opraying/xtool/*`)
 
-Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly (`XtoolContext::load`, `build`, `pack`, `check`, `generate_cap_scope`, `doctor`, `devices`, `sdks`, `sign_apple`, `symbolize`) as well as the standalone config format parsers `opraying/xtool/Xml`, `opraying/xtool/Plist`, and `opraying/xtool/Desktop`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mx` via its `--json` CLI flags.
+Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly (`XtoolContext::load`, `build`, `pack`, `check`, `generate_cap_scope`, `doctor`, `devices`, `sdks`, `sign_apple`, `symbolize`) as well as the standalone config format packages `opraying/xtool/Xml` (W3C XML 1.0), `opraying/xtool/Plist` (XML + Apple binary `bplist00`), `opraying/xtool/Axml` (Android binary `AndroidManifest.xml` & `resources.arsc`), and `opraying/xtool/Desktop`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mx` via its `--json` CLI flags.
 
 ## Development
 

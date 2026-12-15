@@ -418,10 +418,10 @@ fn load_plist_overrides(
   let mp = merge_path.trim().to_owned()
   if !mp.is_empty() {
     let abs = if is_abs_path(mp) { mp } else { join_path(project_dir, mp) }
-    let raw = @CoreFfi.fs_read_text(abs) catch {
+    let raw = @CoreFfi.fs_read_bytes(abs) catch {
       err => raise XtoolError("read info_plist_merge '\{abs}': \{err}")
     }
-    base = @Plist.parse_plist_dict(raw) catch {
+    base = @Plist.parse_plist_dict_bytes(raw) catch {
       err => raise XtoolError("parse info_plist_merge '\{abs}': \{err}")
     }
   }
