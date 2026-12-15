@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.2.0] - 2026-12-15
+
+_Changes since `ba7710e42aa78fc0da2b790bed9012282e04e237`_
+
+### Features
+
+- feat!: add --size/strip/dSYM profiles, Android foreign_library/MbtActivity linking, Linux -lunwind, and run -- args (`47674c1`)
+
+### Other Changes
+
+- ci(release): cross-compile macos-x86_64 on macos-15 runner (`3d78bf5`)
+
 ## [0.1.0] - 2026-12-15
 
 _Milestone xtool-v010: unpublished._
@@ -11,4 +23,5 @@ _Milestone xtool-v010: unpublished._
 - Zero-Docker packagers for Apple (`.app`/`.ipa` + cross-platform `apple-codesign`), Android (16 KiB page-aligned `.apk`), Linux (`.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs), Windows (`.zip`/Deflate `.msix`, pure-Rust PE `.rsrc` manifest merge, WinUI 3 `self-contained`/`framework`/`framework-bootstrap` via `sdk install winappsdk`), and `web`.
 - Holt `HOLTHBC1` shell injector (`xtool inject`), watch-classify dev loop (`xtool dev`), crash symbolizer, capability codegen (`xtool cap-gen`), device discovery, and host toolchain diagnostics.
 - Pure-MoonBit `scripts/prebuild.mbtx` resolving prebuilt `xtool_core` static archives (`core-v0.1.0`) with SHA-256 verification so registry consumers do not require Rust.
+
 
