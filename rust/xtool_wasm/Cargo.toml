@@ -1,0 +1,38 @@
+[package]
+name = "xtool_wasm"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Lightweight wasm32-unknown-unknown browser Playground compiler (TS/TSX + Solid JSX + optional tsover/TypeGPU)"
+
+[lib]
+name = "xtool_wasm"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["ts-solid"]
+ts-solid = ["dep:solid-jsx"]
+ts-ext = ["dep:ts_ext_typegpu"]
+
+[dependencies]
+oxc_allocator = "0.162.0"
+oxc_ast = "0.162.0"
+oxc_codegen = "0.162.0"
+oxc_parser = "0.162.0"
+oxc_semantic = "0.162.0"
+oxc_span = "0.162.0"
+oxc_transformer = "0.162.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+solid-jsx = { path = "../vendor/solid-jsx", optional = true }
+ts_ext_typegpu = { path = "../vendor/tsrs/crates/ts_ext_typegpu", optional = true }
+
+[patch.crates-io]
+oxc-browserslist = { path = "vendor/oxc-browserslist" }
+
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

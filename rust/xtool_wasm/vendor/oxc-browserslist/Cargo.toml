@@ -1,0 +1,10 @@
+[package]
+name = "oxc-browserslist"
+version = "5.0.1"
+edition = "2021"
+license = "MIT"
+description = "Minimal zero-import wasm32 stub for oxc-browserslist (omits caniuse DB and js-sys/wasm-bindgen)"
+
+[lib]
+name = "browserslist"
+path = "src/lib.rs"
