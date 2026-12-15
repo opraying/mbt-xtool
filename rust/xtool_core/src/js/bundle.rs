@@ -449,6 +449,7 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
             const_pool_dedup: false,
             inline_fns: false,
             loop_canon: false,
+            bigint_num_loops: false,
             alias_builtins: false,
             bigint_const_hoist: passes.bigint_const_hoist,
             lower_esm_script: false,

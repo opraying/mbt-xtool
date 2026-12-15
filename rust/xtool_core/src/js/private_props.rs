@@ -451,7 +451,13 @@ pub fn mangle_private_struct_props(
                 all_prop_names.extend(probe.all_prop_names);
                 unsafe_props.extend(probe.string_taints);
                 if probe.touches_ffi_global {
-                    unsafe_props.extend(probe.snake_prop_uses);
+                    for f in &probe.snake_prop_uses {
+                        if !is_core_safe_field(f) {
+                            unsafe_props.insert(f.clone());
+                        } else {
+                            *prop_freq.entry(f.clone()).or_insert(0) += 1;
+                        }
+                    }
                 } else {
                     for f in probe.snake_prop_uses {
                         *prop_freq.entry(f).or_insert(0) += 1;
@@ -465,6 +471,45 @@ pub fn mangle_private_struct_props(
                 scan.visit_statement(stmt);
                 all_prop_names.extend(scan.all_prop_names);
                 unsafe_props.extend(scan.unsafe_props);
+            }
+        } else if matches!(
+            stmt,
+            Statement::ExpressionStatement(es)
+                if matches!(
+                    es.expression.without_parentheses(),
+                    Expression::CallExpression(c)
+                        if c.arguments.is_empty()
+                            && matches!(
+                                c.callee.without_parentheses(),
+                                Expression::ArrowFunctionExpression(_) | Expression::FunctionExpression(_)
+                            )
+                )
+        ) {
+            // Top-level MoonBit `(() => { ... })()` init/main IIFE: probe as MoonBit code
+            // instead of falsely tainting core stdlib fields (`buf`, `len`, `val`, `_0`, `_1`).
+            let mut probe = FnProbe {
+                touches_ffi_global: false,
+                this_assigned_snakes: Vec::new(),
+                all_prop_names: Vec::new(),
+                snake_prop_uses: Vec::new(),
+                string_taints: Vec::new(),
+                nested_fn_depth: 0,
+            };
+            probe.visit_statement(stmt);
+            all_prop_names.extend(probe.all_prop_names);
+            unsafe_props.extend(probe.string_taints);
+            if probe.touches_ffi_global {
+                for f in &probe.snake_prop_uses {
+                    if !is_core_safe_field(f) {
+                        unsafe_props.insert(f.clone());
+                    } else {
+                        *prop_freq.entry(f.clone()).or_insert(0) += 1;
+                    }
+                }
+            } else {
+                for f in probe.snake_prop_uses {
+                    *prop_freq.entry(f).or_insert(0) += 1;
+                }
             }
         } else {
             // Anything outside a pure `_M0*` FunctionDeclaration (including `var _M0... = () => ...`

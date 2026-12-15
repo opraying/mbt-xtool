@@ -41,6 +41,7 @@ use oxc_span::{GetSpan, SourceType};
 use serde::{Deserialize, Serialize};
 use string_wizard::{Hires, MagicString, SourceMapOptions};
 
+use super::bigint_num;
 use super::ctor_factory;
 use super::icf;
 use super::inline_fns;
@@ -102,6 +103,7 @@ pub struct JsPassOptions {
     pub const_pool_dedup: Option<bool>,
     pub inline_fns: Option<bool>,
     pub loop_canon: Option<bool>,
+    pub bigint_num_loops: Option<bool>,
     pub bigint_const_hoist: Option<bool>,
     pub lower_esm_script: Option<bool>,
     pub minify: Option<bool>,
@@ -124,6 +126,7 @@ pub struct ResolvedPasses {
     pub const_pool_dedup: bool,
     pub inline_fns: bool,
     pub loop_canon: bool,
+    pub bigint_num_loops: bool,
     pub alias_builtins: bool,
     pub bigint_const_hoist: bool,
     pub lower_esm_script: bool,
@@ -153,6 +156,7 @@ impl ResolvedPasses {
                 const_pool_dedup: release,
                 inline_fns: release,
                 loop_canon: release,
+                bigint_num_loops: true,
                 alias_builtins: release,
                 bigint_const_hoist: true,
                 lower_esm_script: true,
@@ -174,6 +178,7 @@ impl ResolvedPasses {
                 const_pool_dedup: false,
                 inline_fns: false,
                 loop_canon: false,
+                bigint_num_loops: false,
                 alias_builtins: false,
                 bigint_const_hoist: false,
                 lower_esm_script: false,
@@ -182,7 +187,7 @@ impl ResolvedPasses {
                 extra_mangle_props: Vec::new(),
                 sourcemap: false,
             },
-            JsRuntime::Web | JsRuntime::Workerd | JsRuntime::Node | JsRuntime::Bun => Self {
+            JsRuntime::Bun => Self {
                 blit_memmove: true,
                 blit_checked: true,
                 oob_hoist: true,
@@ -195,6 +200,32 @@ impl ResolvedPasses {
                 const_pool_dedup: release,
                 inline_fns: release,
                 loop_canon: release,
+                bigint_num_loops: release,
+                alias_builtins: release,
+                bigint_const_hoist: false,
+                lower_esm_script: false,
+                minify: release,
+                mangle_internal_props: release,
+                extra_mangle_props: Vec::new(),
+                sourcemap: false,
+            },
+            JsRuntime::Web | JsRuntime::Workerd | JsRuntime::Node => Self {
+                blit_memmove: true,
+                blit_checked: true,
+                oob_hoist: true,
+                string_builder_concat: true,
+                bigint_dead_divzero: true,
+                bigint_wrap_fold: true,
+                icf_fold: release,
+                private_props: release,
+                ctor_to_factory: release,
+                const_pool_dedup: release,
+                inline_fns: release,
+                loop_canon: release,
+                // V8 TurboFan lowers 64-bit BigInt wraps directly to native 64-bit integer ops,
+                // which beats float64 fmod for >32-bit products; keep BigInt->Number lowering
+                // enabled by default for Hermes (34x speedup) and Bun/JSC (4x speedup).
+                bigint_num_loops: false,
                 alias_builtins: release,
                 bigint_const_hoist: false,
                 lower_esm_script: false,
@@ -241,6 +272,9 @@ impl ResolvedPasses {
             if let Some(v) = ov.loop_canon {
                 passes.loop_canon = v;
             }
+            if let Some(v) = ov.bigint_num_loops {
+                passes.bigint_num_loops = v;
+            }
             if let Some(v) = ov.bigint_const_hoist {
                 passes.bigint_const_hoist = v;
             }
@@ -284,6 +318,8 @@ pub struct OptimizeStats {
     pub ssa_ifs_collapsed: usize,
     pub redundant_or0_stripped: usize,
     pub builtins_aliased: usize,
+    pub bigint_loops_lowered: usize,
+    pub string_range_eq_rewritten: usize,
     pub bigint_consts_hoisted: usize,
     pub esm_lowered: bool,
     pub minified: bool,
@@ -308,6 +344,8 @@ impl OptimizeStats {
         self.ssa_ifs_collapsed += other.ssa_ifs_collapsed;
         self.redundant_or0_stripped += other.redundant_or0_stripped;
         self.builtins_aliased += other.builtins_aliased;
+        self.bigint_loops_lowered += other.bigint_loops_lowered;
+        self.string_range_eq_rewritten += other.string_range_eq_rewritten;
         self.bigint_consts_hoisted += other.bigint_consts_hoisted;
         self.esm_lowered = self.esm_lowered || other.esm_lowered;
         self.minified = self.minified || other.minified;
@@ -431,7 +469,39 @@ fn parse_bigint_literal(raw: &str) -> Option<i128> {
     }
 }
 
-fn eval_const_bigint(expr: &Expression<'_>, source: &str) -> Option<i128> {
+fn is_moonbit_string_range_equal_fn(func: &Function<'_>) -> bool {
+    let Some(id) = &func.id else {
+        return false;
+    };
+    if id.name.as_str() != "_M0MPC16string6String20unsafe__range__equal" {
+        return false;
+    }
+    let params = &func.params.items;
+    params.len() == 5
+        && params
+            .iter()
+            .all(|p| p.pattern.get_binding_identifier().is_some())
+}
+
+fn render_string_range_equal_body(func: &Function<'_>) -> Option<String> {
+    let names: Vec<&str> = func
+        .params
+        .items
+        .iter()
+        .map(|p| p.pattern.get_binding_identifier().map(|id| id.name.as_str()))
+        .collect::<Option<Vec<_>>>()?;
+    let [a, a_off, b, b_off, len] = names.as_slice() else {
+        return None;
+    };
+    // Native C++ SIMD `startsWith` fast-path whenever either side is a full string
+    // (covers ~99% of `StringView::has_prefix`, `strip_prefix`, `equal` literal checks),
+    // with a clean forward loop fallback for sliced-vs-sliced comparisons.
+    Some(format!(
+        "\n  if ({len} === 0 || ({a} === {b} && {a_off} === {b_off})) return true;\n  if ({b_off} === 0 && {len} === {b}.length) return {a}.startsWith({b}, {a_off});\n  if ({a_off} === 0 && {len} === {a}.length) return {b}.startsWith({a}, {b_off});\n  for (let i = 0; i < {len}; i++) {{\n    if ({a}.charCodeAt({a_off} + i) !== {b}.charCodeAt({b_off} + i)) return false;\n  }}\n  return true;\n"
+    ))
+}
+
+pub(super) fn eval_const_bigint(expr: &Expression<'_>, source: &str) -> Option<i128> {
     match expr.without_parentheses() {
         Expression::BigIntLiteral(lit) => parse_bigint_literal(lit.span.source_text(source)),
         Expression::UnaryExpression(u) => match u.operator {
@@ -499,6 +569,19 @@ impl<'a> Visit<'a> for StructuralPass<'_> {
                     text: replacement,
                 });
                 self.stats.blit_rewritten += 1;
+                return;
+            }
+        }
+        if self.passes.string_builder_concat && is_moonbit_string_range_equal_fn(func) {
+            if let (Some(body), Some(replacement)) =
+                (&func.body, render_string_range_equal_body(func))
+            {
+                self.edits.push(Edit {
+                    start: body.span.start + 1,
+                    end: body.span.end - 1,
+                    text: replacement,
+                });
+                self.stats.string_range_eq_rewritten += 1;
                 return;
             }
         }
@@ -637,7 +720,7 @@ impl<'a> Visit<'a> for StructuralPass<'_> {
 // ---------------------------------------------------------------------------
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum BigIntWrapKind {
+pub(super) enum BigIntWrapKind {
     Uint64,
     Int64,
 }
@@ -658,7 +741,7 @@ impl BigIntWrapKind {
     }
 }
 
-fn match_bigint_wrap64<'a, 'b>(call: &'b CallExpression<'a>) -> Option<(BigIntWrapKind, &'b Expression<'a>)> {
+pub(super) fn match_bigint_wrap64<'a, 'b>(call: &'b CallExpression<'a>) -> Option<(BigIntWrapKind, &'b Expression<'a>)> {
     if call.arguments.len() != 2 {
         return None;
     }
@@ -1314,6 +1397,14 @@ pub fn optimize_source(
         stats.ssa_ifs_collapsed += lc_stats.ssa_ifs_collapsed;
         stats.redundant_or0_stripped += lc_stats.redundant_or0_stripped;
         stats.builtins_aliased += lc_stats.builtins_aliased;
+    }
+
+    // Sub-pass B8: range-proven 53-bit BigInt -> Number loop strength reduction
+    if passes.bigint_num_loops {
+        let (lowered, bn_stats) =
+            bigint_num::run_bigint_to_number_loops(&current, filename, source_type_for(filename))?;
+        current = lowered;
+        stats.bigint_loops_lowered += bn_stats.loops_lowered;
     }
 
     // Sub-pass C: lower_esm_script

@@ -1,6 +1,8 @@
 //! C ABI entrypoints for the Oxc + Rolldown JS/Web toolchain inside `xtool_core`.
 
 #[cfg(feature = "js-bundler")]
+mod bigint_num;
+#[cfg(feature = "js-bundler")]
 mod bundle;
 #[cfg(feature = "js-bundler")]
 mod ctor_factory;
@@ -62,6 +64,7 @@ pub extern "C" fn xtool_js_capabilities(out_len: *mut usize) -> *mut u8 {
                 "const_pool_dedup",
                 "inline_fns",
                 "loop_canon",
+                "bigint_num_loops",
                 "bigint_const_hoist",
                 "lower_esm_script",
                 "mangle_internal_props",
@@ -665,5 +668,42 @@ console.log(_M0FP4lr());
 "#;
         let out3 = optimize_source(live_range, "live_range.js", &passes).expect("live_range");
         assert!(out3.code.contains("const i = _tmp"), "live-range interference must keep `i`: {}", out3.code);
+    }
+
+    #[test]
+    fn lowers_range_proven_53bit_bigint_loops_to_number() {
+        let src = r#"
+function _M0MPC16string6String20unsafe__range__equal(a, ao, b, bo, n) {
+  let i = 0; while (i < n) { if (a.charCodeAt(ao + i) !== b.charCodeAt(bo + i)) return false; i++; } return true;
+}
+(() => {
+  let x = 1n;
+  let acc = 0n;
+  let _tmp = 0;
+  while (true) {
+    const i = _tmp;
+    if (i < 20000000) {
+      x = BigInt.asUintN(64, BigInt.asIntN(64, x * 48271n) % BigInt.asIntN(64, 2147483647n));
+      if (BigInt.asUintN(64, BigInt.asIntN(64, x) % BigInt.asIntN(64, 2n)) === 0n) {
+        acc = BigInt.asUintN(64, acc + 1n);
+      }
+      _tmp = i + 1 | 0;
+      continue;
+    } else {
+      break;
+    }
+  }
+  console.log(acc, x, _M0MPC16string6String20unsafe__range__equal("bg-red", 0, "bg-", 0, 3));
+})();
+"#;
+        let mut passes = ResolvedPasses::for_runtime(JsRuntime::Hermes, true, None);
+        passes.minify = false;
+        passes.lower_esm_script = false;
+        let out = optimize_source(src, "bi_num.js", &passes).expect("optimize");
+        assert_eq!(out.stats.bigint_loops_lowered, 1, "{:?}\n{}", out.stats, out.code);
+        assert_eq!(out.stats.string_range_eq_rewritten, 1, "{:?}\n{}", out.stats, out.code);
+        assert!(out.code.contains(".startsWith("), "{}", out.code);
+        assert!(out.code.contains("* 48271) % 2147483647"), "{}", out.code);
+        assert!(out.code.contains("BigInt(__mx_n"), "{}", out.code);
     }
 }
