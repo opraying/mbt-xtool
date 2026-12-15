@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.2] - 2026-12-15
+
+_Changes since `85f8030a48c226fe1133c38451c87f476f9d46d6`_
+
+### Bug Fixes
+
+- fix: complete R2 audit hardening (Apple signing/symlinks/notarize, symbolize, unique tokens, Holt arch, Android ELF, RPM requires) (`36cd571`)
+
 ## [0.6.1] - 2026-12-15
 
 _Changes since `be9a6859b2996a4d6bdbc13d0dd9f4ba8c8a2f89`_
@@ -103,6 +111,7 @@ _Milestone xtool-v010: unpublished._
 - Zero-Docker packagers for Apple (`.app`/`.ipa` + cross-platform `apple-codesign`), Android (16 KiB page-aligned `.apk`), Linux (`.deb`/`.rpm`/`.AppImage`/`.tar.gz` + `llvm-ifs` stubs), Windows (`.zip`/Deflate `.msix`, pure-Rust PE `.rsrc` manifest merge, WinUI 3 `self-contained`/`framework`/`framework-bootstrap` via `sdk install winappsdk`), and `web`.
 - Holt `HOLTHBC1` shell injector (`xtool inject`), watch-classify dev loop (`xtool dev`), crash symbolizer, capability codegen (`xtool cap-gen`), device discovery, and host toolchain diagnostics.
 - Pure-MoonBit `scripts/prebuild.mbtx` resolving prebuilt `xtool_core` static archives (`core-v0.1.0`) with SHA-256 verification so registry consumers do not require Rust.
+
 
 
 
