@@ -169,6 +169,8 @@ pub(all) struct JsSection {
   hermes_bytecode : Bool
   hermesc : String
   hermes_bin : String
+  bun_bytecode : Bool
+  bun_bin : String
   workerd_compat_date : String
   workerd_nodejs_compat : Bool
   workerd_port : Int32

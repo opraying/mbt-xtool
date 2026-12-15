@@ -16,6 +16,8 @@ pub fn compile_windows_res(WindowsPackSpec, String, include_manifest? : Bool) ->
 
 pub fn discover_android_tools(AndroidPackSpec) -> AndroidToolchain raise PackError
 
+pub fn discover_bun_bin(explicit? : String) -> String?
+
 pub fn discover_hermes_bin(explicit? : String) -> String?
 
 pub fn discover_hermesc(explicit? : String) -> String?
@@ -254,10 +256,12 @@ pub(all) struct JsRuntimePackSpec {
   assets : Array[(String, String)]
   hermes_bytecode : Bool
   hermesc_bin : String
+  bun_bytecode : Bool
+  bun_bin : String
   workerd_compat_date : String
   workerd_nodejs_compat : Bool
 }
-pub fn JsRuntimePackSpec::new(app_name~ : String, entry_path~ : String, project_dir~ : String, out_dir~ : String, slug? : String, entry_wrapper? : String?, format? : String, js_opts? : JsBuildOptions, assets? : Array[(String, String)], hermes_bytecode? : Bool, hermesc_bin? : String, workerd_compat_date? : String, workerd_nodejs_compat? : Bool) -> Self
+pub fn JsRuntimePackSpec::new(app_name~ : String, entry_path~ : String, project_dir~ : String, out_dir~ : String, slug? : String, entry_wrapper? : String?, format? : String, js_opts? : JsBuildOptions, assets? : Array[(String, String)], hermes_bytecode? : Bool, hermesc_bin? : String, bun_bytecode? : Bool, bun_bin? : String, workerd_compat_date? : String, workerd_nodejs_compat? : Bool) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct LinuxPackSpec {
