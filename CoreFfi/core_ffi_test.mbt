@@ -519,4 +519,33 @@ test "xwin_install rejects unaccepted license and ios_devices returns valid JSON
     @CoreFfi.CoreError(_) => true
   }
   assert_true(pe_missing)
+
+  // Verify unique_token monotonicity/distinctness, fast is_macho_file (Thin/Fat vs Java .class), and symlink round-trip
+  let t1 = @CoreFfi.unique_token()
+  let t2 = @CoreFfi.unique_token()
+  assert_true(!t1.is_empty())
+  assert_true(t1 != t2)
+
+  let sym_base = "scratchpad/core_ffi_macho_sym_test"
+  @CoreFfi.fs_remove_all(sym_base)
+  @CoreFfi.fs_mkdir_all(sym_base)
+  let thin_p = "\{sym_base}/thin.bin"
+  let fat_p = "\{sym_base}/fat.bin"
+  let java_p = "\{sym_base}/Demo.class"
+  let txt_p = "\{sym_base}/plain.txt"
+  @CoreFfi.fs_write_bytes(thin_p, b"\xCF\xFA\xED\xFE\x0C\x00\x00\x01")
+  @CoreFfi.fs_write_bytes(fat_p, b"\xCA\xFE\xBA\xBE\x00\x00\x00\x02")
+  @CoreFfi.fs_write_bytes(java_p, b"\xCA\xFE\xBA\xBE\x00\x00\x00\x37")
+  @CoreFfi.fs_write_text(txt_p, "hello")
+  assert_true(@CoreFfi.is_macho_file(thin_p))
+  assert_true(@CoreFfi.is_macho_file(fat_p))
+  assert_false(@CoreFfi.is_macho_file(java_p))
+  assert_false(@CoreFfi.is_macho_file(txt_p))
+
+  let link_p = "\{sym_base}/link_to_thin"
+  @CoreFfi.fs_symlink("thin.bin", link_p)
+  assert_true(@CoreFfi.fs_is_symlink(link_p))
+  assert_eq(@CoreFfi.fs_read_link(link_p), "thin.bin")
+  assert_false(@CoreFfi.is_macho_file(link_p))
+  @CoreFfi.fs_remove_all(sym_base)
 }

@@ -421,6 +421,8 @@ struct ZipEntrySpec {
     store: bool,
     #[serde(default)]
     align: u32,
+    #[serde(default)]
+    symlink_target: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -532,6 +534,15 @@ fn zip_pack_impl(spec: ZipPackSpec) -> Result<String, String> {
         }
 
         for (entry, name) in validated_entries {
+            if let Some(ref link_target) = entry.symlink_target {
+                let opts = SimpleFileOptions::default()
+                    .compression_method(CompressionMethod::Stored)
+                    .last_modified_time(fixed_dt);
+                writer
+                    .add_symlink(&name, link_target, opts)
+                    .map_err(|e| format!("zip add_symlink '{name}': {e}"))?;
+                continue;
+            }
             if entry.align > u16::MAX as u32 {
                 return Err(format!("align {} exceeds u16::MAX (65535)", entry.align));
             }
@@ -943,6 +954,8 @@ enum FsOpReq {
     IsDir { path: String },
     IsFile { path: String },
     IsSymlink { path: String },
+    ReadLink { path: String },
+    Symlink { target: String, dst: String },
     MkdirAll { path: String },
     RemoveAll { path: String },
     ReadText { path: String },
@@ -1028,6 +1041,43 @@ pub extern "C" fn xtool_fs_op(
                     .unwrap_or(false);
                 return_json(&BoolResp { ok: true, value: is_sym }, out_len)
             }
+            FsOpReq::ReadLink { path } => match fs::read_link(&path) {
+                Ok(target) => return_json(
+                    &TextResp {
+                        ok: true,
+                        text: target.to_string_lossy().to_string(),
+                    },
+                    out_len,
+                ),
+                Err(e) => return_err(&format!("read_link '{path}': {e}"), out_len),
+            },
+            FsOpReq::Symlink { target, dst } => {
+                let dst_p = Path::new(&dst);
+                if let Err(e) = ensure_parent_dir(dst_p) {
+                    return return_err(&e, out_len);
+                }
+                if fs::symlink_metadata(dst_p).is_ok() {
+                    let _ = fs::remove_file(dst_p);
+                }
+                #[cfg(unix)]
+                let res = std::os::unix::fs::symlink(&target, dst_p);
+                #[cfg(windows)]
+                let res = {
+                    let target_p = dst_p
+                        .parent()
+                        .map(|p| p.join(&target))
+                        .unwrap_or_else(|| PathBuf::from(&target));
+                    if target_p.is_dir() {
+                        std::os::windows::fs::symlink_dir(&target, dst_p)
+                    } else {
+                        std::os::windows::fs::symlink_file(&target, dst_p)
+                    }
+                };
+                match res {
+                    Ok(()) => return_json(&OkResp { ok: true }, out_len),
+                    Err(e) => return_err(&format!("symlink '{target}' -> '{dst}': {e}"), out_len),
+                }
+            }
             FsOpReq::MkdirAll { path } => match fs::create_dir_all(&path) {
                 Ok(()) => return_json(&OkResp { ok: true }, out_len),
                 Err(e) => return_err(&format!("mkdir_all '{path}': {e}"), out_len),
@@ -1054,7 +1104,22 @@ pub extern "C" fn xtool_fs_op(
             if let Err(e) = ensure_parent_dir(p) {
                 return return_err(&e, out_len);
             }
-            if let Err(e) = fs::write(p, content.as_bytes()) {
+            #[cfg(unix)]
+            let write_res: io::Result<()> = if let Some(m) = mode {
+                use std::os::unix::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(m & 0o7777)
+                    .open(p)
+                    .and_then(|mut f| f.write_all(content.as_bytes()))
+            } else {
+                fs::write(p, content.as_bytes())
+            };
+            #[cfg(not(unix))]
+            let write_res: io::Result<()> = fs::write(p, content.as_bytes());
+            if let Err(e) = write_res {
                 return return_err(&format!("write_text '{path}': {e}"), out_len);
             }
             if let Some(m) = mode {
@@ -2575,6 +2640,7 @@ mod tests {
                     mode: Some(0o644),
                     store: false,
                     align: 0,
+                    symlink_target: None,
                 },
                 ZipEntrySpec {
                     archive_path: "lib/arm64-v8a/libhello.so".to_string(),
@@ -2584,16 +2650,38 @@ mod tests {
                     mode: Some(0o755),
                     store: true,
                     align: 16384,
+                    symlink_target: None,
+                },
+                ZipEntrySpec {
+                    archive_path: "Frameworks/Foo.framework/Versions/Current".to_string(),
+                    src_path: None,
+                    content_b64: None,
+                    content_utf8: None,
+                    mode: None,
+                    store: true,
+                    align: 0,
+                    symlink_target: Some("A".to_string()),
                 },
             ],
         };
         zip_pack_impl(spec).unwrap();
         let f = File::open(&zip_path).unwrap();
         let mut archive = ZipArchive::new(f).unwrap();
-        let so = archive.by_name("lib/arm64-v8a/libhello.so").unwrap();
-        assert_eq!(so.compression(), CompressionMethod::Stored);
-        assert_eq!(so.data_start() % 16384, 0);
-        assert_eq!(so.unix_mode(), Some(0o100755));
+        {
+            let so = archive.by_name("lib/arm64-v8a/libhello.so").unwrap();
+            assert_eq!(so.compression(), CompressionMethod::Stored);
+            assert_eq!(so.data_start() % 16384, 0);
+            assert_eq!(so.unix_mode(), Some(0o100755));
+        }
+        {
+            let mut sym = archive
+                .by_name("Frameworks/Foo.framework/Versions/Current")
+                .unwrap();
+            assert_eq!(sym.unix_mode(), Some(0o120777));
+            let mut target = String::new();
+            sym.read_to_string(&mut target).unwrap();
+            assert_eq!(target, "A");
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

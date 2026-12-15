@@ -27,6 +27,8 @@ pub fn glibc_exceeds(String, String) -> Bool
 
 pub fn infer_deb_depends_from_elf(String, Array[String]) -> String
 
+pub fn infer_rpm_requires_from_elf(String, Array[String]) -> String
+
 pub fn inspect_elf_max_glibc(String) -> String?
 
 pub fn inspect_elf_needed_libs(String) -> Array[String]

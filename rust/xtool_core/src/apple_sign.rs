@@ -56,6 +56,7 @@ struct AppleVerifyResp {
     minos: String,
     sdk: String,
     sdk_warning: String,
+    arches: Vec<String>,
 }
 
 /// Signs a Mach-O executable or `.app` bundle cross-platform using `apple-codesign`.
@@ -378,12 +379,25 @@ fn apple_verify_info_impl(path: &Path) -> Result<AppleVerifyResp, String> {
     };
 
     let mut sdk_warning = String::new();
+    let mut arches: Vec<String> = Vec::new();
     for slice in mach.iter_macho() {
-        if let Ok(Some(t)) = slice.find_targeting() {
-            let warn = check_sdk_warning(&t.minimum_os_version, &t.sdk_version);
-            if !warn.is_empty() {
-                sdk_warning = warn;
-                break;
+        let ct = slice.macho.header.cputype;
+        let arch_name = match ct {
+            0x0100_000c => "arm64".to_string(),
+            0x0100_0007 => "x86_64".to_string(),
+            0x0000_000c => "arm".to_string(),
+            0x0000_0007 => "i386".to_string(),
+            other => format!("0x{other:x}"),
+        };
+        if !arches.contains(&arch_name) {
+            arches.push(arch_name);
+        }
+        if sdk_warning.is_empty() {
+            if let Ok(Some(t)) = slice.find_targeting() {
+                let warn = check_sdk_warning(&t.minimum_os_version, &t.sdk_version);
+                if !warn.is_empty() {
+                    sdk_warning = warn;
+                }
             }
         }
     }
@@ -398,6 +412,7 @@ fn apple_verify_info_impl(path: &Path) -> Result<AppleVerifyResp, String> {
         minos,
         sdk,
         sdk_warning,
+        arches,
     })
 }
 

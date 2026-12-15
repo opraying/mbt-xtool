@@ -153,19 +153,19 @@ fn host_os_label(os : String) -> String {
 ///|
 async fn detect_host_arch() -> String {
   if @async.platform is Windows {
-    match non_empty_env("PROCESSOR_ARCHITECTURE") {
-      Some(arch) => {
+    for env_key in ["PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE"] {
+      if non_empty_env(env_key) is Some(arch) {
         let low = arch.to_lower()
-        if low == "amd64" {
-          return "x86_64"
-        }
-        if low == "arm64" {
+        if low.contains("arm64") || low.contains("aarch64") {
           return "arm64"
+        }
+        if low == "amd64" || low == "x86_64" || low == "x64" {
+          return "x86_64"
         }
         return low
       }
-      None => return "unknown"
     }
+    return "unknown"
   }
   let (code, out) = run_cmd("uname", ["-m"])
   if code == 0 {

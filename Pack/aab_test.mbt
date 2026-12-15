@@ -37,13 +37,115 @@ test "encode_native_pb encodes arm64-v8a and x86_64 and rejects unknown ABI" {
 }
 
 ///|
+
+///|
+fn aab_put_u16_le(buf : FixedArray[Byte], off : Int32, v : Int32) -> Unit {
+  buf[off] = (v & 0xff).to_byte()
+  buf[off + 1] = ((v >> 8) & 0xff).to_byte()
+}
+
+///|
+fn aab_put_u32_le(buf : FixedArray[Byte], off : Int32, v : Int32) -> Unit {
+  buf[off] = (v & 0xff).to_byte()
+  buf[off + 1] = ((v >> 8) & 0xff).to_byte()
+  buf[off + 2] = ((v >> 16) & 0xff).to_byte()
+  buf[off + 3] = ((v >> 24) & 0xff).to_byte()
+}
+
+///|
+fn aab_put_u64_le(buf : FixedArray[Byte], off : Int32, v : Int32) -> Unit {
+  aab_put_u32_le(buf, off, v)
+  aab_put_u32_le(buf, off + 4, 0)
+}
+
+///|
+fn aab_put_cstr(buf : FixedArray[Byte], off : Int32, s : String) -> Unit {
+  let mut idx = 0
+  for ch in s {
+    buf[off + idx] = (ch.to_int() & 0xff).to_byte()
+    idx += 1
+  }
+  buf[off + idx] = b'\x00'
+}
+
+///|
+fn build_minimal_android_elf64_so(e_machine : Int32) -> Bytes {
+  let buf : FixedArray[Byte] = FixedArray::make(512, b'\x00')
+  // ELF64 header [0..64)
+  buf[0] = b'\x7f'
+  buf[1] = b'E'
+  buf[2] = b'L'
+  buf[3] = b'F'
+  buf[4] = b'\x02' // ELFCLASS64
+  buf[5] = b'\x01' // ELFDATA2LSB
+  buf[6] = b'\x01' // EV_CURRENT
+  aab_put_u16_le(buf, 16, 3) // ET_DYN
+  aab_put_u16_le(buf, 18, e_machine)
+  aab_put_u32_le(buf, 20, 1) // EV_CURRENT
+  aab_put_u64_le(buf, 32, 64) // e_phoff
+  aab_put_u16_le(buf, 52, 64) // e_ehsize
+  aab_put_u16_le(buf, 54, 56) // e_phentsize
+  aab_put_u16_le(buf, 56, 2) // e_phnum
+
+  // Program Header 0: PT_LOAD [64..120) mapping file [0..512) at vaddr 0
+  aab_put_u32_le(buf, 64, 1) // PT_LOAD
+  aab_put_u32_le(buf, 68, 5) // PF_R | PF_X
+  aab_put_u64_le(buf, 72, 0) // p_offset
+  aab_put_u64_le(buf, 80, 0) // p_vaddr
+  aab_put_u64_le(buf, 88, 0) // p_paddr
+  aab_put_u64_le(buf, 96, 512) // p_filesz
+  aab_put_u64_le(buf, 104, 512) // p_memsz
+  aab_put_u64_le(buf, 112, 0x1000) // p_align
+
+  // Program Header 1: PT_DYNAMIC [120..176) at [176..272)
+  aab_put_u32_le(buf, 120, 2) // PT_DYNAMIC
+  aab_put_u32_le(buf, 124, 6) // PF_R | PF_W
+  aab_put_u64_le(buf, 128, 176) // p_offset
+  aab_put_u64_le(buf, 136, 176) // p_vaddr
+  aab_put_u64_le(buf, 144, 176) // p_paddr
+  aab_put_u64_le(buf, 152, 96) // p_filesz
+  aab_put_u64_le(buf, 160, 96) // p_memsz
+  aab_put_u64_le(buf, 168, 8) // p_align
+
+  // _DYNAMIC entries [176..272) (6 * 16 bytes)
+  aab_put_u64_le(buf, 176, 4) // DT_HASH
+  aab_put_u64_le(buf, 184, 272)
+  aab_put_u64_le(buf, 192, 5) // DT_STRTAB
+  aab_put_u64_le(buf, 200, 304)
+  aab_put_u64_le(buf, 208, 6) // DT_SYMTAB
+  aab_put_u64_le(buf, 216, 336)
+  aab_put_u64_le(buf, 224, 10) // DT_STRSZ
+  aab_put_u64_le(buf, 232, 32)
+  aab_put_u64_le(buf, 240, 11) // DT_SYMENT
+  aab_put_u64_le(buf, 248, 24)
+  // [256..272) = DT_NULL (0, 0)
+
+  // SysV DT_HASH [272..292): nbucket=1, nchain=2
+  aab_put_u32_le(buf, 272, 1) // nbucket
+  aab_put_u32_le(buf, 276, 2) // nchain
+  aab_put_u32_le(buf, 280, 1) // bucket[0]
+
+  // .dynstr [304..336)
+  aab_put_cstr(buf, 305, "ANativeActivity_onCreate")
+
+  // .dynsym [336..384): entry 0 NULL, entry 1 at 360
+  aab_put_u32_le(buf, 360, 1) // st_name = 1 ("ANativeActivity_onCreate")
+  buf[364] = b'\x12' // STB_GLOBAL | STT_FUNC
+  aab_put_u16_le(buf, 366, 1) // st_shndx = 1 (defined)
+  aab_put_u64_le(buf, 368, 0x1000) // st_value
+  aab_put_u64_le(buf, 376, 4) // st_size
+
+  Bytes::from_array(buf)
+}
+
+///|
 test "pack_android_aab builds and JAR-signs valid AAB when Android SDK + jarsigner exist" {
   let base = "scratchpad/pack_aab_test"
   @CoreFfi.fs_remove_all(base)
   @CoreFfi.fs_mkdir_all(base)
 
   let dummy_so = "\{base}/libdemo.so"
-  @CoreFfi.fs_write_text(dummy_so, "\u007fELF_ANDROID_AAB_PAYLOAD")
+  @CoreFfi.fs_write_bytes(dummy_so, build_minimal_android_elf64_so(183))
   let out_dir = "\{base}/dist"
   let ks_cache = "\{base}/ks_cache"
 

@@ -275,17 +275,30 @@ fn merge_boot_json_addons(
 }
 
 ///|
+fn parse_holt_target_triple(raw : String) -> (String, String)? {
+  match raw.trim().to_owned().to_lower() {
+    "macos" | "macos-arm64" => Some(("macos", "arm64"))
+    "macos-x86_64" => Some(("macos", "x86_64"))
+    "ios" | "ios-arm64" => Some(("ios", "arm64"))
+    "ios-sim-arm64" => Some(("ios", "sim-arm64"))
+    "linux" | "linux-x86_64" | "linux-amd64" => Some(("linux", "amd64"))
+    "linux-arm64" | "linux-aarch64" => Some(("linux", "arm64"))
+    "windows" | "windows-x86_64" | "windows-x64" => Some(("windows", "x64"))
+    "windows-arm64" => Some(("windows", "arm64"))
+    "android" | "android-arm64" => Some(("android", "arm64-v8a"))
+    "android-x86_64" => Some(("android", "x86_64"))
+    _ => None
+  }
+}
+
+///|
 fn inject_shell_inner(
   spec : ShellInjectSpec,
   stage_dir : String,
 ) -> ShellInjectResult raise HoltError {
-  let target = spec.target.trim().to_owned().to_lower()
-  if target != "macos" &&
-    target != "ios" &&
-    target != "linux" &&
-    target != "windows" &&
-    target != "android" {
-    raise HoltError("unsupported Holt target '\{spec.target}'")
+  let (target, target_arch) = match parse_holt_target_triple(spec.target) {
+    Some(pair) => pair
+    None => raise HoltError("unsupported Holt target '\{spec.target}'")
   }
   if spec.app_name.trim().is_empty() {
     raise HoltError("app_name must not be empty")
@@ -433,6 +446,7 @@ fn inject_shell_inner(
         slug~,
         identity_name=spec.bundle_id,
         version~,
+        arch=target_arch,
         binary_path=spec.shell_binary,
         out_dir=spec.out_dir,
         icon_png=icon_opt,
@@ -586,6 +600,7 @@ fn inject_shell_inner(
         binary_path=effective_binary,
         out_dir=spec.out_dir,
         version~,
+        arch=target_arch,
         desktop_id=spec.bundle_id,
         icon_png=icon_opt,
         assets=pack_assets,
@@ -623,6 +638,7 @@ fn inject_shell_inner(
         slug~,
         identity_name=spec.bundle_id,
         version~,
+        arch=target_arch,
         binary_path=effective_binary,
         out_dir=spec.out_dir,
         icon_png=icon_opt,
@@ -663,6 +679,7 @@ fn inject_shell_inner(
         native_lib_path=effective_binary,
         out_dir=spec.out_dir,
         version_name=version,
+        abi=target_arch,
         icon_png=icon_opt,
         assets_dir=Some(assets_dir),
       )

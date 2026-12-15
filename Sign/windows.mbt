@@ -101,12 +101,24 @@ fn has_cmd_meta(s : String) -> Bool {
       ch == '>' ||
       ch == '^' ||
       ch == '%' ||
+      ch == '!' ||
       ch == '\r' ||
       ch == '\n' {
       return true
     }
   }
   false
+}
+
+///|
+fn sign_temp_dir() -> String {
+  for env_k in ["TMPDIR", "TEMP", "TMP"] {
+    match @env.get_env_var(env_k) {
+      Some(v) if !v.trim().is_empty() => return v.trim().to_owned()
+      _ => ()
+    }
+  }
+  "/tmp"
 }
 
 ///|
@@ -135,20 +147,19 @@ pub fn sign_windows(spec : WindowsSignSpec) -> String raise SignError {
           "windows sign artifact path contains unsafe cmd.exe metacharacters: '\{spec.path}'",
         )
       }
-      let expanded = if tmpl.contains("\"%1\"") {
-        tmpl.replace_all(old="\"%1\"", new="\"%MX_SIGN_ARTIFACT%\"")
-      } else {
-        tmpl.replace_all(old="%1", new="\"%MX_SIGN_ARTIFACT%\"")
-      }
-      ("cmd.exe", ["/C", expanded])
+      let normalized = tmpl
+        .replace_all(old="\"%1\"", new="%1")
+        .replace_all(old="'%1'", new="%1")
+      let expanded = normalized.replace_all(
+        old="%1",
+        new="\"%MX_SIGN_ARTIFACT%\"",
+      )
+      ("cmd.exe", ["/D", "/V:OFF", "/C", expanded])
     } else {
-      let rewritten = if tmpl.contains("\"%1\"") {
-        tmpl.replace_all(old="\"%1\"", new="\"$1\"")
-      } else if tmpl.contains("'%1'") {
-        tmpl.replace_all(old="'%1'", new="\"$1\"")
-      } else {
-        tmpl.replace_all(old="%1", new="\"$1\"")
-      }
+      let normalized = tmpl
+        .replace_all(old="\"%1\"", new="%1")
+        .replace_all(old="'%1'", new="%1")
+      let rewritten = normalized.replace_all(old="%1", new="\"$1\"")
       ("/bin/sh", ["-c", rewritten, "mx-sign", spec.path])
     }
     let res = @CoreFfi.exec(sh, args, env=cmd_env) catch {
@@ -214,14 +225,21 @@ pub fn sign_windows(spec : WindowsSignSpec) -> String raise SignError {
       "Cross-host Windows signing requires --p12/--pfx <file.pfx> (with osslsigncode) or MX_WINDOWS_SIGN_COMMAND",
     )
   }
-  let tmp_out = "\{spec.path}.signed.\{@CoreFfi.monotonic_ms()}.tmp"
+  let tok = @CoreFfi.unique_token()
+  let tmp_out = "\{spec.path}.signed.\{tok}.tmp"
   let mut pw_file : String? = None
   if spec.pfx_password is Some(pw) && !pw.is_empty() {
-    let pf = "\{spec.path}.pw.\{@CoreFfi.monotonic_ms()}.tmp"
+    let pf = join_path(sign_temp_dir(), "mx-ossl-pw-\{tok}.tmp")
     @CoreFfi.fs_write_text(pf, pw, mode=384) catch {
       err => raise SignError("write temporary passfile: \{err}")
     }
     pw_file = Some(pf)
+  }
+  defer {
+    if pw_file is Some(pf) {
+      let _ = @CoreFfi.fs_remove_all(pf) catch { _ => () }
+    }
+    let _ = @CoreFfi.fs_remove_all(tmp_out) catch { _ => () }
   }
   let mut last_err = ""
   for tsa in spec.timestamp_urls {
@@ -250,9 +268,6 @@ pub fn sign_windows(spec : WindowsSignSpec) -> String raise SignError {
       }
     }
     if res.exit_code == 0 {
-      if pw_file is Some(pf) {
-        let _ = @CoreFfi.fs_remove_all(pf) catch { _ => () }
-      }
       @CoreFfi.fs_rename(tmp_out, spec.path) catch {
         err => raise SignError("replace signed windows artifact: \{err}")
       }
@@ -260,10 +275,6 @@ pub fn sign_windows(spec : WindowsSignSpec) -> String raise SignError {
     }
     last_err = redact_secrets(res.stderr + res.stdout, secrets)
   }
-  if pw_file is Some(pf) {
-    let _ = @CoreFfi.fs_remove_all(pf) catch { _ => () }
-  }
-  let _ = @CoreFfi.fs_remove_all(tmp_out) catch { _ => () }
   raise SignError(
     "osslsigncode failed across all TSAs (install osslsigncode or set MX_WINDOWS_SIGN_COMMAND): \{last_err}",
   )

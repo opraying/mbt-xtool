@@ -92,7 +92,7 @@ VER_OUT="$("$NEW_BIN" version)" || die "Smoke test failed for downloaded mx bina
 mkdir -p "$INSTALL_DIR"
 STAGED_BIN="$(mktemp "${INSTALL_DIR}/.mx.new.XXXXXX")"
 cp "$NEW_BIN" "$STAGED_BIN"
-chmod +x "$STAGED_BIN"
+chmod 755 "$STAGED_BIN"
 mv -f "$STAGED_BIN" "${INSTALL_DIR}/mx"
 STAGED_BIN=""
 ok "Installed ${VER_OUT} -> ${INSTALL_DIR}/mx"

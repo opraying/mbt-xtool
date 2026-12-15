@@ -99,12 +99,22 @@ fn redact_secrets(raw : String, secrets : Array[String]) -> String {
 }
 
 ///|
+fn strip_trailing_seps(raw : String) -> String {
+  let mut s = raw.trim().to_owned()
+  while s.length() > 1 && (s.has_suffix("/") || s.has_suffix("\\")) {
+    s = s[:s.length() - 1].to_owned()
+  }
+  s
+}
+
+///|
 /// Submits a macOS `.app`, `.dmg`, `.pkg`, or `.zip` to Apple's Notary Service,
 /// waits for completion, fetches rejection logs on failure, and staples the ticket.
 pub fn notarize_apple(
   spec : AppleNotarizeSpec,
 ) -> AppleNotarizeReport raise SignError {
-  if spec.artifact_path.trim().is_empty() {
+  let clean_path = strip_trailing_seps(spec.artifact_path)
+  if clean_path.is_empty() {
     raise SignError("notarize_apple requires a non-empty artifact path")
   }
   if !(@CoreFfi.fs_is_file("/usr/bin/xcrun") catch { _ => false }) {
@@ -126,21 +136,18 @@ pub fn notarize_apple(
     secrets.push(kp)
   }
 
-  let is_dir = @CoreFfi.fs_is_dir(spec.artifact_path) catch { _ => false }
+  let is_dir = @CoreFfi.fs_is_dir(clean_path) catch { _ => false }
   let mut temp_zip : String? = None
   let submit_path = if is_dir {
-    let zip_path = "\{spec.artifact_path}.notarize.zip"
+    let zip_path = "\{clean_path}.notarize.\{@CoreFfi.unique_token()}.zip"
     let _ = @CoreFfi.fs_remove_all(zip_path) catch { _ => () }
     let ditto_res = @CoreFfi.exec("/usr/bin/ditto", [
-      "-c",
-      "-k",
-      "--keepParent",
-      spec.artifact_path,
-      zip_path,
+      "-c", "-k", "--keepParent", clean_path, zip_path,
     ]) catch {
       err => raise SignError("ditto zip for notarization failed: \{err}")
     }
     if ditto_res.exit_code != 0 {
+      let _ = @CoreFfi.fs_remove_all(zip_path) catch { _ => () }
       raise SignError(
         "ditto zip failed (exit \{ditto_res.exit_code}): \{ditto_res.stderr}",
       )
@@ -148,7 +155,7 @@ pub fn notarize_apple(
     temp_zip = Some(zip_path)
     zip_path
   } else {
-    spec.artifact_path
+    clean_path
   }
 
   let submit_args : Array[String] = [
@@ -201,16 +208,12 @@ pub fn notarize_apple(
   }
 
   let mut stapled = false
-  let low_art = spec.artifact_path.to_lower()
+  let low_art = clean_path.to_lower()
   let is_staplable = low_art.has_suffix(".app") ||
     low_art.has_suffix(".dmg") ||
     low_art.has_suffix(".pkg")
   if spec.staple && is_staplable {
-    let st = @CoreFfi.exec("/usr/bin/xcrun", [
-      "stapler",
-      "staple",
-      spec.artifact_path,
-    ]) catch {
+    let st = @CoreFfi.exec("/usr/bin/xcrun", ["stapler", "staple", clean_path]) catch {
       err => raise SignError("xcrun stapler staple failed: \{err}")
     }
     if st.exit_code != 0 {

@@ -524,7 +524,7 @@ pub async fn discover_llvm_bin(tool_name : String) -> String? {
 /// Detects normalized host CPU architecture (`"arm64"` or `"x86_64"`).
 pub async fn detect_host_arch() -> String {
   if @async.platform is Windows {
-    for env_key in ["PROCESSOR_ARCHITECTURE", "PROCESSOR_ARCHITEW6432"] {
+    for env_key in ["PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE"] {
       if @env.get_env_var(env_key) is Some(raw) && !raw.trim().is_empty() {
         let low = raw.trim().to_lower()
         if low.contains("arm64") || low.contains("aarch64") {

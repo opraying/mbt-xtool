@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #ifdef _WIN32
 #include <io.h>
+#include <process.h>
 #include <windows.h>
 #else
 #include <time.h>
@@ -360,4 +361,138 @@ MOONBIT_FFI_EXPORT int64_t mbt_xtool_file_size(
   }
 #endif
   return out;
+}
+
+#ifdef _WIN32
+static volatile LONG64 g_xtool_unique_seq = 0;
+#else
+static uint64_t g_xtool_unique_seq = 0;
+#endif
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_unique_token(void) {
+  int64_t ms = mbt_xtool_monotonic_ms();
+#ifdef _WIN32
+  unsigned long pid = (unsigned long)_getpid();
+  unsigned long long seq = (unsigned long long)InterlockedIncrement64(&g_xtool_unique_seq);
+#else
+  unsigned long pid = (unsigned long)getpid();
+  unsigned long long seq = (unsigned long long)__atomic_add_fetch(&g_xtool_unique_seq, 1ULL, __ATOMIC_RELAXED);
+#endif
+  char buf[96];
+  int n = snprintf(buf, sizeof(buf), "%lu-%lld-%llu", pid, (long long)ms, seq);
+  if (n <= 0) {
+    return moonbit_make_bytes(0, 0);
+  }
+  if ((size_t)n >= sizeof(buf)) {
+    n = (int)(sizeof(buf) - 1);
+  }
+  moonbit_bytes_t out = moonbit_make_bytes(n, 0);
+  memcpy(out, buf, (size_t)n);
+  return out;
+}
+
+static int check_macho_header(const uint8_t hdr[8], size_t nread) {
+  if (nread < 4) {
+    return 0;
+  }
+  // Thin 64/32-bit Mach-O magic (LE/BE)
+  if ((hdr[0] == 0xCF && hdr[1] == 0xFA && hdr[2] == 0xED && hdr[3] == 0xFE) ||
+      (hdr[0] == 0xFE && hdr[1] == 0xED && hdr[2] == 0xFA && hdr[3] == 0xCF) ||
+      (hdr[0] == 0xCE && hdr[1] == 0xFA && hdr[2] == 0xED && hdr[3] == 0xFE) ||
+      (hdr[0] == 0xFE && hdr[1] == 0xED && hdr[2] == 0xFA && hdr[3] == 0xCE)) {
+    return 1;
+  }
+  // Universal / Fat Mach-O 64-bit magic (CAFEBABF / BFB AFECA)
+  if ((hdr[0] == 0xCA && hdr[1] == 0xFE && hdr[2] == 0xBA && hdr[3] == 0xBF) ||
+      (hdr[0] == 0xBF && hdr[1] == 0xBA && hdr[2] == 0xFE && hdr[3] == 0xCA)) {
+    return 1;
+  }
+  // Universal / Fat Mach-O 32-bit magic (CAFEBABE / BEBAFECA): distinguish from Java .class
+  if (hdr[0] == 0xCA && hdr[1] == 0xFE && hdr[2] == 0xBA && hdr[3] == 0xBE) {
+    if (nread < 8) {
+      return 0;
+    }
+    uint32_t nfat = ((uint32_t)hdr[4] << 24) | ((uint32_t)hdr[5] << 16) |
+                    ((uint32_t)hdr[6] << 8) | (uint32_t)hdr[7];
+    return (nfat >= 1 && nfat <= 20) ? 1 : 0;
+  }
+  if (hdr[0] == 0xBE && hdr[1] == 0xBA && hdr[2] == 0xFE && hdr[3] == 0xCA) {
+    if (nread < 8) {
+      return 0;
+    }
+    uint32_t nfat = (uint32_t)hdr[4] | ((uint32_t)hdr[5] << 8) |
+                    ((uint32_t)hdr[6] << 16) | ((uint32_t)hdr[7] << 24);
+    return (nfat >= 1 && nfat <= 20) ? 1 : 0;
+  }
+  return 0;
+}
+
+MOONBIT_FFI_EXPORT int32_t mbt_xtool_is_macho_file(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  const uint8_t *ptr = NULL;
+  size_t slice_len = 0;
+  if (!validate_slice(buf, off, len, &ptr, &slice_len) || slice_len == 0) {
+    return 0;
+  }
+  if (memchr(ptr, '\0', slice_len) != NULL) {
+    return 0;
+  }
+  uint8_t hdr[8];
+  size_t nread = 0;
+#ifdef _WIN32
+  if (slice_len > (size_t)INT32_MAX) {
+    return 0;
+  }
+  int wlen = MultiByteToWideChar(
+      CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)ptr, (int)slice_len, NULL, 0);
+  if (wlen <= 0) {
+    return 0;
+  }
+  wchar_t wstack[512];
+  wchar_t *wpath = wstack;
+  if ((size_t)wlen + 1 > (sizeof(wstack) / sizeof(wstack[0]))) {
+    wpath = (wchar_t *)malloc(((size_t)wlen + 1) * sizeof(wchar_t));
+    if (wpath == NULL) {
+      return 0;
+    }
+  }
+  if (MultiByteToWideChar(
+          CP_UTF8, MB_ERR_INVALID_CHARS, (const char *)ptr, (int)slice_len,
+          wpath, wlen) == wlen) {
+    wpath[wlen] = L'\0';
+    FILE *fp = _wfopen(wpath, L"rb");
+    if (fp != NULL) {
+      nread = fread(hdr, 1, sizeof(hdr), fp);
+      fclose(fp);
+    }
+  }
+  if (wpath != wstack) {
+    free(wpath);
+  }
+#else
+  char stack_buf[1024];
+  char *path_c = stack_buf;
+  if (slice_len + 1 > sizeof(stack_buf)) {
+    path_c = (char *)malloc(slice_len + 1);
+    if (path_c == NULL) {
+      return 0;
+    }
+  }
+  memcpy(path_c, ptr, slice_len);
+  path_c[slice_len] = '\0';
+  struct stat st;
+  if (lstat(path_c, &st) == 0 && S_ISREG(st.st_mode)) {
+    FILE *fp = fopen(path_c, "rb");
+    if (fp != NULL) {
+      nread = fread(hdr, 1, sizeof(hdr), fp);
+      fclose(fp);
+    }
+  }
+  if (path_c != stack_buf) {
+    free(path_c);
+  }
+#endif
+  return check_macho_header(hdr, nread);
 }

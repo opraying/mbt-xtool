@@ -40,11 +40,15 @@ pub fn fs_mkdir_all(String) -> Unit raise CoreError
 
 pub fn fs_read_bytes(String) -> Bytes raise CoreError
 
+pub fn fs_read_link(String) -> String raise CoreError
+
 pub fn fs_read_text(String) -> String raise CoreError
 
 pub fn fs_remove_all(String) -> Unit raise CoreError
 
 pub fn fs_rename(String, String) -> Unit raise CoreError
+
+pub fn fs_symlink(String, String) -> Unit raise CoreError
 
 pub fn fs_write_bytes(String, Bytes) -> Unit raise CoreError
 
@@ -55,6 +59,8 @@ pub fn icon_generate(String) -> Array[String] raise CoreError
 pub fn inspect_elf(String) -> ElfInspectInfo raise CoreError
 
 pub fn ios_devices() -> String raise CoreError
+
+pub fn is_macho_file(String) -> Bool
 
 pub fn monotonic_ms() -> Int64
 
@@ -71,6 +77,8 @@ pub fn stderr_is_tty() -> Bool
 pub fn stdout_is_tty() -> Bool
 
 pub fn targz_pack(String) -> String raise CoreError
+
+pub fn unique_token() -> String
 
 pub fn winappsdk_install(String) -> String raise CoreError
 

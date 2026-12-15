@@ -518,6 +518,10 @@ fn build_cli_command() -> @argparse.Command {
             about="Explicit path to mbt-app.toml",
           ),
           @argparse.OptionArg(
+            "variant",
+            about="Apply a [variant.<name>] overlay from mbt-app.toml",
+          ),
+          @argparse.OptionArg(
             "poll-ms",
             about="Filesystem poll interval in milliseconds",
             default_values=["500"],

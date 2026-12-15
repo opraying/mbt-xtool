@@ -194,7 +194,7 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
             IconGenerateSpec::new(src_png=png, icns_path=Some(icns_dst)),
           )
           |> ignore
-          let cache_tmp = "\{cached_icns}.tmp.\{@CoreFfi.monotonic_ms()}"
+          let cache_tmp = "\{cached_icns}.tmp.\{@CoreFfi.unique_token()}"
           if (Ok(@CoreFfi.fs_copy_file(icns_dst, cache_tmp, mode=420)) catch {
               _ => Err(())
             })
@@ -265,9 +265,86 @@ pub fn pack_macos_app(spec : MacosPackSpec) -> PackOutput raise PackError {
 }
 
 ///|
-/// Strips extended attributes (`xattr -cr`), performs strict inside-out signing
-/// of nested `Frameworks`/`PlugIns`/`Helpers`, and signs the outer macOS `.app`
-/// bundle with optional entitlements, hardened runtime, and Keychain/ad-hoc identity.
+fn is_apple_nested_bundle_name(name : String) -> Bool {
+  let low = name.to_lower()
+  low.has_suffix(".framework") ||
+  low.has_suffix(".app") ||
+  low.has_suffix(".appex") ||
+  low.has_suffix(".xpc") ||
+  low.has_suffix(".bundle") ||
+  low.has_suffix(".plugin") ||
+  low.has_suffix(".kext") ||
+  low.has_suffix(".qlgenerator")
+}
+
+///|
+fn sign_single_apple_item(
+  item_path : String,
+  identity : String,
+  hardened_runtime : Bool,
+) -> Unit raise PackError {
+  if identity == "-" || identity == "adhoc" {
+    let sub_spec = Json::object({
+      "path": Json::string(item_path),
+      "identity": Json::string("adhoc"),
+      "hardened_runtime": Json::boolean(hardened_runtime),
+    })
+    let _ = @CoreFfi.apple_sign(sub_spec.stringify()) catch { _ => "" }
+  } else if !is_windows_host() &&
+    (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
+    let sub_args : Array[String] = [
+      "--force", "--timestamp", "--sign", identity,
+    ]
+    if hardened_runtime {
+      sub_args.push("--options")
+      sub_args.push("runtime")
+    }
+    sub_args.push(item_path)
+    run_checked("/usr/bin/codesign", sub_args) |> ignore
+  }
+}
+
+///|
+/// Deepest-first inside-out Apple bundle & Mach-O signing walker.
+/// Skips symlinks and non-code assets (e.g. `.DS_Store`, `.plist`, `.png`) so
+/// real Keychain Developer ID signing succeeds on nested `.framework`/`.appex` trees.
+fn sign_nested_apple_tree(
+  dir : String,
+  identity : String,
+  hardened_runtime : Bool,
+  depth : Int32,
+) -> Unit raise PackError {
+  if depth > 12 ||
+    (@CoreFfi.fs_is_symlink(dir) catch { _ => true }) ||
+    !(@CoreFfi.fs_is_dir(dir) catch { _ => false }) {
+    return
+  }
+  let items = @CoreFfi.fs_list_dir(dir) catch { _ => return }
+  items.sort()
+  for item in items {
+    let item_path = join_path(dir, item)
+    if (@CoreFfi.fs_is_symlink(item_path) catch { _ => true }) {
+      continue
+    }
+    if (@CoreFfi.fs_is_dir(item_path) catch { _ => false }) {
+      if is_apple_nested_bundle_name(item) {
+        // Sign inner subcomponents first (e.g. Versions/A/Helpers, Contents/Frameworks)
+        sign_nested_apple_tree(item_path, identity, hardened_runtime, depth + 1)
+        sign_single_apple_item(item_path, identity, hardened_runtime)
+      } else {
+        sign_nested_apple_tree(item_path, identity, hardened_runtime, depth + 1)
+      }
+    } else if @CoreFfi.is_macho_file(item_path) {
+      sign_single_apple_item(item_path, identity, hardened_runtime)
+    }
+  }
+}
+
+///|
+/// Strips extended attributes (`xattr -cr`), performs strict deepest-first inside-out
+/// signing of nested `Frameworks`/`PlugIns`/`Helpers`/`XPCServices`/`Library`, and
+/// signs the outer macOS `.app` bundle with optional entitlements, hardened runtime,
+/// and Keychain/ad-hoc identity.
 pub fn sign_macos_bundle(
   app_dir : String,
   bundle_id~ : String,
@@ -287,33 +364,15 @@ pub fn sign_macos_bundle(
   }
   for
     sub_dir_rel in [
-      "Contents/Frameworks", "Contents/PlugIns", "Contents/Helpers",
+      "Contents/Frameworks", "Contents/PlugIns", "Contents/Helpers", "Contents/XPCServices",
+      "Contents/Library/LoginItems", "Contents/Library/SystemExtensions",
     ] {
-    let sub_dir = join_path(app_dir, sub_dir_rel)
-    if (@CoreFfi.fs_is_dir(sub_dir) catch { _ => false }) {
-      let items = @CoreFfi.fs_list_dir(sub_dir) catch { _ => [] }
-      items.sort()
-      for item in items {
-        let item_path = join_path(sub_dir, item)
-        if identity == "-" || identity == "adhoc" {
-          let sub_spec = Json::object({
-            "path": Json::string(item_path),
-            "identity": Json::string("adhoc"),
-            "hardened_runtime": Json::boolean(hardened_runtime),
-          })
-          let _ = @CoreFfi.apple_sign(sub_spec.stringify()) catch { _ => "" }
-        } else if !is_windows_host() &&
-          (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
-          let sub_args : Array[String] = ["--force", "--sign", identity]
-          if hardened_runtime {
-            sub_args.push("--options")
-            sub_args.push("runtime")
-          }
-          sub_args.push(item_path)
-          run_checked("/usr/bin/codesign", sub_args) |> ignore
-        }
-      }
-    }
+    sign_nested_apple_tree(
+      join_path(app_dir, sub_dir_rel),
+      identity,
+      hardened_runtime,
+      0,
+    )
   }
   if identity == "-" || identity == "adhoc" {
     let sign_fields : Map[String, Json] = {
@@ -331,7 +390,7 @@ pub fn sign_macos_bundle(
     }
   } else if !is_windows_host() &&
     (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
-    let cs_args : Array[String] = ["--force", "--sign", identity]
+    let cs_args : Array[String] = ["--force", "--timestamp", "--sign", identity]
     if hardened_runtime {
       cs_args.push("--options")
       cs_args.push("runtime")

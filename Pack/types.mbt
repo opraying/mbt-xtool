@@ -153,8 +153,56 @@ fn sanitize_slug(raw : String) -> String {
 }
 
 ///|
-fn copy_tree(src : String, dst : String) -> Array[String] raise PackError {
+fn validate_symlink_target_within_depth(
+  target : String,
+  depth : Int32,
+) -> Unit raise PackError {
+  if target.is_empty() ||
+    target.has_prefix("/") ||
+    target.has_prefix("\\") ||
+    target.contains("\u{0000}") {
+    raise PackError("unsafe absolute or empty symlink target '\{target}'")
+  }
+  let norm = target.replace_all(old="\\", new="/")
+  let mut level = depth
+  for part in norm.split("/") {
+    let seg = part.to_owned()
+    if seg.is_empty() || seg == "." {
+      continue
+    }
+    if seg == ".." {
+      level -= 1
+      if level < 0 {
+        raise PackError("symlink target '\{target}' escapes copy root")
+      }
+    } else {
+      level += 1
+    }
+  }
+}
+
+///|
+fn copy_tree_inner(
+  src : String,
+  dst : String,
+  depth : Int32,
+) -> Array[String] raise PackError {
+  if depth > 32 {
+    raise PackError("copy_tree exceeded maximum directory depth at '\{src}'")
+  }
   let copied : Array[String] = []
+  let is_sym = @CoreFfi.fs_is_symlink(src) catch { _ => false }
+  if is_sym {
+    let target = @CoreFfi.fs_read_link(src) catch {
+      err => raise PackError("read_link '\{src}': \{err}")
+    }
+    validate_symlink_target_within_depth(target, depth)
+    @CoreFfi.fs_symlink(target, dst) catch {
+      err => raise PackError("symlink '\{target}' -> '\{dst}': \{err}")
+    }
+    copied.push(dst)
+    return copied
+  }
   let is_dir = @CoreFfi.fs_is_dir(src) catch {
     err => raise PackError("stat '\{src}': \{err}")
   }
@@ -166,7 +214,11 @@ fn copy_tree(src : String, dst : String) -> Array[String] raise PackError {
       err => raise PackError("list_dir '\{src}': \{err}")
     }
     for name in entries {
-      let sub = copy_tree(join_path(src, name), join_path(dst, name))
+      let sub = copy_tree_inner(
+        join_path(src, name),
+        join_path(dst, name),
+        depth + 1,
+      )
       for p in sub {
         copied.push(p)
       }
@@ -178,6 +230,11 @@ fn copy_tree(src : String, dst : String) -> Array[String] raise PackError {
     copied.push(dst)
   }
   copied
+}
+
+///|
+fn copy_tree(src : String, dst : String) -> Array[String] raise PackError {
+  copy_tree_inner(src, dst, 0)
 }
 
 ///|

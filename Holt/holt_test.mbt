@@ -502,5 +502,22 @@ test "inject_shell windows with both embed_trailer=true and self-contained winap
   assert_eq(got_hbc, b"HBC_TEST_PAYLOAD_FOR_WINUI")
 
   assert_true(bytes_has_ascii(exe_bytes, "Microsoft.UI.Xaml.Application"))
+
+  // Verify Holt full triple target parsing (linux-arm64 -> arm64 .deb filename)
+  let lin_shell = "\{base}/holt-linux-arm64"
+  @CoreFfi.fs_write_bytes(lin_shell, b"\x7fELF_LINUX_ARM64")
+  let lin_res = @Holt.inject_shell(
+    @Holt.ShellInjectSpec::new(
+      shell_binary=lin_shell,
+      target="linux-arm64",
+      app_name="HoltArm",
+      slug="holt-arm",
+      bundle_id="dev.opraying.holtarm",
+      boot_json="{\"schemaVersion\":1}",
+      out_dir="\{base}/lin_arm64_out",
+      format="deb",
+    ),
+  )
+  assert_true(lin_res.artifact_path.has_suffix("_arm64.deb"))
   @CoreFfi.fs_remove_all(base)
 }

@@ -13,12 +13,14 @@ $ProgressPreference = "SilentlyContinue"
 
 function Resolve-LatestTag([string]$r) {
   $req = [System.Net.HttpWebRequest]::Create("https://github.com/$r/releases/latest")
-  $req.AllowAutoRedirect = $false
+  $req.AllowAutoRedirect = $true
   $resp = $req.GetResponse()
   try {
-    $loc = $resp.Headers["Location"]
-    if (-not $loc) { throw "No Location header returned for latest release" }
-    return ($loc.TrimEnd('/') -split '/')[-1]
+    $finalUri = $resp.ResponseUri.AbsoluteUri
+    if ($finalUri -match '/releases/tag/([^/?#]+)') {
+      return $Matches[1]
+    }
+    throw "Unexpected latest release URL for ${r}: $finalUri"
   } finally {
     $resp.Close()
   }

@@ -216,5 +216,15 @@ test "sign_windows custom sign_command safely handles spaces and shell metachara
   assert_eq(signed, evil_path)
   assert_false(@CoreFfi.fs_is_file("\{base}/PWNED"))
   assert_eq(@CoreFfi.fs_read_text(out_capture), evil_path)
+
+  // Also test single-quoted '%1' and repeated %1 in sign_command
+  let out_capture2 = "\{base}/captured_arg2.txt"
+  let spec2 = @Sign.WindowsSignSpec::new(
+    evil_path,
+    sign_command=Some("printf '%s|%s' '%1' \"%1\" > '\{out_capture2}'"),
+  )
+  ignore(@Sign.sign_windows(spec2))
+  assert_eq(@CoreFfi.fs_read_text(out_capture2), "\{evil_path}|\{evil_path}")
+
   @CoreFfi.fs_remove_all(base)
 }

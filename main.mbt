@@ -956,6 +956,7 @@ async fn cmd_dev(
   }
   let project_arg = m_opt(m, "project")
   let manifest_arg = m_opt(m, "manifest")
+  let variant_arg = m_opt(m, "variant")
   let poll_ms = parse_positive_int32(
     match m_opt_some(m, "poll-ms") {
       Some(v) => v
@@ -978,6 +979,7 @@ async fn cmd_dev(
     project_dir~,
     manifest_path~,
     xtool_exe=self_exe,
+    variant=variant_arg,
   ) catch {
     err => log.fail("Load context failed: \{err}", code=2)
   }
@@ -1002,7 +1004,9 @@ async fn cmd_dev(
     match kind {
       NoChange => ()
       GuestOnly =>
-        if target == Web || ctx.manifest.entry.model == "holt-guest" {
+        if target == Web ||
+          ctx.manifest.entry.model == "holt-guest" ||
+          !ctx.manifest.app.assets.is_empty() {
           log.info("dev", "change (GuestOnly, repackaging): \{changed_str}")
           let updated = ctx.pack(target, release~) catch {
             err => {
@@ -1024,6 +1028,7 @@ async fn cmd_dev(
             project_dir~,
             manifest_path~,
             xtool_exe=self_exe,
+            variant=variant_arg,
           ) catch {
             err => {
               log.error("manifest reload error: \{err}")
@@ -1566,8 +1571,17 @@ async fn cmd_sdk(m : @argparse.Matches, log : CliLogger) -> Unit {
 }
 
 ///|
+fn strip_trailing_path_seps(raw : String) -> String {
+  let mut s = raw.trim().to_owned()
+  while s.length() > 1 && (s.has_suffix("/") || s.has_suffix("\\")) {
+    s = s[:s.length() - 1].to_owned()
+  }
+  s
+}
+
+///|
 fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
-  let target_path = m_opt(m, "artifact")
+  let target_path = strip_trailing_path_seps(m_opt(m, "artifact"))
   let low_path = target_path.to_lower()
   if m_flag(m, "gpg") ||
     low_path.has_suffix(".deb") ||
@@ -1646,7 +1660,10 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
   } else {
     "adhoc"
   }
-  if !verify_only && !target_path.to_lower().has_suffix(".dmg") {
+  let is_apple_container = low_path.has_suffix(".dmg") ||
+    low_path.has_suffix(".pkg") ||
+    low_path.has_suffix(".zip")
+  if !verify_only && !is_apple_container {
     let spec = @Sign.AppleSignSpec::new(
       target_path,
       identity~,
@@ -1694,9 +1711,16 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit {
       "notarized",
       "id=\{nrep.submission_id} status=\{nrep.status} stapled=\{nrep.stapled}",
     )
-    if target_path.to_lower().has_suffix(".dmg") {
+    if is_apple_container {
       return
     }
+  }
+  if is_apple_container {
+    log.ok(
+      "apple-verify",
+      "container artifact '\{target_path}' (use --notarize to submit/staple)",
+    )
+    return
   }
   let info = @Sign.verify_apple(target_path) catch {
     err => log.fail("verify failed: \{err}")
@@ -1731,6 +1755,18 @@ async fn cmd_symbolize(m : @argparse.Matches, log : CliLogger) -> Unit {
   let symbolizer_bin = m_opt_some(m, "symbolizer")
   let raw_log = @CoreFfi.fs_read_text(log_path) catch {
     err => log.fail("Failed to read crash log '\{log_path}': \{err}")
+  }
+  if binary_path.to_lower().has_suffix(".pdb") {
+    let stem = binary_path[:binary_path.length() - 4].to_owned()
+    let has_pe = (@CoreFfi.fs_is_file("\{stem}.exe") catch { _ => false }) ||
+      (@CoreFfi.fs_is_file("\{stem}.dll") catch { _ => false })
+    if !has_pe {
+      log.fail(
+        "Standalone .pdb '\{binary_path}' cannot be symbolized without its sibling .exe or .dll",
+        hint="Pass the corresponding PE binary path (.exe/.dll) with the .pdb in the same directory",
+        code=2,
+      )
+    }
   }
   let frames = @Symbolize.symbolize_log(raw_log, binary_path, symbolizer_bin)
   if log.json {

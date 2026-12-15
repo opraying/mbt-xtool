@@ -975,7 +975,27 @@ fn uniform_load_address(parsed : Array[ParsedFrame]) -> String? {
 }
 
 ///|
-async fn resolve_pe_or_pdb_obj(binary_path : String) -> (String, String?) {
+fn normalize_module_stem(raw : String) -> String {
+  let base = target_module_basename(raw).trim().to_owned().to_lower()
+  if base.is_empty() {
+    return ""
+  }
+  for ext in [".exe", ".dll", ".pdb", ".dylib"] {
+    if base.has_suffix(ext) && base.length() > ext.length() {
+      return slice_str(base, 0, base.length() - ext.length())
+    }
+  }
+  if base.has_suffix(".so") && base.length() > 3 {
+    return slice_str(base, 0, base.length() - 3)
+  }
+  match base.find(".so.") {
+    Some(idx) if idx > 0 => slice_str(base, 0, idx)
+    _ => base
+  }
+}
+
+///|
+async fn resolve_pe_or_pdb_obj(binary_path : String) -> (String?, String?) {
   let low = binary_path.to_lower()
   let norm = binary_path.replace_all(old="\\", new="/")
   let parent : String? = match norm.rev_find("/") {
@@ -987,15 +1007,15 @@ async fn resolve_pe_or_pdb_obj(binary_path : String) -> (String, String?) {
     for ext in [".exe", ".dll"] {
       let cand = stem + ext
       if (@fs.exists(cand) catch { _ => false }) {
-        return (cand, parent)
+        return (Some(cand), parent)
       }
     }
-    return (binary_path, parent)
+    return (None, parent)
   }
   if low.has_suffix(".exe") || low.has_suffix(".dll") {
-    return (binary_path, parent)
+    return (Some(binary_path), parent)
   }
-  (binary_path, None)
+  (Some(binary_path), None)
 }
 
 ///|
@@ -1005,7 +1025,11 @@ async fn resolve_batch_with_llvm(
   addrs : Array[String],
   relative_address~ : Bool = false,
 ) -> Map[String, (String, String)] {
-  let (obj_path, fallback_dir) = resolve_pe_or_pdb_obj(binary_path)
+  if addrs.is_empty() {
+    return Map([])
+  }
+  let (obj_opt, fallback_dir) = resolve_pe_or_pdb_obj(binary_path)
+  guard obj_opt is Some(obj_path) else { return Map([]) }
   let json_args : Array[String] = [
     "--obj=\{obj_path}",
     "--demangle",
@@ -1093,67 +1117,100 @@ pub async fn symbolize_log(
     Some(t) => t
     None => return base_frames
   }
-  let target_mod = target_module_basename(bin).to_lower()
+  let target_stem = normalize_module_stem(bin)
   let mut has_matching_mod = false
-  if !target_mod.is_empty() {
+  if !target_stem.is_empty() {
     for p in parsed {
-      let m = p.frame.module_name.trim().to_lower()
-      if m == target_mod {
+      let m = normalize_module_stem(p.frame.module_name)
+      if !m.is_empty() && m == target_stem {
         has_matching_mod = true
         break
       }
     }
   }
-  let seen : Map[String, Bool] = Map([])
-  let unique_addrs : Array[String] = []
-  let mut any_relative = false
+  let seen_rel : Map[String, Bool] = Map([])
+  let seen_abs : Map[String, Bool] = Map([])
+  let rel_addrs : Array[String] = []
+  let abs_addrs : Array[String] = []
   for p in parsed {
     let f = p.frame
-    let m = f.module_name.trim().to_lower()
-    if has_matching_mod && !m.is_empty() && m != target_mod {
+    let m = normalize_module_stem(f.module_name)
+    if has_matching_mod && !m.is_empty() && m != target_stem {
+      continue
+    }
+    if f.address.length() == 0 {
       continue
     }
     if p.is_relative {
-      any_relative = true
-    }
-    if f.address.length() > 0 && seen.get(f.address) is None {
-      seen[f.address] = true
-      unique_addrs.push(f.address)
+      if seen_rel.get(f.address) is None {
+        seen_rel[f.address] = true
+        rel_addrs.push(f.address)
+      }
+    } else if seen_abs.get(f.address) is None {
+      seen_abs[f.address] = true
+      abs_addrs.push(f.address)
     }
   }
-  if unique_addrs.is_empty() {
+  if rel_addrs.is_empty() && abs_addrs.is_empty() {
     return base_frames
   }
-  let low_bin = bin.to_lower()
-  let use_relative = any_relative &&
-    (
-      low_bin.has_suffix(".exe") ||
-      low_bin.has_suffix(".dll") ||
-      low_bin.has_suffix(".pdb")
-    )
-  let resolved = match tool.kind {
-    LlvmSymbolizer =>
-      resolve_batch_with_llvm(
-        tool.path,
-        bin,
-        unique_addrs,
-        relative_address=use_relative,
-      )
+  let resolved_rel : Map[String, (String, String)] = Map([])
+  let resolved_abs : Map[String, (String, String)] = Map([])
+  match tool.kind {
+    LlvmSymbolizer => {
+      if !rel_addrs.is_empty() {
+        for
+          k, v in resolve_batch_with_llvm(
+            tool.path,
+            bin,
+            rel_addrs,
+            relative_address=true,
+          ) {
+          resolved_rel[k] = v
+        }
+      }
+      if !abs_addrs.is_empty() {
+        for
+          k, v in resolve_batch_with_llvm(
+            tool.path,
+            bin,
+            abs_addrs,
+            relative_address=false,
+          ) {
+          resolved_abs[k] = v
+        }
+      }
+    }
     Atos => {
       let (target_load, target_addrs) = resolve_target_load_address_and_addrs(
         parsed, bin,
       )
-      resolve_batch_with_atos(tool.path, bin, target_load, target_addrs)
+      let atos_map = resolve_batch_with_atos(
+        tool.path,
+        bin,
+        target_load,
+        target_addrs,
+      )
+      for k, v in atos_map {
+        resolved_abs[k] = v
+        resolved_rel[k] = v
+      }
     }
   }
   let out : Array[CrashFrame] = []
-  for f in base_frames {
-    let m = f.module_name.trim().to_lower()
-    if has_matching_mod && !m.is_empty() && m != target_mod {
+  for p in parsed {
+    let f = p.frame
+    let m = normalize_module_stem(f.module_name)
+    if has_matching_mod && !m.is_empty() && m != target_stem {
       out.push(f)
       continue
     }
-    match resolved.get(f.address) {
+    let lookup = if p.is_relative {
+      resolved_rel.get(f.address)
+    } else {
+      resolved_abs.get(f.address)
+    }
+    match lookup {
       Some((sym, loc)) =>
         out.push({
           raw_line: f.raw_line,

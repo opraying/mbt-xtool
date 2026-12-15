@@ -187,7 +187,7 @@ test "pack_android_apk builds 16KB aligned signed APK when Android SDK is presen
   @CoreFfi.fs_mkdir_all(base)
 
   let dummy_so = "\{base}/libdemo.so"
-  @CoreFfi.fs_write_text(dummy_so, "\u007fELF_ANDROID_SO_PAYLOAD")
+  @CoreFfi.fs_write_bytes(dummy_so, build_minimal_android_elf64_so(183))
   let out_dir = "\{base}/dist"
   let ks_cache = "\{base}/ks_cache"
 
@@ -788,7 +788,7 @@ test "icon_png integration across macOS, Android, and Web packagers" {
 
   // Android
   let dummy_so = "\{base}/libicondroid.so"
-  @CoreFfi.fs_write_text(dummy_so, "\u007fELF_ANDROID_SO_PAYLOAD")
+  @CoreFfi.fs_write_bytes(dummy_so, build_minimal_android_elf64_so(183))
   let droid_spec = @Pack.AndroidPackSpec::new(
     app_name="IconDroid",
     package_id="dev.opraying.icondroid",
@@ -1197,6 +1197,57 @@ test "DPI normalization, iOS hyphenated orientations, Windows framework-bootstra
     @Pack.PackError(m) => m
   }
   assert_true(droid_err.contains("ET_DYN"))
+
+  // 7. Android ELF guard rejects non-ELF payload cleanly (no bypass)
+  let non_elf = "\{base}/not_elf.so"
+  @CoreFfi.fs_write_bytes(non_elf, b"NOT_AN_ELF_BINARY")
+  let non_elf_err = try {
+    let _ = @Pack.pack_android_aab(
+      @Pack.AndroidPackSpec::new(
+        app_name="NonElf",
+        package_id="dev.opraying.nonelf",
+        lib_slug="nonelf",
+        native_lib_path=non_elf,
+        out_dir="\{base}/droid2",
+      ),
+    )
+    ""
+  } catch {
+    @Pack.PackError(m) => m
+  }
+  assert_true(non_elf_err.contains("not a valid ELF"))
+
+  // 8. RPM requires filters out Debian `|` alternatives
+  let rpm_req = @Pack.infer_rpm_requires_from_elf(non_elf, [
+    "libasound2 | libasound2t64", "gtk4",
+  ])
+  assert_eq(rpm_req, "gtk4")
+
+  // 9. Apple bundle copy_tree preserves .framework symlinks without dereferencing
+  let fw_src = "\{base}/assets_fw"
+  @CoreFfi.fs_mkdir_all("\{fw_src}/Demo.framework/Versions/A")
+  @CoreFfi.fs_write_bytes(
+    "\{fw_src}/Demo.framework/Versions/A/Demo",
+    b"\xcf\xfa\xed\xfe\x00\x00\x00\x00",
+  )
+  @CoreFfi.fs_symlink("A", "\{fw_src}/Demo.framework/Versions/Current")
+  @CoreFfi.fs_symlink("Versions/Current/Demo", "\{fw_src}/Demo.framework/Demo")
+  let mac_bin = "\{base}/mac_bin"
+  @CoreFfi.fs_write_bytes(mac_bin, b"\xcf\xfa\xed\xfe\x00\x00\x00\x00")
+  let mac_out = @Pack.pack_macos_app(
+    @Pack.MacosPackSpec::new(
+      app_name="SymApp",
+      bundle_id="dev.opraying.symapp",
+      version="1.0.0",
+      binary_path=mac_bin,
+      out_dir="\{base}/mac_sym",
+      assets=[(fw_src, "Frameworks")],
+      skip_codesign=true,
+    ),
+  )
+  let copied_sym = "\{mac_out.artifact_path}/Contents/Resources/Frameworks/Demo.framework/Versions/Current"
+  assert_true(@CoreFfi.fs_is_symlink(copied_sym))
+  assert_eq(@CoreFfi.fs_read_link(copied_sym), "A")
 
   @CoreFfi.fs_remove_all(base)
 }

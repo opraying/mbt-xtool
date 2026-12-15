@@ -1309,7 +1309,7 @@ pub fn install_appimage_runtime(
     err => raise SdkError("mkdir '\{target_dir}': \{err}")
   }
   let dst = join_path(target_dir, "runtime-\{clean_arch}")
-  let tmp = "\{dst}.tmp.\{@CoreFfi.monotonic_ms()}"
+  let tmp = "\{dst}.tmp.\{@CoreFfi.unique_token()}"
   let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
   let download_url = match url {
     Some(u) if !u.trim().is_empty() => u.trim().to_owned()

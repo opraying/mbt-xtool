@@ -826,7 +826,7 @@ fn atomic_write_text_if_changed(path : String, body : String) -> Bool {
   if cur == body {
     return true
   }
-  let tmp = "\{path}.tmp.\{@CoreFfi.monotonic_ms()}"
+  let tmp = "\{path}.tmp.\{@CoreFfi.unique_token()}"
   let ok = try {
     @CoreFfi.fs_write_text(tmp, body, mode=420)
     @CoreFfi.fs_rename(tmp, path)

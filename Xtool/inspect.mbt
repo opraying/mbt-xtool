@@ -73,7 +73,7 @@ fn make_unique_inspect_tmp(prefix : String) -> String {
           }
       }
   }
-  join_path(base, "\{prefix}-\{@CoreFfi.monotonic_ms()}")
+  join_path(base, "\{prefix}-\{@CoreFfi.unique_token()}")
 }
 
 ///|

@@ -373,29 +373,14 @@ pub fn pack_ios_app(spec : IosPackSpec) -> PackOutput raise PackError {
       Some(id) if !id.is_empty() => id
       _ => "-"
     }
-    // Inside-out signing: sign nested Frameworks/PlugIns before outer iOS .app
-    for sub_dir_rel in ["Frameworks", "PlugIns"] {
-      let sub_dir = join_path(app_dir, sub_dir_rel)
-      if (@CoreFfi.fs_is_dir(sub_dir) catch { _ => false }) {
-        let items = @CoreFfi.fs_list_dir(sub_dir) catch { _ => [] }
-        items.sort()
-        for item in items {
-          let item_path = join_path(sub_dir, item)
-          if identity == "-" || identity == "adhoc" {
-            let sub_spec = Json::object({
-              "path": Json::string(item_path),
-              "identity": Json::string("adhoc"),
-            })
-            let _ = @CoreFfi.apple_sign(sub_spec.stringify()) catch { _ => "" }
-          } else if !is_windows_host() &&
-            (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
-            run_checked("/usr/bin/codesign", [
-              "--force", "--sign", identity, item_path,
-            ])
-            |> ignore
-          }
-        }
-      }
+    // Deepest-first inside-out signing: nested Frameworks/PlugIns/Extensions before outer iOS .app
+    for sub_dir_rel in ["Frameworks", "PlugIns", "Extensions"] {
+      sign_nested_apple_tree(
+        join_path(app_dir, sub_dir_rel),
+        identity,
+        false,
+        0,
+      )
     }
     if identity == "-" || identity == "adhoc" {
       let sign_fields : Map[String, Json] = {
@@ -413,7 +398,9 @@ pub fn pack_ios_app(spec : IosPackSpec) -> PackOutput raise PackError {
       }
     } else if !is_windows_host() &&
       (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
-      let cs_args : Array[String] = ["--force", "--sign", identity]
+      let cs_args : Array[String] = [
+        "--force", "--timestamp", "--sign", identity,
+      ]
       if spec.hardened_runtime {
         cs_args.push("--options")
         cs_args.push("runtime")
@@ -464,14 +451,31 @@ pub fn pack_ios_ipa(spec : IosPackSpec) -> PackOutput raise PackError {
   let entries : Array[Json] = []
   for item in collected {
     let (src_path, archive_path) = item
-    let mode = if archive_path == exec_archive_path { 493.0 } else { 420.0 }
-    entries.push(
-      Json::object({
-        "archive_path": Json::string(archive_path),
-        "src_path": Json::string(src_path),
-        "mode": Json::number(mode),
-      }),
-    )
+    if (@CoreFfi.fs_is_symlink(src_path) catch { _ => false }) {
+      let link_target = @CoreFfi.fs_read_link(src_path) catch {
+        err => raise PackError("read_link '\{src_path}': \{err}")
+      }
+      entries.push(
+        Json::object({
+          "archive_path": Json::string(archive_path),
+          "symlink_target": Json::string(link_target),
+        }),
+      )
+    } else {
+      let mode = if archive_path == exec_archive_path ||
+        @CoreFfi.is_macho_file(src_path) {
+        493.0
+      } else {
+        420.0
+      }
+      entries.push(
+        Json::object({
+          "archive_path": Json::string(archive_path),
+          "src_path": Json::string(src_path),
+          "mode": Json::number(mode),
+        }),
+      )
+    }
   }
 
   let ipa_path = join_path(spec.out_dir, "\{slug}.ipa")

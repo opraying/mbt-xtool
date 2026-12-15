@@ -493,7 +493,26 @@ fn load_plist_overrides(
 }
 
 ///|
-fn copy_tree_for_stage(src : String, dst : String) -> Unit raise XtoolError {
+fn copy_tree_for_stage_inner(
+  src : String,
+  dst : String,
+  depth : Int32,
+) -> Unit raise XtoolError {
+  if depth > 32 {
+    raise XtoolError("copy_tree_for_stage exceeded max depth at '\{src}'")
+  }
+  if (@CoreFfi.fs_is_symlink(src) catch { _ => false }) {
+    let target = @CoreFfi.fs_read_link(src) catch {
+      err => raise XtoolError("read_link '\{src}': \{err}")
+    }
+    if target.is_empty() || target.has_prefix("/") || target.has_prefix("\\") {
+      raise XtoolError("unsafe symlink target '\{target}' in asset '\{src}'")
+    }
+    @CoreFfi.fs_symlink(target, dst) catch {
+      err => raise XtoolError("symlink '\{target}' -> '\{dst}': \{err}")
+    }
+    return
+  }
   let is_dir = @CoreFfi.fs_is_dir(src) catch { _ => false }
   if is_dir {
     @CoreFfi.fs_mkdir_all(dst) catch {
@@ -503,7 +522,11 @@ fn copy_tree_for_stage(src : String, dst : String) -> Unit raise XtoolError {
       err => raise XtoolError("list '\{src}': \{err}")
     }
     for item in items {
-      copy_tree_for_stage(join_path(src, item), join_path(dst, item))
+      copy_tree_for_stage_inner(
+        join_path(src, item),
+        join_path(dst, item),
+        depth + 1,
+      )
     }
   } else {
     let is_file = @CoreFfi.fs_is_file(src) catch { _ => false }
@@ -513,6 +536,11 @@ fn copy_tree_for_stage(src : String, dst : String) -> Unit raise XtoolError {
       }
     }
   }
+}
+
+///|
+fn copy_tree_for_stage(src : String, dst : String) -> Unit raise XtoolError {
+  copy_tree_for_stage_inner(src, dst, 0)
 }
 
 ///|
@@ -665,9 +693,9 @@ async fn prepare_pack_binary(
   }
   let save_strip_cache = fn() {
     if !src_sha.is_empty() {
-      let ts = @CoreFfi.monotonic_ms()
-      let tmp_bin = "\{cached_bin}.tmp.\{ts}"
-      let tmp_sha = "\{cache_sha_path}.tmp.\{ts}"
+      let tok = @CoreFfi.unique_token()
+      let tmp_bin = "\{cached_bin}.tmp.\{tok}"
+      let tmp_sha = "\{cache_sha_path}.tmp.\{tok}"
       let copied = try {
         @CoreFfi.fs_copy_file(staged, tmp_bin, mode=493)
         @CoreFfi.fs_rename(tmp_bin, cached_bin)
@@ -1131,12 +1159,21 @@ pub async fn XtoolContext::pack(
       "{}"
     }
     let target_out = join_path(self.out_dir, tid)
+    let holt_bundle_id = match target {
+      AndroidArm64 | AndroidX86_64 =>
+        if !self.manifest.android.application_id.trim().is_empty() {
+          self.manifest.android.application_id.trim().to_owned()
+        } else {
+          sanitize_android_id(self.manifest.app.id)
+        }
+      _ => self.manifest.app.id
+    }
     let inject_spec = @Holt.ShellInjectSpec::new(
       shell_binary~,
-      target=family,
+      target=tid,
       app_name=self.manifest.app.name,
       slug=self.manifest.app.slug,
-      bundle_id=self.manifest.app.id,
+      bundle_id=holt_bundle_id,
       version=self.manifest.app.version,
       boot_json~,
       jsbundle_path=guest_path,
@@ -1163,7 +1200,7 @@ pub async fn XtoolContext::pack(
       target_dir: built_target_dir,
       sha256: hres.sha256,
       slug: self.manifest.app.slug,
-      bundle_id: self.manifest.app.id,
+      bundle_id: holt_bundle_id,
       build_stdout: "",
       build_stderr: "",
       build_ms: 0L,
@@ -1304,6 +1341,13 @@ pub async fn XtoolContext::pack(
         }
         None => None
       }
+      let signing_id : String? = if self.manifest.apple.signing
+        .trim()
+        .is_empty() {
+        None
+      } else {
+        Some(self.manifest.apple.signing.trim().to_owned())
+      }
       let spec = @Pack.MacosPackSpec::new(
         app_name=self.manifest.app.name,
         exec_name=self.manifest.app.slug,
@@ -1318,6 +1362,7 @@ pub async fn XtoolContext::pack(
         extra_plist_keys~,
         plist_overrides~,
         icon_png~,
+        codesign_identity=signing_id,
         entitlements_plist=ent_path,
         hardened_runtime=self.manifest.apple.macos.hardened_runtime,
         skip_codesign~,
@@ -1340,6 +1385,7 @@ pub async fn XtoolContext::pack(
           join_path(self.out_dir, tid),
           dmg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-\{tid}.dmg",
           volume_name=self.manifest.app.name,
+          codesign_identity=if skip_codesign { None } else { signing_id },
           fast_compression=!effective_release,
         ) catch {
           err => raise XtoolError("Pack macos dmg failed: \{err}")
@@ -1413,6 +1459,12 @@ pub async fn XtoolContext::pack(
       } else {
         None
       }
+      let ios_signing_id : String? = if target == IosArm64 &&
+        !self.manifest.apple.signing.trim().is_empty() {
+        Some(self.manifest.apple.signing.trim().to_owned())
+      } else {
+        None
+      }
       let spec = @Pack.IosPackSpec::new(
         app_name=self.manifest.app.name,
         exec_name=self.manifest.app.slug,
@@ -1432,6 +1484,7 @@ pub async fn XtoolContext::pack(
         icon_png~,
         prebuilt_assets_car=assets_car,
         mobileprovision_path~,
+        codesign_identity=ios_signing_id,
         entitlements_plist=ent_path,
         skip_codesign~,
         assets=manifest_assets,
@@ -1555,10 +1608,26 @@ pub async fn XtoolContext::pack(
     LinuxX86_64 | LinuxArm64 => {
       let arch = if target == LinuxArm64 { "arm64" } else { "amd64" }
       let cats = self.manifest.linux.categories.join(";") + ";"
-      let depends = @Pack.infer_deb_depends_from_elf(
-        pack_bin_path,
-        self.manifest.linux.depends,
-      )
+      let fmt = if fmt_override.is_empty() {
+        if self.manifest.linux.formats.length() > 0 {
+          self.manifest.linux.formats[0].to_lower()
+        } else {
+          "deb"
+        }
+      } else {
+        fmt_override
+      }
+      let depends = if fmt == "rpm" || fmt == "linux-rpm" {
+        @Pack.infer_rpm_requires_from_elf(
+          pack_bin_path,
+          self.manifest.linux.depends,
+        )
+      } else {
+        @Pack.infer_deb_depends_from_elf(
+          pack_bin_path,
+          self.manifest.linux.depends,
+        )
+      }
       let appimage_runtime_path = @Sdk.discover_appimage_runtime(
         arch=if target == LinuxArm64 { "aarch64" } else { "x86_64" },
       )
@@ -1578,15 +1647,6 @@ pub async fn XtoolContext::pack(
         assets=manifest_assets,
         appimage_runtime_path~,
       )
-      let fmt = if fmt_override.is_empty() {
-        if self.manifest.linux.formats.length() > 0 {
-          self.manifest.linux.formats[0].to_lower()
-        } else {
-          "deb"
-        }
-      } else {
-        fmt_override
-      }
       match fmt {
         "deb" | "linux-deb" =>
           @Pack.pack_linux_deb(spec) catch {
@@ -1952,6 +2012,13 @@ pub async fn XtoolContext::pack_macos_universal(
   }
   record_stage("merge", @CoreFfi.monotonic_ms() - merge_t0)
 
+  let uni_signing_id : String? = if self.manifest.apple.signing
+    .trim()
+    .is_empty() {
+    None
+  } else {
+    Some(self.manifest.apple.signing.trim().to_owned())
+  }
   if !skip_codesign {
     let sign_t0 = @CoreFfi.monotonic_ms()
     emit_phase("sign")
@@ -1975,15 +2042,10 @@ pub async fn XtoolContext::pack_macos_universal(
       }
       None => None
     }
-    let signing_id : String? = if self.manifest.apple.signing.trim().is_empty() {
-      None
-    } else {
-      Some(self.manifest.apple.signing.trim().to_owned())
-    }
     @Pack.sign_macos_bundle(
       merged,
       bundle_id=self.manifest.app.id,
-      codesign_identity=signing_id,
+      codesign_identity=uni_signing_id,
       entitlements_plist=ent_path,
       hardened_runtime=self.manifest.apple.macos.hardened_runtime,
     ) catch {
@@ -2008,6 +2070,7 @@ pub async fn XtoolContext::pack_macos_universal(
       uni_dir,
       dmg_name="\{self.manifest.app.slug}-\{self.manifest.app.version}-macos-universal.dmg",
       volume_name=self.manifest.app.name,
+      codesign_identity=if skip_codesign { None } else { uni_signing_id },
       fast_compression=!(release || opt_size),
     ) catch {
       err => raise XtoolError("pack macos-universal dmg failed: \{err}")

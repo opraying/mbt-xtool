@@ -207,4 +207,17 @@ test "CLI formatter helpers and new sdk/sign subcommands work cleanly" {
     has_cli_flag_before_sep(["run", "--no-color", "--", "--json"], "--no-color"),
     true,
   )
+
+  // Verify trailing separator stripping for `mx sign --notarize MyApp.app/`
+  assert_eq(strip_trailing_path_seps("dist/MyApp.app///"), "dist/MyApp.app")
+  assert_eq(strip_trailing_path_seps("/"), "/")
+
+  // Verify `mx dev --variant beta` parses cleanly
+  guard cmd.parse_outcome(argv=["dev", "--variant", "beta", "--once"])
+    is Parsed(dm) else {
+    fail("expected parsed dev --variant")
+  }
+  guard dm.subcommand is Some(("dev", dsub)) else { fail("expected dev sub") }
+  assert_eq(m_opt(dsub, "variant"), "beta")
+  assert_eq(m_flag(dsub, "once"), true)
 }

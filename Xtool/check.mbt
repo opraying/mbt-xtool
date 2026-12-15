@@ -250,11 +250,16 @@ fn check_apple_bundle_artifact(
   })
   let inspect = @Sign.verify_apple(bin_path) catch { _ => return }
   let plat = inspect.platform.to_lower()
-  if !plat.is_empty() && !plat.contains(expected_platform) {
+  let expected_plat_match = if expected_platform == "macos-universal" {
+    "macos"
+  } else {
+    expected_platform
+  }
+  if !plat.is_empty() && !plat.contains(expected_plat_match) {
     findings.push({
       severity: "error",
       category,
-      message: "Mach-O LC_BUILD_VERSION mismatch in '\{bin_path}': got '\{inspect.platform}', expected '\{expected_platform}'",
+      message: "Mach-O LC_BUILD_VERSION mismatch in '\{bin_path}': got '\{inspect.platform}', expected '\{expected_plat_match}'",
       hint: "Rebuild with the matching `mx pack -t ...` target (never mix simulator and device slices)",
     })
   } else if !plat.is_empty() {
@@ -264,6 +269,37 @@ fn check_apple_bundle_artifact(
       message: "Mach-O LC_BUILD_VERSION verified ('\{inspect.platform}', min_os=\{inspect.minos}, signed=\{inspect.signed})",
       hint: "",
     })
+  }
+  if expected_platform == "macos-universal" {
+    let raw_v = @CoreFfi.apple_verify_info(bin_path) catch { _ => "" }
+    let arches : Array[String] = []
+    if !raw_v.is_empty() {
+      let parsed_opt : Json? = Some(@json.parse(raw_v)) catch { _ => None }
+      if parsed_opt is Some(Object(obj)) &&
+        obj.get("arches") is Some(Array(arr)) {
+        for item in arr {
+          if item is String(s) {
+            arches.push(s)
+          }
+        }
+      }
+    }
+    if !(arches.contains("arm64") && arches.contains("x86_64")) {
+      let found_arches = arches.join(", ")
+      findings.push({
+        severity: "error",
+        category,
+        message: "Universal bundle '\{app_bundle_dir}' binary '\{bin_path}' does not contain both arm64 and x86_64 slices (found: \{found_arches})",
+        hint: "Re-run `mx pack -t macos-universal`",
+      })
+    } else {
+      findings.push({
+        severity: "ok",
+        category,
+        message: "Universal Mach-O slices verified (arm64 + x86_64) in '\{bin_path}'",
+        hint: "",
+      })
+    }
   }
 }
 
@@ -306,6 +342,15 @@ pub fn XtoolContext::check(
         category: "store",
         message: "Google Play requires [android].target_sdk >= 35 (got \{self.manifest.android.target_sdk})",
         hint: "Raise target_sdk to 35 or 36 in [android]",
+      })
+    }
+    if @Manifest.resolve_entry_pkg(self.manifest, "ios") is Some(_) &&
+      self.manifest.app.icon.trim().is_empty() {
+      findings.push({
+        severity: "error",
+        category: "store",
+        message: "iOS App Store builds require [app].icon (1024x1024 PNG)",
+        hint: "Set [app].icon in mbt-app.toml before submitting to App Store Connect",
       })
     }
     if self.manifest.apple.ios.info_plist.get("NSAppTransportSecurity")
@@ -417,7 +462,12 @@ pub fn XtoolContext::check(
         join_path(self.out_dir, tid),
         "\{self.manifest.app.name}.app",
       )
-      check_apple_bundle_artifact(findings, "macos", bundle, true, "macos")
+      let exp_plat = if tid == "macos-universal" {
+        "macos-universal"
+      } else {
+        "macos"
+      }
+      check_apple_bundle_artifact(findings, "macos", bundle, true, exp_plat)
     }
   }
 
@@ -536,6 +586,14 @@ pub fn XtoolContext::check(
                 message: "iOS mobileprovision '\{prof.name}' verified (team=\{team_label}, pattern=\{prof.app_id_pattern}, expires=\{prof.expiration_date})",
                 hint: "",
               })
+              if self.manifest.app.channel == "store" && !prof.is_app_store() {
+                findings.push({
+                  severity: "warn",
+                  category: "store",
+                  message: "iOS mobileprovision '\{prof.name}' contains ProvisionedDevices (Development/Ad-Hoc profile, not App Store distribution)",
+                  hint: "Switch to an App Store distribution provisioning profile before uploading to App Store Connect",
+                })
+              }
             }
           }
           Err(e) =>
@@ -638,6 +696,40 @@ pub fn XtoolContext::check(
       if (@CoreFfi.fs_is_dir(tid_dir) catch { _ => false }) {
         let entries = @CoreFfi.fs_list_dir(tid_dir) catch { _ => [] }
         for f in entries {
+          if f.has_suffix(".aab") {
+            let aab_path = join_path(tid_dir, f)
+            match (Ok(inspect_artifact(aab_path)) catch { e => Err(e) }) {
+              Ok(rep) =>
+                if rep.ok && rep.warnings.is_empty() {
+                  findings.push({
+                    severity: "ok",
+                    category: "android",
+                    message: "AAB '\{aab_path}' structure and JAR signature verified",
+                    hint: "",
+                  })
+                } else {
+                  let detail = rep.warnings.join("; ")
+                  findings.push({
+                    severity: if !rep.ok {
+                      "error"
+                    } else {
+                      "warn"
+                    },
+                    category: "android",
+                    message: "AAB '\{aab_path}' audit issue: \{detail}",
+                    hint: "Re-run `mx pack -t \{tid} -f aab`",
+                  })
+                }
+              Err(e) =>
+                findings.push({
+                  severity: "error",
+                  category: "android",
+                  message: "Failed to inspect AAB '\{aab_path}': \{e}",
+                  hint: "Re-run `mx pack -t \{tid} -f aab`",
+                })
+            }
+            continue
+          }
           if !f.has_suffix(".apk") {
             continue
           }

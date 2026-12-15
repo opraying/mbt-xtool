@@ -302,16 +302,19 @@ fn detect_host_os() -> String {
 ///|
 async fn detect_host_arch() -> String {
   if @async.platform is Windows {
-    match non_empty_env("PROCESSOR_ARCHITECTURE") {
-      Some(arch) => {
+    for env_key in ["PROCESSOR_ARCHITEW6432", "PROCESSOR_ARCHITECTURE"] {
+      if non_empty_env(env_key) is Some(arch) {
         let low = arch.to_lower()
-        if low == "amd64" {
+        if low.contains("arm64") || low.contains("aarch64") {
+          return "arm64"
+        }
+        if low == "amd64" || low == "x86_64" || low == "x64" {
           return "x86_64"
         }
         return low
       }
-      None => return "unknown"
     }
+    return "unknown"
   }
   let (code, out, _) = run_cmd("uname", ["-m"])
   if code == 0 {
@@ -1091,6 +1094,21 @@ pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
       "Install Android NDK + build-tools + android-35 (set ANDROID_HOME)"
     },
   })
+  rows.push({
+    target: "android-x86_64",
+    build_state: and_build,
+    pack_state: and_pack,
+    run_state: if and_pack == "ok" {
+      "ok"
+    } else {
+      "missing"
+    },
+    fix: if and_pack == "ok" {
+      ""
+    } else {
+      "Install Android NDK + build-tools + android-35 (set ANDROID_HOME)"
+    },
+  })
   let lin_build = if has_moon && (is_lin || has_zig) { "ok" } else { "missing" }
   rows.push({
     target: "linux-x86_64",
@@ -1127,7 +1145,7 @@ pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
   } else {
     "missing"
   }
-  let win_pack = if win_build == "ok" && has_wasdk { "ok" } else { "missing" }
+  let win_pack = win_build
   rows.push({
     target: "windows-x86_64",
     build_state: win_build,
@@ -1137,12 +1155,29 @@ pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
     } else {
       "na"
     },
-    fix: if win_pack == "ok" {
-      ""
-    } else if win_build != "ok" {
+    fix: if win_build != "ok" {
       "mx sdk install windows --accept-ms-license"
+    } else if !has_wasdk {
+      "For WinUI 3 self-contained: mx sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license"
     } else {
-      "mx sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license"
+      ""
+    },
+  })
+  rows.push({
+    target: "windows-arm64",
+    build_state: win_build,
+    pack_state: win_pack,
+    run_state: if is_win && report.host_arch == "arm64" && win_pack == "ok" {
+      "ok"
+    } else {
+      "na"
+    },
+    fix: if win_build != "ok" {
+      "mx sdk install windows --arch arm64 --accept-ms-license"
+    } else if !has_wasdk {
+      "For WinUI 3 self-contained: mx sdk install winappsdk --version 1.8 --arch arm64 --accept-ms-license"
+    } else {
+      ""
     },
   })
   rows.push({

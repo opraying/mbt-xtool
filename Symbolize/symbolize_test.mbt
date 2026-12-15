@@ -296,3 +296,23 @@ test "parse_crash_frames parses Windows PE/PDB and WinDbg frames" {
   assert_eq(frames[1].module_name, "host.dll")
   assert_eq(frames[1].address, "0x2b80")
 }
+
+///|
+async test "symbolize_log filters multi-module full device paths using module stem" {
+  let base = "scratchpad/symbolize_stem_filter_test"
+  @fs.mkdir(base, recursive=true, allow_existing=true)
+  defer (@fs.remove(base, recursive=true, allow_missing=true) catch { _ => () })
+  let fake_bin = "\{base}/libmyapp.so"
+  @fs.write_text(fake_bin, "stub", create_mode=CreateOrTruncate)
+
+  let tombstone =
+    #|    #00 pc 0000000000001234  /data/app/~~abc==/com.demo-1/lib/arm64/libmyapp.so
+    #|    #01 pc 0000000000005678  /apex/com.android.runtime/lib64/bionic/libc.so
+    #|
+  let frames = @Symbolize.symbolize_log(tombstone, fake_bin, None)
+  assert_eq(frames.length(), 2)
+  assert_true(frames[0].module_name.has_suffix("libmyapp.so"))
+  assert_true(frames[1].module_name.has_suffix("libc.so"))
+  // Foreign module libc.so must remain unresolved (never fed to libmyapp.so)
+  assert_eq(frames[1].resolved_symbol, "")
+}

@@ -489,16 +489,18 @@ fn resolve_keystore(
   }
   let ks_path = join_path(cache_dir, "debug.keystore")
   if !(@CoreFfi.fs_is_file(ks_path) catch { _ => false }) {
+    let ks_tmp = "\{ks_path}.tmp.\{@CoreFfi.unique_token()}"
     let kt_env : Map[String, String] = {
       "XTOOL_KS_PASS": spec.keystore_pass,
       "XTOOL_KEY_PASS": spec.key_pass,
     }
+    errdefer (@CoreFfi.fs_remove_all(ks_tmp) catch { _ => () })
     run_checked(
       keytool,
       [
         "-genkeypair",
         "-keystore",
-        ks_path,
+        ks_tmp,
         "-alias",
         spec.key_alias,
         "-keyalg",
@@ -517,6 +519,14 @@ fn resolve_keystore(
       env=kt_env,
     )
     |> ignore
+    @CoreFfi.fs_rename(ks_tmp, ks_path) catch {
+      err => {
+        let _ = @CoreFfi.fs_remove_all(ks_tmp) catch { _ => () }
+        if !(@CoreFfi.fs_is_file(ks_path) catch { _ => false }) {
+          raise PackError("install debug keystore '\{ks_path}': \{err}")
+        }
+      }
+    }
   }
   ks_path
 }
@@ -569,32 +579,55 @@ fn validate_android_pack_inputs(
       "Android native library not found: '\{spec.native_lib_path}'",
     )
   }
+  let expected_machine = if abi == "arm64-v8a" {
+    183
+  } else if abi == "x86_64" {
+    62
+  } else {
+    0
+  }
   let elf_info = @CoreFfi.inspect_elf(spec.native_lib_path) catch {
     err =>
       raise PackError("inspect Android ELF '\{spec.native_lib_path}': \{err}")
   }
-  if elf_info.is_elf {
-    if !elf_info.is_shared {
+  if !elf_info.is_elf {
+    raise PackError(
+      "Android native library '\{spec.native_lib_path}' is not a valid ELF binary",
+    )
+  }
+  if !elf_info.is_shared {
+    raise PackError(
+      "Android native library '\{spec.native_lib_path}' must be an ELF shared object (-shared, ET_DYN), not an executable binary",
+    )
+  }
+  if expected_machine != 0 && elf_info.machine != expected_machine {
+    raise PackError(
+      "Android native library ELF arch mismatch for abi '\{abi}': expected e_machine=\{expected_machine}, got \{elf_info.machine}",
+    )
+  }
+  if spec.activity_name == "android.app.NativeActivity" &&
+    !elf_info.has_native_activity_on_create {
+    raise PackError(
+      "Android NativeActivity requires '\{spec.native_lib_path}' to export ANativeActivity_onCreate",
+    )
+  }
+  for extra_lib in spec.extra_native_libs {
+    let (src, raw_name) = extra_lib
+    let _ = validate_rel_path(raw_name)
+    if !(@CoreFfi.fs_is_file(src) catch { _ => false }) {
+      raise PackError("Android extra native library not found: '\{src}'")
+    }
+    let einfo = @CoreFfi.inspect_elf(src) catch {
+      err => raise PackError("inspect Android extra ELF '\{src}': \{err}")
+    }
+    if !einfo.is_elf || !einfo.is_shared {
       raise PackError(
-        "Android native library '\{spec.native_lib_path}' must be an ELF shared object (-shared, ET_DYN), not an executable binary",
+        "Android extra native library '\{src}' must be a valid ELF shared object (ET_DYN)",
       )
     }
-    let expected_machine = if abi == "arm64-v8a" {
-      183
-    } else if abi == "x86_64" {
-      62
-    } else {
-      0
-    }
-    if expected_machine != 0 && elf_info.machine != expected_machine {
+    if expected_machine != 0 && einfo.machine != expected_machine {
       raise PackError(
-        "Android native library ELF arch mismatch for abi '\{abi}': expected e_machine=\{expected_machine}, got \{elf_info.machine}",
-      )
-    }
-    if spec.activity_name == "android.app.NativeActivity" &&
-      !elf_info.has_native_activity_on_create {
-      raise PackError(
-        "Android NativeActivity requires '\{spec.native_lib_path}' to export ANativeActivity_onCreate",
+        "Android extra native library '\{src}' ELF arch mismatch for abi '\{abi}': expected e_machine=\{expected_machine}, got \{einfo.machine}",
       )
     }
   }

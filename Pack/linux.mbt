@@ -373,6 +373,47 @@ pub fn infer_deb_depends_from_elf(
 }
 
 ///|
+/// Infers RPM `Requires` entries (`<soname>()(64bit)`) from ELF `DT_NEEDED`,
+/// keeping only user-supplied dependencies that do not use Debian `|` syntax.
+pub fn infer_rpm_requires_from_elf(
+  binary_path : String,
+  extra_depends : Array[String],
+) -> String {
+  let reqs : Array[String] = []
+  let add_unique = fn(r : String) {
+    let t = r.trim().to_owned()
+    if !t.is_empty() && !t.contains("|") && !reqs.contains(t) {
+      reqs.push(t)
+    }
+  }
+  for dep in extra_depends {
+    add_unique(dep)
+  }
+  let info = @CoreFfi.inspect_elf(binary_path) catch {
+    _ => return reqs.join(", ")
+  }
+  if info.is_elf {
+    let suffix = if info.machine == 183 || info.machine == 62 {
+      "()(64bit)"
+    } else {
+      ""
+    }
+    for soname in inspect_elf_needed_libs(binary_path) {
+      if soname.has_prefix("linux-vdso.") ||
+        soname.has_prefix("ld-linux-") ||
+        soname == "libc.so.6" ||
+        soname == "libm.so.6" ||
+        soname == "libpthread.so.0" ||
+        soname == "libdl.so.2" {
+        continue
+      }
+      add_unique("\{soname}\{suffix}")
+    }
+  }
+  reqs.join(", ")
+}
+
+///|
 pub fn render_linux_desktop(spec : LinuxPackSpec) -> String {
   let exec_name = sanitize_desktop_line(
     if spec.exec_name.is_empty() {
@@ -462,6 +503,11 @@ fn collect_dir_files(
   for name in entries {
     let full = join_path(src_dir, name)
     let rel = join_path(prefix_rel, name)
+    let is_sym = @CoreFfi.fs_is_symlink(full) catch { _ => false }
+    if is_sym {
+      out.push((full, rel))
+      continue
+    }
     let is_dir = @CoreFfi.fs_is_dir(full) catch { _ => false }
     if is_dir {
       collect_dir_files(full, rel, out)

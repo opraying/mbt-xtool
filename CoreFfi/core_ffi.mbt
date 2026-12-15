@@ -43,6 +43,17 @@ extern "C" fn c_xtool_monotonic_ms() -> Int64 = "mbt_xtool_monotonic_ms"
 extern "C" fn c_xtool_file_size(buf : Bytes, off : Int32, len : Int32) -> Int64 = "mbt_xtool_file_size"
 
 ///|
+extern "C" fn c_xtool_unique_token() -> Bytes = "mbt_xtool_unique_token"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_is_macho_file(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Int32 = "mbt_xtool_is_macho_file"
+
+///|
 /// Writes UTF-8 text directly to `stderr` (keeping `stdout` pipe-clean).
 pub fn write_stderr(text : String) -> Unit {
   let bytes = @utf8.encode(text[:])
@@ -72,6 +83,21 @@ pub fn monotonic_ms() -> Int64 {
 pub fn file_size(path : String) -> Int64 {
   let bytes = @utf8.encode(path[:])
   c_xtool_file_size(bytes, 0, bytes.length())
+}
+
+///|
+/// Returns a process- and concurrency-unique token (`"<pid>-<ms>-<seq>"`) safe
+/// for atomic temporary file names across parallel tasks and processes.
+pub fn unique_token() -> String {
+  @utf8.decode_lossy(c_xtool_unique_token()[:])
+}
+
+///|
+/// Returns true if `path` is a non-symlink regular file starting with a Thin or
+/// Fat/Universal Mach-O header (reading at most 8 bytes).
+pub fn is_macho_file(path : String) -> Bool {
+  let bytes = @utf8.encode(path[:])
+  c_xtool_is_macho_file(bytes, 0, bytes.length()) != 0
 }
 
 ///|
@@ -420,6 +446,26 @@ pub fn fs_is_symlink(path : String) -> Bool raise CoreError {
   })
   let obj = call_json_ffi(c_xtool_fs_op, req.stringify())
   get_bool_field(obj, "value")
+}
+
+///|
+pub fn fs_read_link(path : String) -> String raise CoreError {
+  let req = Json::object({
+    "op": Json::string("read_link"),
+    "path": Json::string(path),
+  })
+  let obj = call_json_ffi(c_xtool_fs_op, req.stringify())
+  get_string_field(obj, "text")
+}
+
+///|
+pub fn fs_symlink(target : String, dst : String) -> Unit raise CoreError {
+  let req = Json::object({
+    "op": Json::string("symlink"),
+    "target": Json::string(target),
+    "dst": Json::string(dst),
+  })
+  call_json_ffi(c_xtool_fs_op, req.stringify()) |> ignore
 }
 
 ///|

@@ -219,7 +219,12 @@ pub fn pack_android_aab(spec : AndroidPackSpec) -> PackOutput raise PackError {
 
   // 1. BundleConfig.pb and base/native.pb
   let bundle_cfg_path = join_path(stage_dir, "BundleConfig.pb")
-  @CoreFfi.fs_write_bytes(bundle_cfg_path, encode_bundle_config_pb()) catch {
+  @CoreFfi.fs_write_bytes(
+    bundle_cfg_path,
+    encode_bundle_config_pb(uncompressed_globs=[
+      "**.mp3", "**.mp4", "**.ogg", "**.wav", "**.webm",
+    ]),
+  ) catch {
     err => raise PackError("write BundleConfig.pb: \{err}")
   }
   zip_entries.push(
