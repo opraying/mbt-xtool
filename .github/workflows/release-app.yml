@@ -359,7 +359,8 @@ jobs:
             target="$(printf '%s' "$raw" | xargs)"
             [ -n "$target" ] || continue
             args=(pack -t "$target" --release -C "$IN_PROJECT_DIR" -o dist-ci)
-            if [ -n "$IN_MANIFEST" ]; then args+=(-m "$IN_MANIFEST"); fi
+            MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
+            args+=(-m "$MANIFEST_PATH")
             if [ -n "$IN_VARIANT" ]; then args+=(--variant "$IN_VARIANT"); fi
 
             case "$target" in
@@ -500,7 +501,8 @@ jobs:
             target="$(printf '%s' "$raw" | xargs)"
             [ -n "$target" ] || continue
             args=(pack -t "$target" --release -C "$IN_PROJECT_DIR" -o dist-ci)
-            if [ -n "$IN_MANIFEST" ]; then args+=(-m "$IN_MANIFEST"); fi
+            MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
+            args+=(-m "$MANIFEST_PATH")
             if [ -n "$IN_VARIANT" ]; then args+=(--variant "$IN_VARIANT"); fi
 
             case "$target" in
