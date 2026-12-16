@@ -564,8 +564,10 @@ jobs:
               manifest = os.path.join(rt_dir, "AppxManifest.xml")
               if os.path.isfile(manifest):
                   txt = open(manifest, encoding="utf-8", errors="ignore").read()
+                  for m in re.finditer(r"<Path>([^<]+)</Path>", txt):
+                      wanted.add(m.group(1).strip().replace("\\\\", "/"))
                   for m in re.finditer(r"Path=\\"([^\\"]+)\\"", txt):
-                      wanted.add(m.group(1).replace("\\\\", "/"))
+                      wanted.add(m.group(1).strip().replace("\\\\", "/"))
               meta = os.path.join(rt_dir, "winappsdk-meta.json")
               if os.path.isfile(meta):
                   data = json.load(open(meta, encoding="utf-8"))
@@ -574,22 +576,24 @@ jobs:
                       if p:
                           wanted.add(p.replace("\\\\", "/"))
 
+              exact_set = set(disk_map.values())
               renamed = []
               for rel in sorted(wanted):
-                  dst = os.path.join(rt_dir, rel)
-                  if os.path.exists(dst):
+                  if rel in exact_set:
                       continue
                   actual_rel = disk_map.get(rel.lower())
-                  if actual_rel:
+                  if actual_rel and actual_rel != rel:
                       src = os.path.join(rt_dir, actual_rel)
+                      dst = os.path.join(rt_dir, rel)
                       os.makedirs(os.path.dirname(dst), exist_ok=True)
                       os.rename(src, dst)
                       renamed.append(f"{actual_rel} -> {rel}")
+                      exact_set.discard(actual_rel)
+                      exact_set.add(rel)
                       disk_map[rel.lower()] = rel
 
-              xaml_dll = os.path.join(rt_dir, "Microsoft.UI.Xaml.dll")
-              if not os.path.isfile(xaml_dll):
-                  sample = sorted([v for v in disk_map.values() if v.lower().endswith(".dll")])[:20]
+              if "Microsoft.UI.Xaml.dll" not in exact_set:
+                  sample = sorted([v for v in exact_set if v.lower().endswith(".dll")])[:20]
                   print(f"ERROR: Microsoft.UI.Xaml.dll missing in {rt_dir}; DLL sample: {sample}", file=sys.stderr)
                   sys.exit(1)
               print(f"Normalized winappsdk DLL casing in {rt_dir}: {len(renamed)} renamed -> {renamed}")
