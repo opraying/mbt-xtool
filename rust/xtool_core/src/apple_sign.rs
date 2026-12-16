@@ -245,7 +245,18 @@ fn apple_sign_impl(spec: &AppleSignSpec) -> Result<(), String> {
         settings.add_code_signature_flags(SettingsScope::Main, CodeSignatureFlags::RUNTIME);
     }
 
-    if let Some(ts_url) = spec.timestamp_url.as_deref().filter(|s| !s.is_empty()) {
+    let explicit_ts = spec.timestamp_url.as_deref().map(str::trim).unwrap_or("");
+    let resolved_ts: Option<&str> =
+        if explicit_ts.eq_ignore_ascii_case("none") || explicit_ts.eq_ignore_ascii_case("off") {
+            None
+        } else if !explicit_ts.is_empty() {
+            Some(explicit_ts)
+        } else if matches!(spec.identity.as_str(), "p12" | "pem") {
+            Some("http://timestamp.apple.com/ts01")
+        } else {
+            None
+        };
+    if let Some(ts_url) = resolved_ts {
         settings
             .set_time_stamp_url(ts_url)
             .map_err(|e| format!("invalid timestamp_url '{ts_url}': {e}"))?;
@@ -596,19 +607,20 @@ fn zip_bundle_dir_in_memory(bundle_dir: &Path) -> Result<Vec<u8>, String> {
             return Ok(());
         }
         if ft.is_file() {
+            let bytes = fs::read(disk).map_err(|e| format!("read '{}': {e}", disk.display()))?;
             #[cfg(unix)]
             let is_exec = {
                 use std::os::unix::fs::PermissionsExt;
                 (meta.permissions().mode() & 0o111) != 0
             };
             #[cfg(not(unix))]
-            let is_exec = false;
+            let is_exec =
+                zip_rel.contains("/Contents/MacOS/") || crate::apple_pack::is_macho_header(&bytes);
             let opts = SimpleFileOptions::default()
                 .compression_method(CompressionMethod::Deflated)
                 .unix_permissions(if is_exec { 0o755 } else { 0o644 });
             zf.start_file(zip_rel, opts)
                 .map_err(|e| format!("zip start_file '{zip_rel}': {e}"))?;
-            let bytes = fs::read(disk).map_err(|e| format!("read '{}': {e}", disk.display()))?;
             zf.write_all(&bytes)
                 .map_err(|e| format!("zip write '{zip_rel}': {e}"))?;
             return Ok(());
@@ -666,6 +678,42 @@ fn now_unix_secs() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+fn notarize_get_with_retry(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    bearer_jwt: Option<&str>,
+) -> Result<(u16, String), String> {
+    use std::time::Duration;
+    const BACKOFFS_SECS: [u64; 4] = [1, 2, 4, 8];
+    let mut attempt = 0usize;
+    loop {
+        let mut req = client.get(url);
+        if let Some(tok) = bearer_jwt {
+            req = req.bearer_auth(tok);
+        }
+        match req.send() {
+            Ok(resp) => {
+                let code = resp.status().as_u16();
+                let body = resp.text().unwrap_or_default();
+                if (code == 429 || code >= 500) && attempt < BACKOFFS_SECS.len() {
+                    std::thread::sleep(Duration::from_secs(BACKOFFS_SECS[attempt]));
+                    attempt += 1;
+                    continue;
+                }
+                return Ok((code, body));
+            }
+            Err(e) => {
+                if attempt < BACKOFFS_SECS.len() {
+                    std::thread::sleep(Duration::from_secs(BACKOFFS_SECS[attempt]));
+                    attempt += 1;
+                    continue;
+                }
+                return Err(format!("GET '{url}' failed: {e}"));
+            }
+        }
+    }
 }
 
 fn apple_notarize_impl(spec: &AppleNotarizeSpec) -> Result<AppleNotarizeResp, String> {
@@ -799,14 +847,9 @@ fn apple_notarize_impl(spec: &AppleNotarizeSpec) -> Result<AppleNotarizeResp, St
             jwt = sign_appstore_connect_jwt(&key_pem, key_id, issuer_id, now_unix_secs())?;
             jwt_issued_at = Instant::now();
         }
-        let resp = client
-            .get(&poll_url)
-            .bearer_auth(&jwt)
-            .send()
+        let (st, body) = notarize_get_with_retry(&client, &poll_url, Some(&jwt))
             .map_err(|e| format!("Notary status poll failed: {e}"))?;
-        let st = resp.status();
-        let body = resp.text().unwrap_or_default();
-        if !st.is_success() {
+        if !(200..300).contains(&st) {
             return Err(format!("Notary status poll HTTP {st}: {body}"));
         }
         let parsed: serde_json::Value =
@@ -832,11 +875,11 @@ fn apple_notarize_impl(spec: &AppleNotarizeSpec) -> Result<AppleNotarizeResp, St
     if final_status != "Accepted" {
         let log_url = format!("{create_url}/{submission_id}/logs");
         let mut log_detail = String::new();
-        if let Ok(lr) = client.get(&log_url).bearer_auth(&jwt).send() {
-            if let Ok(lj) = lr.json::<serde_json::Value>() {
+        if let Ok((200..=299, log_body)) = notarize_get_with_retry(&client, &log_url, Some(&jwt)) {
+            if let Ok(lj) = serde_json::from_str::<serde_json::Value>(&log_body) {
                 if let Some(dev_url) = lj.pointer("/data/attributes/developerLogUrl").and_then(|v| v.as_str()) {
-                    if let Ok(dl) = client.get(dev_url).send() {
-                        log_detail = dl.text().unwrap_or_default();
+                    if let Ok((200..=299, dev_body)) = notarize_get_with_retry(&client, dev_url, None) {
+                        log_detail = dev_body;
                     }
                 }
             }

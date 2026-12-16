@@ -172,7 +172,7 @@ jobs:
 | `apple_runner` | `string` | `"auto"` | Apple build host: `auto` (Ubuntu when `darwin_sdk_repo` + `MX_DARWIN_SDK_TOKEN` available, else `macos-15`), `ubuntu`, or `macos` |
 | `darwin_sdk_repo` | `string` | `"opraying/darwin-sdk-cache"` | GitHub repo hosting slimmed `MacOSX*.sdk` / `iPhoneOS*.sdk` tarballs for Ubuntu cross-builds |
 | `darwin_sdk_tag` | `string` | `"v15.4"` | Release tag inside `darwin_sdk_repo` |
-| `darwin_sdk_asset` | `string` | `"MacOSX15.4.sdk.tar.gz"` | Tarball filename inside `darwin_sdk_repo` |
+| `darwin_sdk_asset` | `string` | `"MacOSX15.4.sdk.tar.gz"` | Tarball filename (or comma-separated list, e.g. `MacOSX26.5.sdk.tar.gz,iPhoneOS27.2.sdk.tar.gz`) inside `darwin_sdk_repo` |
 
 ---
 
@@ -191,9 +191,11 @@ Decoded files and imported GPG keyrings (`GNUPGHOME`) live inside a private `chm
 | :--- | :--- | :--- |
 | `MX_DARWIN_SDK_TOKEN` | Apple on Ubuntu | GitHub PAT (`repo` read scope) for downloading cached SDK tarballs from a private `darwin_sdk_repo` |
 | `MX_APPLE_SIGN_IDENTITY` | macOS / iOS | Signing identity name (or leave empty / `"adhoc"` for public demos) |
-| `MX_APPLE_P12` | macOS / iOS | Base64 `.p12` certificate bundle (or path) |
+| `MX_APPLE_P12` | macOS / iOS | Base64 `.p12` Application certificate bundle (or path) |
 | `MX_APPLE_P12_PASSWORD` | macOS / iOS | Password protecting `MX_APPLE_P12` |
 | `MX_APPLE_INSTALLER_SIGN_IDENTITY` | macOS `.pkg` | Installer signing identity (optional) |
+| `MX_APPLE_INSTALLER_P12` | macOS `.pkg` | Base64 `Developer ID Installer` `.p12` certificate bundle (or path) |
+| `MX_APPLE_INSTALLER_P12_PASSWORD` | macOS `.pkg` | Password protecting `MX_APPLE_INSTALLER_P12` |
 | `MX_APPLE_MOBILEPROVISION` | iOS `.ipa` | Base64 `.mobileprovision` provisioning profile (or path) |
 | `MX_NOTARY_KEY` | macOS | Base64 or PEM `.p8` App Store Connect API key (`AuthKey_<id>.p8`) |
 | `MX_NOTARY_KEY_ID` | macOS | App Store Connect Key ID (also needed for `notary` filename) |

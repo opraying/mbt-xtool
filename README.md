@@ -21,7 +21,7 @@ irm https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.ps
 mx new my-app --name "My App" --id com.example.myapp
 cd my-app
 
-# 2. Verify host toolchains & target readiness (10 native + 6 JS/Web targets)
+# 2. Verify host toolchains & target readiness (10 native triples + 6 JS/Web runtimes)
 mx doctor
 
 # 3. Pre-flight check & build/pack (e.g. Web, macOS, Linux, Windows, Android)
@@ -80,7 +80,7 @@ mx version
 
 Secrets are always preferred via environment variables or system keychains/stores (never leaked to child `argv` or error logs):
 
-- **Apple signing & `.pkg`**: `MX_APPLE_SIGN_IDENTITY`, `MX_APPLE_INSTALLER_SIGN_IDENTITY`, `MX_APPLE_MOBILEPROVISION`, `MX_APPLE_P12`, `MX_APPLE_P12_PASSWORD`, `MX_APPLE_CERT_PEM`, `MX_APPLE_KEY_PEM`
+- **Apple signing & `.pkg`**: `MX_APPLE_SIGN_IDENTITY`, `MX_APPLE_P12`, `MX_APPLE_P12_PASSWORD`, `MX_APPLE_CERT_PEM`, `MX_APPLE_KEY_PEM`, `MX_APPLE_MOBILEPROVISION`, plus dedicated `.pkg` installer credentials `MX_APPLE_INSTALLER_SIGN_IDENTITY`, `MX_APPLE_INSTALLER_P12`, `MX_APPLE_INSTALLER_P12_PASSWORD`, `MX_APPLE_INSTALLER_CERT_PEM`, `MX_APPLE_INSTALLER_KEY_PEM`
 - **Apple notarization**: `MX_NOTARY_PROFILE` or `MX_NOTARY_KEY_ID` + `MX_NOTARY_ISSUER` (+ `MX_NOTARY_KEY`, or auto-discovered `AuthKey_<key_id>.p8` in `~/.appstoreconnect/private_keys/`; also accepts `APP_STORE_CONNECT_*` fallbacks)
 - **Android release keystore**: `MX_ANDROID_KEYSTORE`, `MX_ANDROID_KEYSTORE_PASS` (`MX_KEYSTORE_PASSWORD`), `MX_ANDROID_KEY_ALIAS`, `MX_ANDROID_KEY_PASS` (defaults to reusing `~/.android/debug.keystore` for debug builds)
 - **Windows Authenticode**: `MX_WINDOWS_SIGN_COMMAND` (HSM `%1`), `MX_WINDOWS_CERT_PATH` (`MX_WINDOWS_PFX`), `MX_WINDOWS_CERT_PASSWORD` (`MX_WINDOWS_PFX_PASSWORD`), `MX_WINDOWS_CERT_SHA1` (Windows Certificate Store)

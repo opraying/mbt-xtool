@@ -296,12 +296,18 @@ pub async fn discover_apple_sdk(sdk_name : String) -> (String, String)? {
   if explicit_darwin is Some(d) {
     darwin_roots.push(d)
   }
+  match @env.get_env_var("XTOOL_HOME") {
+    Some(v) if v.trim().length() > 0 =>
+      darwin_roots.push(join_path(v.trim().to_owned(), "sdks/darwin"))
+    _ => ()
+  }
   let home_opt = match @env.get_env_var("HOME") {
     Some(h) if h.trim().length() > 0 => Some(h.trim().to_owned())
     _ => @env.get_env_var("USERPROFILE")
   }
   if home_opt is Some(h) && h.length() > 0 {
     darwin_roots.push(join_path(h, ".cache/mbt/sdk/darwin-sysroot"))
+    darwin_roots.push(join_path(h, ".cache/mbt-xtool/sdks/darwin"))
   }
   for root in darwin_roots {
     if find_extracted_apple_sdk(root, sdk_name) is Some(sdk_path) {
@@ -314,14 +320,19 @@ pub async fn discover_apple_sdk(sdk_name : String) -> (String, String)? {
 }
 
 ///|
+fn is_system_apple_clang(cc_path : String) -> Bool {
+  @async.platform is MacOS &&
+  (
+    cc_path.has_prefix("/Applications/") ||
+    cc_path.has_prefix("/Library/") ||
+    cc_path.has_prefix("/usr/bin/")
+  )
+}
+
+///|
 /// Discovers `ar` for Apple targets (`llvm-ar` for cross-host LLVM builds, or `/usr/bin/ar` on macOS).
 pub async fn discover_apple_ar(cc_path : String) -> String {
-  if @async.platform is MacOS &&
-    (
-      cc_path.has_prefix("/Applications/") ||
-      cc_path.has_prefix("/Library/") ||
-      cc_path.has_prefix("/usr/bin/")
-    ) {
+  if is_system_apple_clang(cc_path) {
     return "/usr/bin/ar"
   }
   if discover_llvm_bin("llvm-ar") is Some(ar) {

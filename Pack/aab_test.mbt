@@ -358,7 +358,9 @@ test "pure-Rust CoreFfi pack_dmg and pack_pkg produce valid archives" {
     "volume_name": Json::string("RustPkgDmg"),
   })
   let dmg_resp = @json.parse(@CoreFfi.pack_dmg(dmg_req.stringify()))
-  guard dmg_resp is Object(dobj) else { fail("expected JSON object from pack_dmg") }
+  guard dmg_resp is Object(dobj) else {
+    fail("expected JSON object from pack_dmg")
+  }
   assert_eq(dobj.get("ok"), Some(Json::boolean(true)))
   assert_true(@CoreFfi.fs_is_file(dmg_path))
 
@@ -369,7 +371,9 @@ test "pure-Rust CoreFfi pack_dmg and pack_pkg produce valid archives" {
     "install_location": Json::string("/Applications"),
   })
   let pkg_resp = @json.parse(@CoreFfi.pack_pkg(pkg_req.stringify()))
-  guard pkg_resp is Object(pobj) else { fail("expected JSON object from pack_pkg") }
+  guard pkg_resp is Object(pobj) else {
+    fail("expected JSON object from pack_pkg")
+  }
   assert_eq(pobj.get("ok"), Some(Json::boolean(true)))
   assert_true(@CoreFfi.fs_is_file(pkg_path))
 
@@ -379,7 +383,9 @@ test "pure-Rust CoreFfi pack_dmg and pack_pkg produce valid archives" {
   }
   if (@CoreFfi.fs_is_file("/usr/sbin/pkgutil") catch { _ => false }) {
     let exp_dir = "\{base}/expanded"
-    let pe = @CoreFfi.exec("/usr/sbin/pkgutil", ["--expand-full", pkg_path, exp_dir])
+    let pe = @CoreFfi.exec("/usr/sbin/pkgutil", [
+      "--expand-full", pkg_path, exp_dir,
+    ])
     assert_eq(pe.exit_code, 0)
     assert_true(
       @CoreFfi.fs_is_file(

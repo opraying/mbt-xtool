@@ -619,10 +619,7 @@ async fn find_llvm_tool_in_env(tool : String) -> String? {
 }
 
 ///|
-async fn probe_apple_tools(
-  host_os : String,
-  home : String,
-) -> Array[ProbeItem] {
+async fn probe_apple_tools(host_os : String, home : String) -> Array[ProbeItem] {
   let items : Array[ProbeItem] = []
   if host_os != "macos" {
     let clang_path = find_llvm_tool_in_env("clang")
@@ -630,7 +627,10 @@ async fn probe_apple_tools(
       Some(p) => Some(p)
       None => find_llvm_tool_in_env("lld")
     }
-    let cross_cc_ok = clang_path is Some(_) && lld_path is Some(_)
+    let llvm_ar_path = find_llvm_tool_in_env("llvm-ar")
+    let cross_cc_ok = clang_path is Some(_) &&
+      lld_path is Some(_) &&
+      llvm_ar_path is Some(_)
     items.push({
       name: "darwin-cross-clang",
       category: "apple",
@@ -638,9 +638,9 @@ async fn probe_apple_tools(
       path: clang_path.unwrap_or(""),
       version: "",
       detail: if cross_cc_ok {
-        "LLVM clang + lld (\{lld_path.unwrap_or("")})"
+        "LLVM clang + lld (\{lld_path.unwrap_or("")}) + llvm-ar (\{llvm_ar_path.unwrap_or("")})"
       } else {
-        "Cross-host Darwin builds require LLVM clang and lld/ld64.lld"
+        "Cross-host Darwin builds require LLVM clang, lld/ld64.lld, and llvm-ar"
       },
     })
     for
@@ -726,6 +726,47 @@ async fn probe_apple_tools(
         path: sdk_path,
         version: "",
         detail: "Neither xcrun macosx SDK nor CommandLineTools MacOSX.sdk found",
+      })
+    }
+  }
+  for
+    ios_pair in [
+      ("iphoneos-sdk", "iphoneos", "iPhoneOS.sdk"),
+      ("iphonesimulator-sdk", "iphonesimulator", "iPhoneSimulator.sdk"),
+    ] {
+    let (probe_name, sdk_name, label) = ios_pair
+    let (ic, i_out, _) = run_cmd("xcrun", ["--sdk", sdk_name, "--show-sdk-path"])
+    let i_path = first_line(i_out)
+    let (_, i_ver_out, _) = run_cmd("xcrun", [
+      "--sdk", sdk_name, "--show-sdk-version",
+    ])
+    let i_ver = first_line(i_ver_out)
+    if ic == 0 && is_dir(i_path) {
+      items.push({
+        name: probe_name,
+        category: "apple",
+        ok: true,
+        path: i_path,
+        version: i_ver,
+        detail: "xcrun --sdk \{sdk_name}",
+      })
+    } else if find_darwin_cross_sdk(home, sdk_name) is Some(cross_ios) {
+      items.push({
+        name: probe_name,
+        category: "apple",
+        ok: true,
+        path: cross_ios,
+        version: "",
+        detail: "Cross \{label} (DARWIN_SYSROOT)",
+      })
+    } else {
+      items.push({
+        name: probe_name,
+        category: "apple",
+        ok: false,
+        path: "",
+        version: "",
+        detail: "Install Xcode (for \{label}) or set DARWIN_SYSROOT",
       })
     }
   }
@@ -1286,8 +1327,6 @@ async fn probe_js_tools() -> Array[ProbeItem] {
 pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
   let has_moon = probe_ok(report.probes, "moon")
   let has_zig = probe_ok(report.probes, "zig")
-  let has_xcode = probe_ok(report.probes, "macosx-sdk") ||
-    probe_ok(report.probes, "xcode-select")
   let has_macosx_sdk = probe_ok(report.probes, "macosx-sdk")
   let has_iphoneos_sdk = probe_ok(report.probes, "iphoneos-sdk")
   let has_iossim_sdk = probe_ok(report.probes, "iphonesimulator-sdk")
@@ -1303,20 +1342,26 @@ pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
 
   let rows : Array[TargetCapability] = []
   let mac_build = if has_moon &&
-    ((is_mac && has_xcode) || (!is_mac && has_darwin_clang && has_macosx_sdk)) {
+    (
+      (is_mac && has_macosx_sdk) ||
+      (!is_mac && has_darwin_clang && has_macosx_sdk)
+    ) {
     "ok"
   } else {
     "missing"
   }
   let ios_sim_build = if has_moon &&
-    ((is_mac && has_xcode) || (!is_mac && has_darwin_clang && has_iossim_sdk)) {
+    (
+      (is_mac && has_iossim_sdk) ||
+      (!is_mac && has_darwin_clang && has_iossim_sdk)
+    ) {
     "ok"
   } else {
     "missing"
   }
   let ios_build = if has_moon &&
     (
-      (is_mac && has_xcode) ||
+      (is_mac && has_iphoneos_sdk) ||
       (!is_mac && has_darwin_clang && has_iphoneos_sdk)
     ) {
     "ok"

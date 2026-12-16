@@ -376,29 +376,71 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit raise CliExit {
       _ => None
     }
   }
-  let p12_path = match m_opt_some(m, "p12") {
-    Some(v) => Some(v)
-    None => sign_env_opt("MX_APPLE_P12")
+  let is_pkg = low_path.has_suffix(".pkg")
+  let is_apple_container = low_path.has_suffix(".dmg") ||
+    is_pkg ||
+    low_path.has_suffix(".zip")
+  let p12_path = if is_pkg {
+    match m_opt_some(m, "p12") {
+      Some(v) => Some(v)
+      None => sign_env_opt("MX_APPLE_INSTALLER_P12")
+    }
+  } else {
+    match m_opt_some(m, "p12") {
+      Some(v) => Some(v)
+      None => sign_env_opt("MX_APPLE_P12")
+    }
   }
-  let p12_password = match m_opt_some(m, "password") {
-    Some(v) => Some(v)
-    None =>
-      match @env.get_env_var("MX_APPLE_P12_PASSWORD") {
-        Some(v) if !v.is_empty() => Some(v)
-        _ => None
-      }
+  let p12_password = if is_pkg {
+    match m_opt_some(m, "password") {
+      Some(v) => Some(v)
+      None =>
+        match @env.get_env_var("MX_APPLE_INSTALLER_P12_PASSWORD") {
+          Some(v) if !v.is_empty() => Some(v)
+          _ => None
+        }
+    }
+  } else {
+    match m_opt_some(m, "password") {
+      Some(v) => Some(v)
+      None =>
+        match @env.get_env_var("MX_APPLE_P12_PASSWORD") {
+          Some(v) if !v.is_empty() => Some(v)
+          _ => None
+        }
+    }
   }
-  let cert_pem_path = match m_opt_some(m, "cert-pem") {
-    Some(v) => Some(v)
-    None => sign_env_opt("MX_APPLE_CERT_PEM")
+  let cert_pem_path = if is_pkg {
+    match m_opt_some(m, "cert-pem") {
+      Some(v) => Some(v)
+      None => sign_env_opt("MX_APPLE_INSTALLER_CERT_PEM")
+    }
+  } else {
+    match m_opt_some(m, "cert-pem") {
+      Some(v) => Some(v)
+      None => sign_env_opt("MX_APPLE_CERT_PEM")
+    }
   }
-  let key_pem_path = match m_opt_some(m, "key-pem") {
-    Some(v) => Some(v)
-    None => sign_env_opt("MX_APPLE_KEY_PEM")
+  let key_pem_path = if is_pkg {
+    match m_opt_some(m, "key-pem") {
+      Some(v) => Some(v)
+      None => sign_env_opt("MX_APPLE_INSTALLER_KEY_PEM")
+    }
+  } else {
+    match m_opt_some(m, "key-pem") {
+      Some(v) => Some(v)
+      None => sign_env_opt("MX_APPLE_KEY_PEM")
+    }
   }
   let entitlements_path = m_opt_some(m, "entitlements")
   let identifier = m_opt_some(m, "identifier")
   let hardened_runtime = m_flag(m, "hardened")
+  let has_explicit_sign_inputs = m_opt_some(m, "p12") is Some(_) ||
+    m_opt_some(m, "cert-pem") is Some(_) ||
+    m_opt_some(m, "key-pem") is Some(_) ||
+    entitlements_path is Some(_) ||
+    identifier is Some(_) ||
+    hardened_runtime
   let identity = if p12_path is Some(_) {
     "p12"
   } else if cert_pem_path is Some(_) || key_pem_path is Some(_) {
@@ -406,10 +448,12 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit raise CliExit {
   } else {
     "adhoc"
   }
-  let is_apple_container = low_path.has_suffix(".dmg") ||
-    low_path.has_suffix(".pkg") ||
-    low_path.has_suffix(".zip")
-  if !verify_only && !is_apple_container {
+  let should_sign_pkg = is_pkg &&
+    (identity == "p12" || identity == "pem") &&
+    (!notarize || has_explicit_sign_inputs)
+  let should_sign_bundle = !is_apple_container &&
+    (!notarize || has_explicit_sign_inputs)
+  if !verify_only && (should_sign_bundle || should_sign_pkg) {
     let spec = @Sign.AppleSignSpec::new(
       target_path,
       identity~,

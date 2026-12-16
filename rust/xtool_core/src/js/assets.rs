@@ -823,3 +823,28 @@ pub fn base64_decode(input: &str) -> Result<Vec<u8>, String> {
     }
     Ok(out)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn owning_app_dir_recognizes_mx_jsonc_and_mx_toml_in_monorepo() {
+        let store = SharedFs::default();
+        store.insert_text("/repo/apps/demo/mx.jsonc", "{}\n".to_owned());
+        store.insert_text("/repo/apps/legacy/mx.toml", "[app]\n".to_owned());
+
+        assert_eq!(
+            owning_app_dir(&store, "/repo/apps/demo/src/index.ts", "/repo"),
+            "/repo/apps/demo"
+        );
+        assert_eq!(
+            owning_app_dir(&store, "/repo/apps/legacy/src/main.ts", "/repo"),
+            "/repo/apps/legacy"
+        );
+        assert_eq!(
+            owning_app_dir(&store, "/repo/packages/shared/util.ts", "/repo"),
+            "/repo"
+        );
+    }
+}

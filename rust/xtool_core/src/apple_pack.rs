@@ -1,7 +1,8 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Cursor, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::UNIX_EPOCH;
 
 use apple_codesign::cryptography::{parse_pfx_data, InMemoryPrivateKey};
@@ -18,6 +19,59 @@ use xml::writer::{EmitterConfig, XmlEvent};
 
 use crate::apple_sign::load_pem_identity;
 use crate::{return_err, return_json, slice_from_raw};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn next_tmp_suffix() -> String {
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!("{}.{seq}", std::process::id())
+}
+
+struct TempPathGuard {
+    path: Option<PathBuf>,
+}
+
+impl TempPathGuard {
+    fn file(path: PathBuf) -> Self {
+        let _ = fs::remove_file(&path);
+        Self { path: Some(path) }
+    }
+
+    fn path(&self) -> &Path {
+        self.path.as_deref().expect("TempPathGuard already disarmed")
+    }
+
+    fn disarm(&mut self) -> PathBuf {
+        self.path.take().expect("TempPathGuard already disarmed")
+    }
+}
+
+impl Drop for TempPathGuard {
+    fn drop(&mut self) {
+        if let Some(p) = self.path.take() {
+            let _ = fs::remove_file(&p);
+        }
+    }
+}
+
+#[cfg(not(unix))]
+pub(crate) fn is_macho_header(bytes: &[u8]) -> bool {
+    if bytes.len() < 4 {
+        return false;
+    }
+    let be = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]);
+    matches!(
+        be,
+        0xFEED_FACF // MH_MAGIC_64
+            | 0xCFFA_EDFE // MH_CIGAM_64
+            | 0xFEED_FACE // MH_MAGIC
+            | 0xCEFA_EDFE // MH_CIGAM
+            | 0xCAFE_BABE // FAT_MAGIC
+            | 0xBEBA_FECA // FAT_CIGAM
+            | 0xCAFE_BABF // FAT_MAGIC_64
+            | 0xBFBA_FECA // FAT_CIGAM_64
+    )
+}
 
 #[derive(Deserialize)]
 struct LipoSpec {
@@ -44,7 +98,7 @@ struct PackDmgSpec {
     volume_name: String,
 }
 
-#[derive(Serialize)]
+#[derive(Debug, Serialize)]
 struct PackDmgResp {
     ok: bool,
     path: String,
@@ -201,7 +255,10 @@ fn macho_lipo_impl(spec: &LipoSpec) -> Result<LipoResp, String> {
 
             let _ = MachFile::parse(&out_bytes).map_err(|e| format!("verify universal Mach-O: {e}"))?;
 
-            let tmp_path = out_path.with_extension(format!("lipo.tmp.{}", std::process::id()));
+            let tmp_guard = TempPathGuard::file(
+                out_path.with_extension(format!("lipo.tmp.{}", next_tmp_suffix())),
+            );
+            let tmp_path = tmp_guard.path().to_path_buf();
             fs::write(&tmp_path, &out_bytes)
                 .map_err(|e| format!("write '{}': {e}", tmp_path.display()))?;
             #[cfg(unix)]
@@ -211,6 +268,8 @@ fn macho_lipo_impl(spec: &LipoSpec) -> Result<LipoResp, String> {
             }
             fs::rename(&tmp_path, out_path)
                 .map_err(|e| format!("rename to '{out_str}': {e}"))?;
+            let mut tmp_guard = tmp_guard;
+            tmp_guard.disarm();
 
             Ok(LipoResp {
                 ok: true,
@@ -232,11 +291,18 @@ fn dir_payload_bytes_and_entries(dir: &Path) -> Result<(u64, u64), String> {
         let rd = fs::read_dir(&cur).map_err(|e| format!("read_dir '{}': {e}", cur.display()))?;
         for entry in rd {
             let entry = entry.map_err(|e| format!("read_dir entry: {e}"))?;
-            let meta = fs::symlink_metadata(entry.path())
-                .map_err(|e| format!("stat '{}': {e}", entry.path().display()))?;
+            let p = entry.path();
+            let meta = fs::symlink_metadata(&p)
+                .map_err(|e| format!("stat '{}': {e}", p.display()))?;
+            if meta.file_type().is_symlink() {
+                return Err(format!(
+                    "cannot package symlink '{}' into FAT32 .dmg (apple-dmg cannot preserve POSIX symlinks); use 'mx pack -f pkg' instead",
+                    p.display()
+                ));
+            }
             total_items = total_items.saturating_add(1);
             if meta.file_type().is_dir() {
-                stack.push(entry.path());
+                stack.push(p);
             } else if meta.file_type().is_file() {
                 total_bytes = total_bytes.saturating_add(meta.len().max(4096));
             } else {
@@ -287,6 +353,10 @@ fn pack_dmg_impl(spec: &PackDmgSpec) -> Result<PackDmgResp, String> {
     }
 
     let (data_bytes, item_count) = dir_payload_bytes_and_entries(src)?;
+    // Note: apple_dmg::create_dmg(src, ...) creates `src.file_name()` inside the FAT32 root
+    // directory and copies `src`'s children under it, so passing `.../MyApp.app` directly places
+    // `MyApp.app/` at the mounted volume root.
+
     // FAT32 requires at least ~65,525 clusters (~33 MiB at 1 sector/cluster).
     // Empty zero-filled sectors compress to <0.1% under UDIF zlib.
     let needed_bytes = data_bytes
@@ -316,11 +386,14 @@ fn pack_dmg_impl(spec: &PackDmgSpec) -> Result<PackDmgResp, String> {
         vol_label
     };
 
-    let tmp_path = out_path.with_extension(format!("dmg.tmp.{}", std::process::id()));
-    let _ = fs::remove_file(&tmp_path);
-    apple_dmg::create_dmg(src, &tmp_path, &vol_label, total_sectors)
+    let mut tmp_guard = TempPathGuard::file(
+        out_path.with_extension(format!("dmg.tmp.{}", next_tmp_suffix())),
+    );
+    apple_dmg::create_dmg(src, tmp_guard.path(), &vol_label, total_sectors)
         .map_err(|e| format!("apple_dmg::create_dmg failed: {e}"))?;
-    fs::rename(&tmp_path, out_path).map_err(|e| format!("rename to '{out_str}': {e}"))?;
+    let _ = fs::remove_file(out_path);
+    fs::rename(tmp_guard.path(), out_path).map_err(|e| format!("rename to '{out_str}': {e}"))?;
+    tmp_guard.disarm();
 
     Ok(PackDmgResp {
         ok: true,
@@ -429,7 +502,7 @@ fn collect_pkg_entries(app_bundle: &Path) -> Result<(Vec<PkgEntry>, u64, u64), S
                 (meta.permissions().mode() & 0o111) != 0
             };
             #[cfg(not(unix))]
-            let is_exec = false;
+            let is_exec = cpio_rel.contains("/Contents/MacOS/") || is_macho_header(&data);
             let mode = if is_exec { 0o100755 } else { 0o100644 };
             entries.push(PkgEntry {
                 id: my_id,
@@ -619,8 +692,9 @@ fn build_bom(entries: &[PkgEntry], total_file_bytes: u64) -> Vec<u8> {
     s64_hdr.push(0);
     let size64_id = bom_alloc_block(&mut blocks, s64_hdr);
 
-    // Allocate key/value/info blocks for every entry
-    let mut leaf_pairs: Vec<(u32, u32)> = Vec::with_capacity(entries.len());
+    // Allocate key/value/info blocks for every entry, tracking (parent_id, name, val_id, key_id)
+    // so Paths B-Tree entries are sorted strictly by (parent_id, name bytes) per Apple BOM spec.
+    let mut leaf_sortable: Vec<(u32, String, u32, u32)> = Vec::with_capacity(entries.len());
     for e in entries {
         let mut info = Vec::with_capacity(40);
         let (ftype, fsize, extra_crc, link_target): (u8, u32, Option<u32>, Option<&[u8]>) =
@@ -667,12 +741,21 @@ fn build_bom(entries: &[PkgEntry], total_file_bytes: u64) -> Vec<u8> {
         key.push(0);
         let key_id = bom_alloc_block(&mut blocks, key);
 
-        leaf_pairs.push((val_id, key_id));
+        leaf_sortable.push((e.parent_id, e.name.clone(), val_id, key_id));
     }
 
-    // Build B-tree nodes for Paths (chunk into 4096-byte leaf pages; wrap in internal root if > 450 entries)
-    const MAX_PER_LEAF: usize = 450;
-    let paths_root_id = if leaf_pairs.len() <= MAX_PER_LEAF {
+    leaf_sortable.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
+    });
+    let leaf_pairs: Vec<(u32, u32)> = leaf_sortable
+        .into_iter()
+        .map(|(_, _, vid, kid)| (vid, kid))
+        .collect();
+
+    // Build multi-level B-tree nodes for Paths (4096-byte pages hold up to 510 entries; cap at 450).
+    const MAX_PER_NODE: usize = 450;
+    let paths_root_id = if leaf_pairs.len() <= MAX_PER_NODE {
         let mut node = vec![0u8; 4096];
         node[0..2].copy_from_slice(&1u16.to_be_bytes()); // isLeaf = 1
         node[2..4].copy_from_slice(&(leaf_pairs.len() as u16).to_be_bytes());
@@ -683,8 +766,8 @@ fn build_bom(entries: &[PkgEntry], total_file_bytes: u64) -> Vec<u8> {
         }
         bom_alloc_block(&mut blocks, node)
     } else {
-        let mut children: Vec<(u32, u32)> = Vec::new();
-        let chunks: Vec<&[(u32, u32)]> = leaf_pairs.chunks(MAX_PER_LEAF).collect();
+        let mut level: Vec<(u32, u32)> = Vec::new();
+        let chunks: Vec<&[(u32, u32)]> = leaf_pairs.chunks(MAX_PER_NODE).collect();
         let mut leaf_ids = Vec::with_capacity(chunks.len());
         for _ in 0..chunks.len() {
             leaf_ids.push(bom_alloc_block(&mut blocks, vec![0u8; 4096]));
@@ -703,17 +786,48 @@ fn build_bom(entries: &[PkgEntry], total_file_bytes: u64) -> Vec<u8> {
                 node[off..off + 4].copy_from_slice(&vid.to_be_bytes());
                 node[off + 4..off + 8].copy_from_slice(&kid.to_be_bytes());
             }
-            children.push((bid, chunk[0].1));
+            level.push((bid, chunk[0].1));
         }
-        let mut root_node = vec![0u8; 4096];
-        root_node[0..2].copy_from_slice(&0u16.to_be_bytes()); // internal
-        root_node[2..4].copy_from_slice(&(children.len() as u16).to_be_bytes());
-        for (i, (child_id, first_kid)) in children.iter().enumerate() {
-            let off = 12 + i * 8;
-            root_node[off..off + 4].copy_from_slice(&child_id.to_be_bytes());
-            root_node[off + 4..off + 8].copy_from_slice(&first_kid.to_be_bytes());
+
+        while level.len() > MAX_PER_NODE {
+            let int_chunks: Vec<&[(u32, u32)]> = level.chunks(MAX_PER_NODE).collect();
+            let mut node_ids = Vec::with_capacity(int_chunks.len());
+            for _ in 0..int_chunks.len() {
+                node_ids.push(bom_alloc_block(&mut blocks, vec![0u8; 4096]));
+            }
+            let mut next_level: Vec<(u32, u32)> = Vec::with_capacity(int_chunks.len());
+            for (idx, chunk) in int_chunks.iter().enumerate() {
+                let bid = node_ids[idx];
+                let node = &mut blocks[(bid - 1) as usize];
+                node[0..2].copy_from_slice(&0u16.to_be_bytes()); // internal
+                node[2..4].copy_from_slice(&(chunk.len() as u16).to_be_bytes());
+                let fwd = if idx + 1 < node_ids.len() { node_ids[idx + 1] } else { 0 };
+                let bwd = if idx > 0 { node_ids[idx - 1] } else { 0 };
+                node[4..8].copy_from_slice(&fwd.to_be_bytes());
+                node[8..12].copy_from_slice(&bwd.to_be_bytes());
+                for (i, (child_id, first_kid)) in chunk.iter().enumerate() {
+                    let off = 12 + i * 8;
+                    node[off..off + 4].copy_from_slice(&child_id.to_be_bytes());
+                    node[off + 4..off + 8].copy_from_slice(&first_kid.to_be_bytes());
+                }
+                next_level.push((bid, chunk[0].1));
+            }
+            level = next_level;
         }
-        bom_alloc_block(&mut blocks, root_node)
+
+        if level.len() == 1 {
+            level[0].0
+        } else {
+            let mut root_node = vec![0u8; 4096];
+            root_node[0..2].copy_from_slice(&0u16.to_be_bytes()); // internal
+            root_node[2..4].copy_from_slice(&(level.len() as u16).to_be_bytes());
+            for (i, (child_id, first_kid)) in level.iter().enumerate() {
+                let off = 12 + i * 8;
+                root_node[off..off + 4].copy_from_slice(&child_id.to_be_bytes());
+                root_node[off + 4..off + 8].copy_from_slice(&first_kid.to_be_bytes());
+            }
+            bom_alloc_block(&mut blocks, root_node)
+        }
     };
 
     // Populate BomInfo (block 1)
@@ -1146,10 +1260,11 @@ fn pack_pkg_impl(spec: &PackPkgSpec) -> Result<PackPkgResp, String> {
         &payload_gz,
     )?;
 
-    let tmp_unsigned = out_path.with_extension(format!("pkg.unsigned.{}.tmp", std::process::id()));
-    let _ = fs::remove_file(&tmp_unsigned);
-    fs::write(&tmp_unsigned, &raw_pkg)
-        .map_err(|e| format!("write '{}': {e}", tmp_unsigned.display()))?;
+    let mut tmp_unsigned = TempPathGuard::file(
+        out_path.with_extension(format!("pkg.unsigned.{}.tmp", next_tmp_suffix())),
+    );
+    fs::write(tmp_unsigned.path(), &raw_pkg)
+        .map_err(|e| format!("write '{}': {e}", tmp_unsigned.path().display()))?;
 
     let mut signed = false;
     let has_p12 = spec
@@ -1193,20 +1308,23 @@ fn pack_pkg_impl(spec: &PackPkgSpec) -> Result<PackPkgResp, String> {
         }
         settings.chain_apple_certificates();
         let _ = settings.set_time_stamp_url("http://timestamp.apple.com/ts01");
-        let tmp_signed = out_path.with_extension(format!("pkg.signed.{}.tmp", std::process::id()));
-        let _ = fs::remove_file(&tmp_signed);
+        let mut tmp_signed = TempPathGuard::file(
+            out_path.with_extension(format!("pkg.signed.{}.tmp", next_tmp_suffix())),
+        );
         let signer = UnifiedSigner::new(settings);
-        let sign_res = signer.sign_path(&tmp_unsigned, &tmp_signed);
-        let _ = fs::remove_file(&tmp_unsigned);
-        sign_res.map_err(|e| format!("UnifiedSigner sign .pkg failed: {e}"))?;
+        signer
+            .sign_path(tmp_unsigned.path(), tmp_signed.path())
+            .map_err(|e| format!("UnifiedSigner sign .pkg failed: {e}"))?;
         let _ = fs::remove_file(out_path);
-        fs::rename(&tmp_signed, out_path)
+        fs::rename(tmp_signed.path(), out_path)
             .map_err(|e| format!("rename signed pkg to '{out_str}': {e}"))?;
+        tmp_signed.disarm();
         signed = true;
     } else {
         let _ = fs::remove_file(out_path);
-        fs::rename(&tmp_unsigned, out_path)
+        fs::rename(tmp_unsigned.path(), out_path)
             .map_err(|e| format!("rename pkg to '{out_str}': {e}"))?;
+        tmp_unsigned.disarm();
     }
 
     Ok(PackPkgResp {
@@ -1324,6 +1442,45 @@ mod tests {
                 "hdiutil verify failed: {}",
                 String::from_utf8_lossy(&hv.stderr)
             );
+
+            // Verify mounted volume root actually contains Demo.app/Contents/MacOS/demo (not bare Contents/)
+            let mnt_dir = dir.join("dmg-mount");
+            fs::create_dir_all(&mnt_dir).unwrap();
+            struct MountGuard(PathBuf);
+            impl Drop for MountGuard {
+                fn drop(&mut self) {
+                    let _ = Command::new("/usr/bin/hdiutil")
+                        .args(["detach", self.0.to_str().unwrap(), "-force"])
+                        .output();
+                }
+            }
+            let ha = Command::new("/usr/bin/hdiutil")
+                .args([
+                    "attach",
+                    "-readonly",
+                    "-nobrowse",
+                    "-mountpoint",
+                    mnt_dir.to_str().unwrap(),
+                    dmg_p.to_str().unwrap(),
+                ])
+                .output()
+                .unwrap();
+            assert!(
+                ha.status.success(),
+                "hdiutil attach failed: {}",
+                String::from_utf8_lossy(&ha.stderr)
+            );
+            let _mg = MountGuard(mnt_dir.clone());
+            assert!(
+                mnt_dir.join("Demo.app/Contents/MacOS/demo").is_file(),
+                "mounted DMG missing Demo.app/Contents/MacOS/demo"
+            );
+            assert!(
+                !mnt_dir.join("Contents").exists(),
+                "mounted DMG must wrap Demo.app instead of exposing bare Contents/"
+            );
+            drop(_mg);
+
             let exp_dir = dir.join("pkg-expanded");
             let pe = Command::new("/usr/sbin/pkgutil")
                 .args([
@@ -1342,6 +1499,59 @@ mod tests {
                 .join("dev.opraying.rustpacktest.pkg/Payload/Demo.app/Contents/MacOS/demo")
                 .is_file());
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pack_dmg_rejects_symlinks_and_bom_sorts_multi_level_tree() {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("scratchpad")
+            .join("rust_unit_apple_pack_p1");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        #[cfg(unix)]
+        {
+            let sym_app = dir.join("Sym.app");
+            fs::create_dir_all(sym_app.join("Contents")).unwrap();
+            std::os::unix::fs::symlink("Missing", sym_app.join("Contents/Link")).unwrap();
+            let err = pack_dmg_impl(&PackDmgSpec {
+                source_dir: sym_app.to_string_lossy().into_owned(),
+                output: dir.join("Sym.dmg").to_string_lossy().into_owned(),
+                volume_name: "Sym".to_string(),
+            })
+            .unwrap_err();
+            assert!(err.contains("symlink") && err.contains("pkg"));
+        }
+
+        // Build >500 BOM entries in reverse alphabetical order and ensure B-Tree allocates without panic
+        let mut entries = vec![PkgEntry {
+            id: 1,
+            parent_id: 0,
+            name: ".".to_string(),
+            cpio_path: ".".to_string(),
+            mode: 0o040755,
+            mtime: 0,
+            kind: PkgEntryKind::Dir,
+        }];
+        for idx in (0..620u32).rev() {
+            entries.push(PkgEntry {
+                id: idx + 2,
+                parent_id: if idx < 300 { 1 } else { 2 },
+                name: format!("file_{idx:04}.txt"),
+                cpio_path: format!("./file_{idx:04}.txt"),
+                mode: 0o100644,
+                mtime: 0,
+                kind: PkgEntryKind::File(vec![1, 2, 3]),
+            });
+        }
+        let bom = build_bom(&entries, 1860);
+        assert!(bom.starts_with(b"BOMStore"));
 
         let _ = fs::remove_dir_all(&dir);
     }

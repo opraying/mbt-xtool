@@ -278,6 +278,81 @@ fn is_apple_nested_bundle_name(name : String) -> Bool {
 }
 
 ///|
+fn macos_env_non_empty(key : String) -> String? {
+  match @env.get_env_var(key) {
+    Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
+    _ => None
+  }
+}
+
+///|
+fn build_cross_apple_sign_fields(
+  target_path : String,
+  identity : String,
+  identifier~ : String? = None,
+  entitlements_plist~ : String? = None,
+  hardened_runtime~ : Bool = false,
+) -> Map[String, Json]? {
+  if identity == "-" || identity == "adhoc" {
+    let fields : Map[String, Json] = {
+      "path": Json::string(target_path),
+      "identity": Json::string("adhoc"),
+      "hardened_runtime": Json::boolean(hardened_runtime),
+    }
+    if identifier is Some(id) && !id.is_empty() {
+      fields["identifier"] = Json::string(id)
+    }
+    if entitlements_plist is Some(ep) && !ep.is_empty() {
+      fields["entitlements_path"] = Json::string(ep)
+    }
+    return Some(fields)
+  }
+  let can_use_macos_codesign = !is_windows_host() &&
+    identity != "p12" &&
+    identity != "pem" &&
+    (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false })
+  if can_use_macos_codesign {
+    return None
+  }
+  if macos_env_non_empty("MX_APPLE_P12") is Some(p12) {
+    let fields : Map[String, Json] = {
+      "path": Json::string(target_path),
+      "identity": Json::string("p12"),
+      "p12_path": Json::string(p12),
+      "hardened_runtime": Json::boolean(hardened_runtime),
+    }
+    if @env.get_env_var("MX_APPLE_P12_PASSWORD") is Some(pw) {
+      fields["p12_password"] = Json::string(pw)
+    }
+    if identifier is Some(id) && !id.is_empty() {
+      fields["identifier"] = Json::string(id)
+    }
+    if entitlements_plist is Some(ep) && !ep.is_empty() {
+      fields["entitlements_path"] = Json::string(ep)
+    }
+    return Some(fields)
+  }
+  if macos_env_non_empty("MX_APPLE_CERT_PEM") is Some(cpem) &&
+    macos_env_non_empty("MX_APPLE_KEY_PEM") is Some(kpem) {
+    let fields : Map[String, Json] = {
+      "path": Json::string(target_path),
+      "identity": Json::string("pem"),
+      "cert_pem_path": Json::string(cpem),
+      "key_pem_path": Json::string(kpem),
+      "hardened_runtime": Json::boolean(hardened_runtime),
+    }
+    if identifier is Some(id) && !id.is_empty() {
+      fields["identifier"] = Json::string(id)
+    }
+    if entitlements_plist is Some(ep) && !ep.is_empty() {
+      fields["entitlements_path"] = Json::string(ep)
+    }
+    return Some(fields)
+  }
+  None
+}
+
+///|
 fn sign_single_apple_item(
   item_path : String,
   identity : String,
@@ -290,6 +365,15 @@ fn sign_single_apple_item(
       "hardened_runtime": Json::boolean(hardened_runtime),
     })
     let _ = @CoreFfi.apple_sign(sub_spec.stringify()) catch { _ => "" }
+  } else if build_cross_apple_sign_fields(
+      item_path,
+      identity,
+      hardened_runtime~,
+    )
+    is Some(fields) {
+    let _ = @CoreFfi.apple_sign(Json::object(fields).stringify()) catch {
+      err => raise PackError("apple_sign '\{item_path}': \{err}")
+    }
   } else if !is_windows_host() &&
     (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
     let sub_args : Array[String] = [
@@ -374,21 +458,21 @@ pub fn sign_macos_bundle(
       0,
     )
   }
-  if identity == "-" || identity == "adhoc" {
-    let sign_fields : Map[String, Json] = {
-      "path": Json::string(app_dir),
-      "identity": Json::string("adhoc"),
-      "identifier": Json::string(bundle_id),
-      "hardened_runtime": Json::boolean(hardened_runtime),
-    }
-    if entitlements_plist is Some(ep) && !ep.is_empty() {
-      sign_fields["entitlements_path"] = Json::string(ep)
-    }
+  if build_cross_apple_sign_fields(
+      app_dir,
+      identity,
+      identifier=Some(bundle_id),
+      entitlements_plist~,
+      hardened_runtime~,
+    )
+    is Some(sign_fields) {
     let sign_spec = Json::object(sign_fields)
     let _ = @CoreFfi.apple_sign(sign_spec.stringify()) catch {
       err => raise PackError("apple_sign '\{app_dir}': \{err}")
     }
   } else if !is_windows_host() &&
+    identity != "p12" &&
+    identity != "pem" &&
     (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
     let cs_args : Array[String] = ["--force", "--timestamp", "--sign", identity]
     if hardened_runtime {
@@ -403,7 +487,7 @@ pub fn sign_macos_bundle(
     run_checked("/usr/bin/codesign", cs_args) |> ignore
   } else {
     raise PackError(
-      "macOS Keychain signing identity '\{identity}' requires a macOS host; pass ad-hoc identity '-' or use `mx sign --p12/--cert-pem`",
+      "macOS signing identity '\{identity}' requires a macOS Keychain host or MX_APPLE_P12 / MX_APPLE_CERT_PEM",
     )
   }
 }

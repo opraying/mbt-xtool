@@ -676,45 +676,83 @@ fn extract_cpio_stream<R: Read>(
 }
 
 /// Normalizes Xcode 27+ beta `.tbd` `arm64e.x1-*` target slices so LLVM `ld64.lld`
-/// can link against standard `arm64-ios` / `arm64-macos` slices without changing unrelated files.
+/// can link against standard Darwin slices across TBD v4 YAML (inline or multiline) and TBD v5 JSON.
 fn normalize_tbd_targets_bytes(raw: &[u8]) -> Option<String> {
     if raw.contains(&0) {
         return None;
     }
     let txt = std::str::from_utf8(raw).ok()?;
-    if !txt.contains("arm64e.x1") {
+    if !txt.contains("arm64e.x1-") {
         return None;
     }
-    let replaced = txt
-        .replace("arm64e.x1-ios", "arm64-ios")
-        .replace("arm64e.x1-macos", "arm64-macos");
+
+    // Handle TBD v5 JSON (`{ "tapi_tbd_version": 5, "main_library": { "target_info": [ ... ] } }`)
+    if txt.trim_start().starts_with('{') {
+        let replaced = txt.replace("arm64e.x1-", "arm64-");
+        if let Ok(mut json_val) = serde_json::from_str::<serde_json::Value>(&replaced) {
+            fn dedup_target_arrays(v: &mut serde_json::Value) {
+                match v {
+                    serde_json::Value::Array(arr) => {
+                        let all_strings = !arr.is_empty() && arr.iter().all(|x| x.is_string());
+                        if all_strings {
+                            let mut seen = Vec::with_capacity(arr.len());
+                            for item in arr.drain(..) {
+                                if !seen.contains(&item) {
+                                    seen.push(item);
+                                }
+                            }
+                            *arr = seen;
+                        } else {
+                            for item in arr.iter_mut() {
+                                dedup_target_arrays(item);
+                            }
+                        }
+                    }
+                    serde_json::Value::Object(map) => {
+                        for (_, val) in map.iter_mut() {
+                            dedup_target_arrays(val);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            dedup_target_arrays(&mut json_val);
+            if let Ok(serialized) = serde_json::to_string_pretty(&json_val) {
+                if serialized != txt {
+                    return Some(serialized);
+                }
+            }
+        }
+        return if replaced != txt { Some(replaced) } else { None };
+    }
+
+    // YAML TBD (v1..v4): replace all `arm64e.x1-<platform>` with `arm64-<platform>`
+    let replaced = txt.replace("arm64e.x1-", "arm64-");
     let mut out = String::with_capacity(replaced.len() + 64);
+    let mut in_dash_targets = false;
+    let mut dash_indent: usize = 0;
+    let mut seen_dash: Vec<String> = Vec::new();
+    let mut in_bracket_targets = false;
+
     for segment in replaced.split_inclusive('\n') {
-        if segment.contains("targets:") {
+        let trimmed = segment.trim_start();
+        let indent = segment.len() - trimmed.len();
+
+        // Single-line `targets: [ a, b ]`
+        if trimmed.starts_with("targets:") || trimmed.starts_with("- targets:") {
+            in_bracket_targets = false;
+            in_dash_targets = false;
+            seen_dash.clear();
             if let (Some(open), Some(close)) = (segment.find('['), segment.rfind(']')) {
                 if close > open {
                     let pre = &segment[..=open];
                     let mid = &segment[open + 1..close];
                     let post = &segment[close..];
-                    let mut tokens: Vec<String> = mid
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    if tokens.iter().any(|t| t == "arm64e-ios")
-                        && !tokens.iter().any(|t| t == "arm64-ios")
-                    {
-                        tokens.insert(0, "arm64-ios".to_string());
-                    }
-                    if tokens.iter().any(|t| t == "arm64e-macos")
-                        && !tokens.iter().any(|t| t == "arm64-macos")
-                    {
-                        tokens.insert(0, "arm64-macos".to_string());
-                    }
-                    let mut dedup: Vec<String> = Vec::with_capacity(tokens.len());
-                    for t in tokens {
-                        if !dedup.contains(&t) {
-                            dedup.push(t);
+                    let mut dedup: Vec<String> = Vec::new();
+                    for tok in mid.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                        let ts = tok.to_string();
+                        if !dedup.contains(&ts) {
+                            dedup.push(ts);
                         }
                     }
                     out.push_str(pre);
@@ -724,10 +762,55 @@ fn normalize_tbd_targets_bytes(raw: &[u8]) -> Option<String> {
                     out.push_str(post);
                     continue;
                 }
+            } else if trimmed.trim_end().ends_with('[') {
+                in_bracket_targets = true;
+                seen_dash.clear();
+            } else if trimmed
+                .trim_end()
+                .strip_prefix("targets:")
+                .or_else(|| trimmed.trim_end().strip_prefix("- targets:"))
+                .map(|r| r.trim().is_empty())
+                .unwrap_or(false)
+            {
+                in_dash_targets = true;
+                dash_indent = indent;
+                seen_dash.clear();
+            }
+            out.push_str(segment);
+            continue;
+        }
+
+        if in_dash_targets {
+            if trimmed.starts_with('-') && indent >= dash_indent {
+                let item = trimmed[1..].trim().to_string();
+                if seen_dash.contains(&item) {
+                    continue;
+                }
+                seen_dash.push(item);
+            } else if !trimmed.trim().is_empty() {
+                in_dash_targets = false;
+                seen_dash.clear();
             }
         }
+
+        if in_bracket_targets {
+            if trimmed.contains(']') {
+                in_bracket_targets = false;
+                seen_dash.clear();
+            } else {
+                let item = trimmed.trim().trim_end_matches(',').trim().to_string();
+                if !item.is_empty() {
+                    if seen_dash.contains(&item) {
+                        continue;
+                    }
+                    seen_dash.push(item);
+                }
+            }
+        }
+
         out.push_str(segment);
     }
+
     if out != txt {
         Some(out)
     } else {
@@ -982,11 +1065,26 @@ mod tests {
 
     #[test]
     fn normalize_tbd_replaces_arm64e_x1_for_lld() {
-        let input = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64e-ios, arm64e.x1-ios ]\nreexported-libraries:\n  - targets:         [ arm64e-macos, arm64e.x1-macos ]\n";
+        let input = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64e-ios, arm64e.x1-ios ]\nreexported-libraries:\n  - targets:         [ arm64-macos, arm64e-macos, arm64e.x1-macos, arm64-maccatalyst, arm64e.x1-maccatalyst ]\n";
         let normalized = normalize_tbd_targets_bytes(input.as_bytes()).expect("should normalize");
         assert!(normalized.contains("[ arm64e-ios, arm64-ios ]"));
-        assert!(normalized.contains("[ arm64e-macos, arm64-macos ]"));
+        assert!(normalized.contains("arm64-macos, arm64e-macos, arm64-maccatalyst ]"));
         assert!(!normalized.contains("arm64e.x1"));
+
+        // Multiline YAML targets list
+        let multiline = "--- !tapi-tbd\ntbd-version: 4\ntargets:\n  - arm64-tvos\n  - arm64e.x1-tvos\n  - arm64e.x1-watchos\n";
+        let norm_multi =
+            normalize_tbd_targets_bytes(multiline.as_bytes()).expect("should normalize multiline");
+        assert_eq!(norm_multi.matches("- arm64-tvos").count(), 1);
+        assert!(norm_multi.contains("- arm64-watchos"));
+        assert!(!norm_multi.contains("arm64e.x1"));
+
+        // TBD v5 JSON
+        let tbd_v5 = r#"{"tapi_tbd_version":5,"main_library":{"target_info":[{"target":"arm64-ios"},{"target":"arm64e.x1-ios"}],"targets":["arm64-ios","arm64e.x1-ios","arm64e.x1-maccatalyst"]}}"#;
+        let norm_v5 =
+            normalize_tbd_targets_bytes(tbd_v5.as_bytes()).expect("should normalize TBD v5 JSON");
+        assert!(!norm_v5.contains("arm64e.x1"));
+        assert!(norm_v5.contains("arm64-maccatalyst"));
 
         let normal = "--- !tapi-tbd\ntargets: [ arm64-macos, arm64e-macos ]\n";
         assert!(normalize_tbd_targets_bytes(normal.as_bytes()).is_none());

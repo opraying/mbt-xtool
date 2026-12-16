@@ -747,22 +747,20 @@ test "parse_manifest handles mx.jsonc with $schema, comments, trailing commas, n
 
 ///|
 test "jsonc parser reports unknown keys and unterminated block comments cleanly" {
-  let unknown_res : Result[@Manifest.AppManifest, Error] = try {
-    Ok(
-      @Manifest.parse_manifest(
-        (
-          #|{
-          #|  "schema_version": 1,
-          #|  "app": {
-          #|    "name": "Demo",
-          #|    "id": "com.opraying.demo",
-          #|    "verson": "0.1.0"
-          #|  }
-          #|}
-        ),
+  let unknown_res : Result[@Manifest.AppManifest, Error] = Ok(
+    @Manifest.parse_manifest(
+      (
+        #|{
+        #|  "schema_version": 1,
+        #|  "app": {
+        #|    "name": "Demo",
+        #|    "id": "com.opraying.demo",
+        #|    "verson": "0.1.0"
+        #|  }
+        #|}
       ),
-    )
-  } catch {
+    ),
+  ) catch {
     e => Err(e)
   }
   match unknown_res {
@@ -770,17 +768,74 @@ test "jsonc parser reports unknown keys and unterminated block comments cleanly"
     Ok(_) => fail("expected unknown key error")
   }
 
-  let unterminated_res : Result[@Manifest.AppManifest, Error] = try {
-    Ok(
-      @Manifest.parse_manifest(
-        "/* unclosed comment { \"schema_version\": 1 }",
-      ),
-    )
-  } catch {
+  let unterminated_res : Result[@Manifest.AppManifest, Error] = Ok(
+    @Manifest.parse_manifest("/* unclosed comment { \"schema_version\": 1 }"),
+  ) catch {
     e => Err(e)
   }
   match unterminated_res {
     Err(err) => assert_true("\{err}".contains("Unterminated block comment"))
     Ok(_) => fail("expected unterminated block comment error")
+  }
+
+  let dup_res : Result[@Manifest.AppManifest, Error] = Ok(
+    @Manifest.parse_manifest(
+      (
+        #|{
+        #|  "schema_version": 1,
+        #|  "app": {
+        #|    "name": "Demo",
+        #|    "id": "com.opraying.demo",
+        #|    "id": "com.opraying.dup"
+        #|  }
+        #|}
+      ),
+    ),
+  ) catch {
+    e => Err(e)
+  }
+  match dup_res {
+    Err(err) => assert_true("\{err}".contains("Duplicate key 'id'"))
+    Ok(_) => fail("expected duplicate key error")
+  }
+
+  let plist_num_m = @Manifest.parse_manifest(
+    (
+      #|{
+      #|  "schema_version": 1,
+      #|  "app": { "name": "NumDemo", "id": "com.opraying.numdemo" },
+      #|  "apple": {
+      #|    "macos": {
+      #|      "info_plist": {
+      #|        "Ratio": 1.5,
+      #|        "BigNum": 5000000000
+      #|      }
+      #|    }
+      #|  }
+      #|}
+    ),
+  )
+  let plist_dict = @Manifest.toml_table_to_plist_dict(
+    plist_num_m.apple.macos.info_plist,
+  )
+  assert_eq(plist_dict.get("Ratio"), Some(@Plist.PReal("1.5")))
+  assert_eq(plist_dict.get("BigNum"), Some(@Plist.PInt(5000000000L)))
+
+  let bad_win_res : Result[@Manifest.AppManifest, Error] = Ok(
+    @Manifest.parse_manifest(
+      (
+        #|{
+        #|  "schema_version": 1,
+        #|  "app": { "name": "BadWin", "id": "com.opraying.badwin" },
+        #|  "windows": { "ui_backend": "bogus" }
+        #|}
+      ),
+    ),
+  ) catch {
+    e => Err(e)
+  }
+  match bad_win_res {
+    Err(err) => assert_true("\{err}".contains("windows.ui_backend"))
+    Ok(_) => fail("expected windows.ui_backend validation error")
   }
 }

@@ -778,11 +778,9 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
         "css",
         about="Bundle (@import), lower, and minify CSS with embedded Lightning CSS",
         flags=[
-          @argparse.FlagArg(
-            "minify",
-            about="Minify CSS output (default)",
-            conflicts_with=["no-minify"],
-          ),
+          @argparse.FlagArg("minify", about="Minify CSS output (default)", conflicts_with=[
+            "no-minify",
+          ]),
           @argparse.FlagArg(
             "no-minify",
             about="Preserve whitespace and skip minification",
@@ -793,11 +791,9 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
             about="Resolve and inline @import stylesheets (default)",
             conflicts_with=["no-bundle"],
           ),
-          @argparse.FlagArg(
-            "no-bundle",
-            about="Disable @import bundling",
-            conflicts_with=["bundle"],
-          ),
+          @argparse.FlagArg("no-bundle", about="Disable @import bundling", conflicts_with=[
+            "bundle",
+          ]),
           @argparse.FlagArg(
             "sourcemap",
             about="Write .css.map alongside -o/--out (or return inline in --json)",

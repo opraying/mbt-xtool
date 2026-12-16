@@ -267,7 +267,7 @@ pub fn build_shim_manifest(
       if plan.release && !plan.project_dir.is_empty() {
         compile_flags.push("-ffile-prefix-map=\{plan.project_dir}=.")
       }
-      let link_flags : Array[String] = if ar_bin != "/usr/bin/ar" {
+      let link_flags : Array[String] = if !is_system_apple_clang(cc_bin) {
         let sdk_ver = read_apple_sdk_version(sdk_or_ndk_path)
         if !sdk_ver.is_empty() {
           ["-fuse-ld=lld", "-Wl,-platform_version,macos,\{min_os},\{sdk_ver}"]
@@ -327,7 +327,7 @@ pub fn build_shim_manifest(
         compile_flags.push("-isystem")
         compile_flags.push(compat_header_path)
       }
-      let link_flags : Array[String] = if ar_bin != "/usr/bin/ar" {
+      let link_flags : Array[String] = if !is_system_apple_clang(cc_bin) {
         let sdk_ver = read_apple_sdk_version(sdk_or_ndk_path)
         let plat_name = if plan.target == IosArm64 {
           "ios"
@@ -1263,7 +1263,7 @@ pub async fn execute_build(
         join_path(plan.project_dir, plan.entry_pkg)
       }
       if (@fs.exists(direct_path) catch { _ => false }) &&
-        ((@fs.kind(direct_path) catch { _ => Unknown }) is Regular) {
+        (@fs.kind(direct_path) catch { _ => Unknown }) is Regular {
         return {
           ok: true,
           target: plan.target,
@@ -1366,6 +1366,14 @@ pub async fn execute_build(
           "failed to discover macOS clang/SDK (set DARWIN_SYSROOT or install Xcode CommandLineTools)",
         )
       }
+      if !is_system_apple_clang(cc) && discover_llvm_bin("llvm-ar") is None {
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to discover llvm-ar for cross-host Darwin build (install LLVM or set DEV_LLVM_BIN)",
+        )
+      }
       extra_env["OBJC2_TARGET"] = "macos"
       extra_env["OBJC2_SDKROOT"] = sdk
       (cc, discover_apple_ar(cc), sdk, "")
@@ -1377,6 +1385,14 @@ pub async fn execute_build(
           target_dir,
           2,
           "failed to discover iphoneos clang/SDK (run `sdk extract-xcode` or install Xcode)",
+        )
+      }
+      if !is_system_apple_clang(cc) && discover_llvm_bin("llvm-ar") is None {
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to discover llvm-ar for cross-host Darwin build (install LLVM or set DEV_LLVM_BIN)",
         )
       }
       extra_env["OBJC2_TARGET"] = "ios"
@@ -1391,6 +1407,14 @@ pub async fn execute_build(
           target_dir,
           2,
           "failed to discover iphonesimulator clang/SDK (run `sdk extract-xcode` or install Xcode)",
+        )
+      }
+      if !is_system_apple_clang(cc) && discover_llvm_bin("llvm-ar") is None {
+        return failed_result(
+          plan.target,
+          target_dir,
+          2,
+          "failed to discover llvm-ar for cross-host Darwin build (install LLVM or set DEV_LLVM_BIN)",
         )
       }
       extra_env["OBJC2_TARGET"] = "ios-sim"

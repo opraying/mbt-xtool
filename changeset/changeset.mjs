@@ -199,29 +199,61 @@ function updateMxJsoncVersion(raw, mxPath, newVersion) {
   const lines = raw.split(/\r?\n/);
   let depth = 0;
   let inApp = false;
+  let inBlockComment = false;
   let replaced = false;
   const out = lines.map((line) => {
     if (replaced) return line;
-    const cleanLine = line.replace(/\/\/.*$/, "");
-    if (!inApp && depth === 1 && /^\s*"app"\s*:\s*\{/.test(cleanLine)) {
+    let clean = "";
+    let inStr = false;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (inBlockComment) {
+        if (ch === "*" && line[i + 1] === "/") {
+          inBlockComment = false;
+          i++;
+        }
+        continue;
+      }
+      if (inStr) {
+        clean += ch;
+        if (ch === "\\" && i + 1 < line.length) {
+          clean += line[++i];
+        } else if (ch === '"') {
+          inStr = false;
+        }
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        clean += ch;
+      } else if (ch === "/" && line[i + 1] === "/") {
+        break;
+      } else if (ch === "/" && line[i + 1] === "*") {
+        inBlockComment = true;
+        i++;
+      } else {
+        clean += ch;
+      }
+    }
+    if (!inApp && depth === 1 && /^\s*"app"\s*:\s*\{/.test(clean)) {
       inApp = true;
     }
-    if (inApp && depth === 2) {
+    if (inApp && depth === 2 && /^\s*"version"\s*:\s*"[^"]*"/.test(clean)) {
       const m = line.match(/^(\s*"version"\s*:\s*")([^"]*)(".*)$/);
       if (m) {
         replaced = true;
         return `${m[1]}${newVersion}${m[3]}`;
       }
     }
-    let inStr = false;
-    for (let i = 0; i < cleanLine.length; i++) {
-      const ch = cleanLine[i];
-      if (inStr) {
-        if (ch === "\\") i++;
-        else if (ch === '"') inStr = false;
+    let inStrDepth = false;
+    for (let i = 0; i < clean.length; i++) {
+      const ch = clean[i];
+      if (inStrDepth) {
+        if (ch === "\\" && i + 1 < clean.length) i++;
+        else if (ch === '"') inStrDepth = false;
         continue;
       }
-      if (ch === '"') inStr = true;
+      if (ch === '"') inStrDepth = true;
       else if (ch === "{") depth++;
       else if (ch === "}") {
         depth--;

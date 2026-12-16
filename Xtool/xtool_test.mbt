@@ -578,7 +578,9 @@ test "inspect_artifact inspects windows zip PE manifest and detects missing XAML
             "src_path": Json::string(ok_exe),
           }),
           Json::object({
-            "archive_path": Json::string("Studio/Microsoft.WindowsAppRuntime.dll"),
+            "archive_path": Json::string(
+              "Studio/Microsoft.WindowsAppRuntime.dll",
+            ),
             "src_path": Json::string(rt_dll),
           }),
           Json::object({
@@ -603,7 +605,10 @@ test "inspect_artifact inspects windows zip PE manifest and detects missing XAML
   overflow_pe_arr[62] = b'\xff'
   overflow_pe_arr[63] = b'\x7f'
   let overflow_pe_path = "\{base}/bad-lfanew.exe"
-  @CoreFfi.fs_write_bytes(overflow_pe_path, Bytes::from_array(overflow_pe_arr[:]))
+  @CoreFfi.fs_write_bytes(
+    overflow_pe_path,
+    Bytes::from_array(overflow_pe_arr[:]),
+  )
   let overflow_err = try {
     let _ = @Xtool.inspect_artifact(overflow_pe_path)
     false
@@ -740,8 +745,7 @@ test "inspect_artifact inspects windows zip PE manifest and detects missing XAML
   let info_plist_file = "\{base}/Info.plist"
   let demo_bin_file = "\{base}/Demo"
   @CoreFfi.fs_write_text(
-    info_plist_file,
-    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.demo</string><key>CFBundleExecutable</key><string>Demo</string><key>CFBundleShortVersionString</key><string>1.2.3</string><key>MinimumOSVersion</key><string>17.0</string></dict></plist>",
+    info_plist_file, "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.demo</string><key>CFBundleExecutable</key><string>Demo</string><key>CFBundleShortVersionString</key><string>1.2.3</string><key>MinimumOSVersion</key><string>17.0</string></dict></plist>",
   )
   @CoreFfi.fs_write_bytes(demo_bin_file, b"\xcf\xfa\xed\xfeDEMO")
   let ok_ipa_path = "\{base}/demo.ipa"
@@ -766,7 +770,9 @@ test "inspect_artifact inspects windows zip PE manifest and detects missing XAML
   let ok_ipa_rep = @Xtool.inspect_artifact(ok_ipa_path)
   assert_eq(ok_ipa_rep.kind, "ipa")
   assert_true(ok_ipa_rep.ok)
-  assert_true(ok_ipa_rep.to_text().contains("CFBundleIdentifier: com.example.demo"))
+  assert_true(
+    ok_ipa_rep.to_text().contains("CFBundleIdentifier: com.example.demo"),
+  )
   assert_true(ok_ipa_rep.to_text().contains("executable: Demo"))
 
   let bad_ipa_path = "\{base}/missing-bin.ipa"

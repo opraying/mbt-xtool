@@ -272,19 +272,11 @@ extern "C" fn c_xtool_macho_lipo(
 
 ///|
 #borrow(buf)
-extern "C" fn c_xtool_pack_dmg(
-  buf : Bytes,
-  off : Int32,
-  len : Int32,
-) -> Bytes = "mbt_xtool_pack_dmg"
+extern "C" fn c_xtool_pack_dmg(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_pack_dmg"
 
 ///|
 #borrow(buf)
-extern "C" fn c_xtool_pack_pkg(
-  buf : Bytes,
-  off : Int32,
-  len : Int32,
-) -> Bytes = "mbt_xtool_pack_pkg"
+extern "C" fn c_xtool_pack_pkg(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_pack_pkg"
 
 ///|
 #borrow(buf)

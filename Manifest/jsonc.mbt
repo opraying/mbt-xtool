@@ -111,22 +111,201 @@ pub fn strip_jsonc(raw : String) -> String raise ManifestError {
 }
 
 ///|
+fn parse_json_hex4(chars : Array[Char], pos : Int32) -> Int32? {
+  if pos + 4 > chars.length() {
+    return None
+  }
+  let mut val = 0
+  for k in 0..<4 {
+    let ch = chars[pos + k]
+    let d = if ch >= '0' && ch <= '9' {
+      ch.to_int() - '0'.to_int()
+    } else if ch >= 'a' && ch <= 'f' {
+      ch.to_int() - 'a'.to_int() + 10
+    } else if ch >= 'A' && ch <= 'F' {
+      ch.to_int() - 'A'.to_int() + 10
+    } else {
+      return None
+    }
+    val = val * 16 + d
+  }
+  Some(val)
+}
+
+///|
+fn read_json_string_for_dup_check(
+  chars : Array[Char],
+  start : Int32,
+) -> (String, Int32) raise ManifestError {
+  let sb = StringBuilder()
+  let n = chars.length()
+  let mut i = start + 1
+  while i < n {
+    let ch = chars[i]
+    if ch == '"' {
+      return (sb.to_string(), i + 1)
+    }
+    if ch == '\\' {
+      if i + 1 >= n {
+        break
+      }
+      let esc = chars[i + 1]
+      match esc {
+        '"' => {
+          sb.write_char('"')
+          i = i + 2
+        }
+        '\\' => {
+          sb.write_char('\\')
+          i = i + 2
+        }
+        '/' => {
+          sb.write_char('/')
+          i = i + 2
+        }
+        'b' => {
+          sb.write_char('\u{0008}')
+          i = i + 2
+        }
+        'f' => {
+          sb.write_char('\u{000C}')
+          i = i + 2
+        }
+        'n' => {
+          sb.write_char('\n')
+          i = i + 2
+        }
+        'r' => {
+          sb.write_char('\r')
+          i = i + 2
+        }
+        't' => {
+          sb.write_char('\t')
+          i = i + 2
+        }
+        'u' =>
+          match parse_json_hex4(chars, i + 2) {
+            Some(cp) => {
+              sb.write_char(Int32::unsafe_to_char(cp))
+              i = i + 6
+            }
+            None => {
+              sb.write_char('u')
+              i = i + 2
+            }
+          }
+        other => {
+          sb.write_char(other)
+          i = i + 2
+        }
+      }
+    } else {
+      sb.write_char(ch)
+      i = i + 1
+    }
+  }
+  raise ManifestError("Unterminated string literal in mx.jsonc")
+}
+
+///|
+fn check_json_duplicate_keys(clean : String) -> Unit raise ManifestError {
+  let chars : Array[Char] = []
+  for ch in clean {
+    chars.push(ch)
+  }
+  // state kind: 0 = array, 1 = obj expect key, 2 = obj after key, 3 = obj after ':', 4 = obj after value
+  let kinds : Array[Int32] = []
+  let seen : Array[Map[String, Bool]] = []
+  let n = chars.length()
+  let mut i = 0
+  while i < n {
+    let ch = chars[i]
+    if is_json_whitespace(ch) {
+      i = i + 1
+      continue
+    }
+    if ch == '{' {
+      kinds.push(1)
+      seen.push(Map([]))
+      i = i + 1
+    } else if ch == '[' {
+      kinds.push(0)
+      seen.push(Map([]))
+      i = i + 1
+    } else if ch == '}' || ch == ']' {
+      if !kinds.is_empty() {
+        let _ = kinds.pop()
+        let _ = seen.pop()
+      }
+      if !kinds.is_empty() && kinds[kinds.length() - 1] == 3 {
+        kinds[kinds.length() - 1] = 4
+      }
+      i = i + 1
+    } else if ch == ':' {
+      if !kinds.is_empty() && kinds[kinds.length() - 1] == 2 {
+        kinds[kinds.length() - 1] = 3
+      }
+      i = i + 1
+    } else if ch == ',' {
+      if !kinds.is_empty() && kinds[kinds.length() - 1] == 4 {
+        kinds[kinds.length() - 1] = 1
+      }
+      i = i + 1
+    } else if ch == '"' {
+      let (s, next_i) = read_json_string_for_dup_check(chars, i)
+      i = next_i
+      if !kinds.is_empty() {
+        let top = kinds.length() - 1
+        if kinds[top] == 1 {
+          if seen[top].contains(s) {
+            raise ManifestError("Duplicate key '\{s}' in mx.jsonc")
+          }
+          seen[top][s] = true
+          kinds[top] = 2
+        } else if kinds[top] == 3 {
+          kinds[top] = 4
+        }
+      }
+    } else {
+      while i < n &&
+            !is_json_whitespace(chars[i]) &&
+            chars[i] != ',' &&
+            chars[i] != '}' &&
+            chars[i] != ']' &&
+            chars[i] != ':' &&
+            chars[i] != '{' &&
+            chars[i] != '[' &&
+            chars[i] != '"' {
+        i = i + 1
+      }
+      if !kinds.is_empty() && kinds[kinds.length() - 1] == 3 {
+        kinds[kinds.length() - 1] = 4
+      }
+    }
+  }
+}
+
+///|
 fn json_to_toml_value(j : Json) -> TomlValue raise ManifestError {
   match j {
     String(s) => TStr(s)
     True => TBool(true)
     False => TBool(false)
     Number(num, ..) => {
-      if num.is_nan() ||
-        num.is_inf() ||
-        num.floor() != num ||
-        num < -2147483648.0 ||
-        num > 2147483647.0 {
-        raise ManifestError(
-          "Expected 32-bit integer in mx.jsonc, got number \{num}",
-        )
+      if num.is_nan() || num.is_inf() {
+        raise ManifestError("Expected finite number in mx.jsonc, got \{num}")
       }
-      TInt(num.to_int())
+      if num.floor() == num {
+        if num >= -2147483648.0 && num <= 2147483647.0 {
+          TInt(num.to_int())
+        } else if num >= -9223372036854775808.0 && num <= 9223372036854774784.0 {
+          TInt64(num.to_int64())
+        } else {
+          TFloat(num)
+        }
+      } else {
+        TFloat(num)
+      }
     }
     Array(items) => {
       let out : Array[TomlValue] = []
@@ -150,6 +329,7 @@ fn json_to_toml_value(j : Json) -> TomlValue raise ManifestError {
 /// Parses a JSONC manifest string into the shared manifest table representation.
 pub fn parse_jsonc(src : String) -> Map[String, TomlValue] raise ManifestError {
   let clean = strip_jsonc(src)
+  check_json_duplicate_keys(clean)
   let parsed = @json.parse(clean) catch {
     err => raise ManifestError("Invalid JSONC manifest: \{err}")
   }

@@ -383,21 +383,21 @@ pub fn pack_ios_app(spec : IosPackSpec) -> PackOutput raise PackError {
         0,
       )
     }
-    if identity == "-" || identity == "adhoc" {
-      let sign_fields : Map[String, Json] = {
-        "path": Json::string(app_dir),
-        "identity": Json::string("adhoc"),
-        "identifier": Json::string(spec.bundle_id),
-        "hardened_runtime": Json::boolean(spec.hardened_runtime),
-      }
-      if spec.entitlements_plist is Some(ep) && !ep.is_empty() {
-        sign_fields["entitlements_path"] = Json::string(ep)
-      }
+    if build_cross_apple_sign_fields(
+        app_dir,
+        identity,
+        identifier=Some(spec.bundle_id),
+        entitlements_plist=spec.entitlements_plist,
+        hardened_runtime=spec.hardened_runtime,
+      )
+      is Some(sign_fields) {
       let sign_spec = Json::object(sign_fields)
       let _ = @CoreFfi.apple_sign(sign_spec.stringify()) catch {
         err => raise PackError("apple_sign '\{app_dir}': \{err}")
       }
     } else if !is_windows_host() &&
+      identity != "p12" &&
+      identity != "pem" &&
       (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
       let cs_args : Array[String] = [
         "--force", "--timestamp", "--sign", identity,
@@ -414,7 +414,7 @@ pub fn pack_ios_app(spec : IosPackSpec) -> PackOutput raise PackError {
       run_checked("/usr/bin/codesign", cs_args) |> ignore
     } else {
       raise PackError(
-        "iOS Keychain signing identity '\{identity}' requires a macOS host; pass ad-hoc identity '-' or use `mx sign --p12/--cert-pem`",
+        "iOS signing identity '\{identity}' requires a macOS Keychain host or MX_APPLE_P12 / MX_APPLE_CERT_PEM",
       )
     }
   }

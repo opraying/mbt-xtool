@@ -163,7 +163,13 @@ fn inspect_pe_bytes(path : String, raw : Bytes) -> InspectReport {
   let n = raw.length()
   let lfanew = read_u32_le_inspect(raw, 60)
   if lfanew < 64 || lfanew > n - 24 {
-    return { path, kind: "pe", ok: false, fields: [], warnings: ["Invalid PE header offset"], }
+    return {
+      path,
+      kind: "pe",
+      ok: false,
+      fields: [],
+      warnings: ["Invalid PE header offset"],
+    }
   }
   let coff = lfanew + 4
   let machine = read_u16_le_inspect(raw, coff)
@@ -228,7 +234,11 @@ fn inspect_pe_bytes(path : String, raw : Bytes) -> InspectReport {
           (vsize > 0 && rsrc_rva.to_int64() - va.to_int64() < vsize.to_int64())
         )
       if rva_matches || name.has_prefix(".rsrc") {
-        let delta64 = if rva_matches { rsrc_rva.to_int64() - va.to_int64() } else { 0L }
+        let delta64 = if rva_matches {
+          rsrc_rva.to_int64() - va.to_int64()
+        } else {
+          0L
+        }
         let start64 = rptr.to_int64() + delta64
         if rptr >= 0 && start64 >= 0L && start64 < n.to_int64() {
           rsrc_ptr = start64.to_int()
@@ -414,7 +424,9 @@ fn inspect_zip_archive(
     }
   }
   if app_exe_idx >= 0 {
-    let exe_bytes = read_zip_entry_bytes(raw, directory, app_exe_idx, app_exe_rel)
+    let exe_bytes = read_zip_entry_bytes(
+      raw, directory, app_exe_idx, app_exe_rel,
+    )
     if is_pe_bytes(exe_bytes) {
       let pe = inspect_pe_bytes(app_exe_rel, exe_bytes)
       for kv in pe.fields {
@@ -623,7 +635,7 @@ fn inspect_targz_archive(path : String) -> InspectReport raise XtoolError {
     }
     let typeflag = tar_bytes[off_i + 156]
     let payload_off = off + 512L
-    let padded = ((size64 + 511L) / 512L) * 512L
+    let padded = (size64 + 511L) / 512L * 512L
     if padded < 0L || padded > total - payload_off {
       // Truncated tar payload or huge header; advance safely out of loop.
       let next_off = payload_off + padded
@@ -638,14 +650,22 @@ fn inspect_targz_archive(path : String) -> InspectReport raise XtoolError {
       break
     }
     if typeflag == b'L' {
-      if size64 > 0L && size64 <= 16L * 1024L * 1024L && size64 <= total - payload_off {
-        pending_long_name = tar_read_cstr(tar_bytes, payload_off.to_int(), size64.to_int())
+      if size64 > 0L &&
+        size64 <= 16L * 1024L * 1024L &&
+        size64 <= total - payload_off {
+        pending_long_name = tar_read_cstr(
+          tar_bytes,
+          payload_off.to_int(),
+          size64.to_int(),
+        )
       }
       off = next_off
       continue
     }
     if typeflag == b'x' {
-      if size64 > 0L && size64 <= 16L * 1024L * 1024L && size64 <= total - payload_off {
+      if size64 > 0L &&
+        size64 <= 16L * 1024L * 1024L &&
+        size64 <= total - payload_off {
         let p = parse_pax_path(tar_bytes, payload_off.to_int(), size64.to_int())
         if !p.is_empty() {
           pending_pax_path = p
@@ -860,7 +880,9 @@ fn read_apk_manifest_and_arsc(
 fn inspect_apk_file(path : String) -> InspectReport raise XtoolError {
   let (axml_bytes, arsc_bytes, abis) = read_apk_manifest_and_arsc(path)
   if axml_bytes.is_empty() {
-    raise XtoolError("read AndroidManifest.xml from APK '\{path}': missing entry")
+    raise XtoolError(
+      "read AndroidManifest.xml from APK '\{path}': missing entry",
+    )
   }
   let sum = @Axml.inspect_android_manifest(axml_bytes, arsc_bytes~) catch {
     err => raise XtoolError("decode binary AndroidManifest.xml: \{err}")
@@ -1235,7 +1257,9 @@ fn inspect_rpm_archive(
   }
   let warnings : Array[String] = []
   if !has_sig_header {
-    warnings.push("RPM is missing signature header magic (0x8eade801 at offset 96)")
+    warnings.push(
+      "RPM is missing signature header magic (0x8eade801 at offset 96)",
+    )
   }
   let fields : Array[(String, String)] = [
     ("rpm_version", "\{major}.\{minor}"),
@@ -1279,11 +1303,15 @@ fn inspect_appimage_file(
     i += 1
   }
   if !has_elf && sqfs_off < 0 {
-    raise XtoolError("Invalid .AppImage header (no ELF or SquashFS magic): '\{path}'")
+    raise XtoolError(
+      "Invalid .AppImage header (no ELF or SquashFS magic): '\{path}'",
+    )
   }
   let warnings : Array[String] = []
   if sqfs_off < 0 {
-    warnings.push("AppImage ELF runtime has no embedded SquashFS (hsqs) filesystem")
+    warnings.push(
+      "AppImage ELF runtime has no embedded SquashFS (hsqs) filesystem",
+    )
   }
   let fields : Array[(String, String)] = [
     ("has_elf_runtime", if has_elf { "true" } else { "false" }),
@@ -1299,7 +1327,9 @@ fn inspect_dmg_file(
   raw : Bytes,
 ) -> InspectReport raise XtoolError {
   if raw.length() < 512 {
-    raise XtoolError("Invalid .dmg UDIF koly trailer (file < 512 bytes): '\{path}'")
+    raise XtoolError(
+      "Invalid .dmg UDIF koly trailer (file < 512 bytes): '\{path}'",
+    )
   }
   let t = raw.length() - 512
   if raw[t] != b'k' ||
@@ -1380,7 +1410,12 @@ fn inspect_ipa_file(path : String) -> InspectReport raise XtoolError {
       break
     }
   }
-  let plist_bytes = read_zip_entry_bytes(raw, directory, info_idx, "\{app_prefix}Info.plist")
+  let plist_bytes = read_zip_entry_bytes(
+    raw,
+    directory,
+    info_idx,
+    "\{app_prefix}Info.plist",
+  )
   let pval = @Plist.parse_plist_bytes(plist_bytes) catch {
     err => raise XtoolError("parse IPA Info.plist in '\{path}': \{err}")
   }
@@ -1421,7 +1456,9 @@ fn inspect_ipa_file(path : String) -> InspectReport raise XtoolError {
     if !mp_bytes.is_empty() {
       if (Ok(@Plist.parse_mobileprovision(mp_bytes)) catch { e => Err(e) })
         is Ok(prof) {
-        fields.push(("provisioning_profile", "\{prof.name} (\{prof.team_name})"))
+        fields.push(
+          ("provisioning_profile", "\{prof.name} (\{prof.team_name})"),
+        )
       }
     }
   }
@@ -1463,7 +1500,8 @@ fn inspect_pkg_file(
   let has_pkg_meta = toc_xml.contains("Distribution") ||
     toc_xml.contains("PackageInfo") ||
     toc_xml.contains("<pkg-ref")
-  let signed = toc_xml.contains("<signature") || toc_xml.contains("<x-signature")
+  let signed = toc_xml.contains("<signature") ||
+    toc_xml.contains("<x-signature")
   let cksum_name = match cksum_alg {
     0L => "none"
     1L => "sha1"

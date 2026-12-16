@@ -109,12 +109,13 @@ pub fn normalize_xwin_sysroot(xwin_root : String) -> Unit {
     if safe_is_file(join_xwin_path(um_dir, "MSWSock.h")) {
       ensure_xwin_symlink(um_dir, "MSWSock.h", "Mswsock.h")
     }
-    for pair in [
-      ("mswsock.h", "Mswsock.h"),
-      ("windows.h", "Windows.h"),
-      ("winsock2.h", "WinSock2.h"),
-      ("shlobj.h", "ShlObj.h"),
-    ] {
+    for
+      pair in [
+        ("mswsock.h", "Mswsock.h"),
+        ("windows.h", "Windows.h"),
+        ("winsock2.h", "WinSock2.h"),
+        ("shlobj.h", "ShlObj.h"),
+      ] {
       ensure_header_alias(um_dir, pair.0, pair.1)
     }
   }

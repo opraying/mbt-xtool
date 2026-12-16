@@ -513,7 +513,12 @@ fn resolve_apple_signing_identity(manifest_signing : String) -> String? {
   match non_empty_env_str("MX_APPLE_SIGN_IDENTITY") {
     Some(v) => Some(v)
     None =>
-      if manifest_signing.trim().is_empty() {
+      if non_empty_env_str("MX_APPLE_P12") is Some(_) {
+        Some("p12")
+      } else if non_empty_env_str("MX_APPLE_CERT_PEM") is Some(_) &&
+        non_empty_env_str("MX_APPLE_KEY_PEM") is Some(_) {
+        Some("pem")
+      } else if manifest_signing.trim().is_empty() {
         None
       } else {
         Some(manifest_signing.trim().to_owned())
@@ -1384,15 +1389,21 @@ pub async fn XtoolContext::pack(
 
   let pout : @Pack.PackOutput = match target {
     MacosArm64 | MacosX86_64 => {
-      if !fmt_override.is_empty() &&
-        fmt_override != "app" &&
-        fmt_override != "macos-app" &&
-        fmt_override != "dmg" &&
-        fmt_override != "macos-dmg" &&
-        fmt_override != "pkg" &&
-        fmt_override != "macos-pkg" {
+      let mac_fmt = if !fmt_override.is_empty() {
+        fmt_override
+      } else if !self.manifest.apple.macos.formats.is_empty() {
+        self.manifest.apple.macos.formats[0].trim().to_owned().to_lower()
+      } else {
+        "app"
+      }
+      if mac_fmt != "app" &&
+        mac_fmt != "macos-app" &&
+        mac_fmt != "dmg" &&
+        mac_fmt != "macos-dmg" &&
+        mac_fmt != "pkg" &&
+        mac_fmt != "macos-pkg" {
         raise XtoolError(
-          "Unsupported macOS pack format '\{format}' (expected 'app', 'dmg', or 'pkg')",
+          "Unsupported macOS pack format '\{mac_fmt}' (expected 'app', 'dmg', or 'pkg')",
         )
       }
       let extra_plist_keys : Map[String, String] = Map([])
@@ -1457,8 +1468,7 @@ pub async fn XtoolContext::pack(
           _ => ()
         }
       }
-      if format.trim().to_lower() == "dmg" ||
-        format.trim().to_lower() == "macos-dmg" {
+      if mac_fmt == "dmg" || mac_fmt == "macos-dmg" {
         record_stage("bundle", @CoreFfi.monotonic_ms() - bundle_t0)
         let dmg_t0 = @CoreFfi.monotonic_ms()
         emit_phase("dmg")
@@ -1474,8 +1484,7 @@ pub async fn XtoolContext::pack(
         }
         record_stage("dmg", @CoreFfi.monotonic_ms() - dmg_t0)
         d_out
-      } else if format.trim().to_lower() == "pkg" ||
-        format.trim().to_lower() == "macos-pkg" {
+      } else if mac_fmt == "pkg" || mac_fmt == "macos-pkg" {
         record_stage("bundle", @CoreFfi.monotonic_ms() - bundle_t0)
         let pkg_t0 = @CoreFfi.monotonic_ms()
         emit_phase("pkg")
@@ -2213,6 +2222,23 @@ pub async fn XtoolContext::pack_macos_universal(
   on_phase~ : ((String) -> Unit)? = None,
   on_stage_done~ : ((String, Int64) -> Unit)? = None,
 ) -> PackSummary raise XtoolError {
+  let fmt = if !format.trim().is_empty() {
+    format.trim().to_owned().to_lower()
+  } else if !self.manifest.apple.macos.formats.is_empty() {
+    self.manifest.apple.macos.formats[0].trim().to_owned().to_lower()
+  } else {
+    "app"
+  }
+  if fmt != "app" &&
+    fmt != "macos-app" &&
+    fmt != "dmg" &&
+    fmt != "macos-dmg" &&
+    fmt != "pkg" &&
+    fmt != "macos-pkg" {
+    raise XtoolError(
+      "Unsupported macOS universal pack format '\{fmt}' (expected 'app', 'dmg', or 'pkg')",
+    )
+  }
   let stage_timings : Array[(String, Int64)] = []
   let emit_phase = fn(phase : String) { if on_phase is Some(cb) { cb(phase) } }
   let record_stage = fn(name : String, ms : Int64) {
@@ -2221,14 +2247,17 @@ pub async fn XtoolContext::pack_macos_universal(
       cb(name, ms)
     }
   }
-  let stage_dir = join_path(self.out_dir, ".universal-stage")
+  let stage_dir = join_path(
+    self.out_dir,
+    ".universal-stage-\{@CoreFfi.unique_token()}",
+  )
   @CoreFfi.fs_remove_all(stage_dir) catch {
     _ => ()
   }
   @CoreFfi.fs_mkdir_all(stage_dir) catch {
     err => raise XtoolError("mkdir '\{stage_dir}': \{err}")
   }
-  let stage_xt : XtoolContext = { ..self, out_dir: stage_dir }
+  let stage_xt : XtoolContext = { ..self, out_dir: stage_dir, }
   let par_t0 = @CoreFfi.monotonic_ms()
   emit_phase("build-universal")
   let mut arm_res : Result[PackSummary, XtoolError]? = None
@@ -2334,6 +2363,17 @@ pub async fn XtoolContext::pack_macos_universal(
       raise XtoolError("merge macos-universal failed: \{err}")
     }
   }
+  let uni_syms = join_path(uni_dir, "symbols")
+  let _ = @CoreFfi.fs_remove_all(uni_syms) catch { _ => () }
+  for arch_pair in [("macos-arm64", "arm64"), ("macos-x86_64", "x86_64")] {
+    let (staged_tid, arch_sub) = arch_pair
+    let sym_src = join_path(join_path(stage_dir, staged_tid), "symbols")
+    if (@CoreFfi.fs_is_dir(sym_src) catch { _ => false }) {
+      copy_tree_for_stage(sym_src, join_path(uni_syms, arch_sub)) catch {
+        _ => ()
+      }
+    }
+  }
   @CoreFfi.fs_remove_all(stage_dir) catch {
     _ => ()
   }
@@ -2385,7 +2425,6 @@ pub async fn XtoolContext::pack_macos_universal(
     }
     record_stage("sign", @CoreFfi.monotonic_ms() - sign_t0)
   }
-  let fmt = format.trim().to_owned().to_lower()
   let pout : @Pack.PackOutput = if fmt == "dmg" || fmt == "macos-dmg" {
     let dmg_t0 = @CoreFfi.monotonic_ms()
     emit_phase("dmg")

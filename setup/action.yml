@@ -144,7 +144,8 @@ runs:
         for raw in "${LIST[@]}"; do
           sdk="$(echo "$raw" | xargs)"
           [ -n "$sdk" ] || continue
-          if [ "$ACCEPT_MS" = "true" ]; then
+          sdk_low="$(printf '%s' "$sdk" | tr '[:upper:]' '[:lower:]')"
+          if [ "$ACCEPT_MS" = "true" ] && { [ "$sdk_low" = "windows" ] || [ "$sdk_low" = "winappsdk" ]; }; then
             mx sdk install "$sdk" --accept-ms-license
           else
             mx sdk install "$sdk"
@@ -162,7 +163,8 @@ runs:
         foreach ($raw in ($env:MX_SDKS -split ',')) {
           $sdk = $raw.Trim()
           if (-not $sdk) { continue }
-          if ($env:ACCEPT_MS -eq "true") {
+          $sdkLow = $sdk.ToLowerInvariant()
+          if ($env:ACCEPT_MS -eq "true" -and ($sdkLow -eq "windows" -or $sdkLow -eq "winappsdk")) {
             mx sdk install $sdk --accept-ms-license
           } else {
             mx sdk install $sdk

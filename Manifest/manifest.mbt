@@ -590,6 +590,10 @@ fn parse_apple_macos_section(
     "min_os", "category", "formats", "hardened_runtime", "notarize", "entitlements",
     "info_plist", "info_plist_merge",
   ])
+  let info_plist_merge = get_opt_str("apple.macos", tbl, "info_plist_merge", "")
+  if !info_plist_merge.is_empty() {
+    check_safe_rel_target(info_plist_merge, "'apple.macos.info_plist_merge'")
+  }
   {
     min_os: get_opt_str("apple.macos", tbl, "min_os", "14.0"),
     category: get_opt_str("apple.macos", tbl, "category", ""),
@@ -598,7 +602,7 @@ fn parse_apple_macos_section(
     notarize: get_opt_bool("apple.macos", tbl, "notarize", false),
     entitlements: get_opt_table("apple.macos.entitlements", tbl, "entitlements"),
     info_plist: get_opt_table("apple.macos.info_plist", tbl, "info_plist"),
-    info_plist_merge: get_opt_str("apple.macos", tbl, "info_plist_merge", ""),
+    info_plist_merge,
   }
 }
 
@@ -635,6 +639,14 @@ fn parse_apple_ios_section(
         )
     }
   }
+  let info_plist_merge = get_opt_str("apple.ios", tbl, "info_plist_merge", "")
+  if !info_plist_merge.is_empty() {
+    check_safe_rel_target(info_plist_merge, "'apple.ios.info_plist_merge'")
+  }
+  let mobileprovision = get_opt_str("apple.ios", tbl, "mobileprovision", "")
+  if !mobileprovision.is_empty() {
+    check_safe_rel_target(mobileprovision, "'apple.ios.mobileprovision'")
+  }
   {
     min_os: get_opt_str("apple.ios", tbl, "min_os", "16.0"),
     devices: get_opt_str_array("apple.ios", tbl, "devices", ["iphone", "ipad"]),
@@ -643,8 +655,8 @@ fn parse_apple_ios_section(
     multiple_scenes: get_opt_bool("apple.ios", tbl, "multiple_scenes", false),
     entitlements,
     info_plist,
-    info_plist_merge: get_opt_str("apple.ios", tbl, "info_plist_merge", ""),
-    mobileprovision: get_opt_str("apple.ios", tbl, "mobileprovision", ""),
+    info_plist_merge,
+    mobileprovision,
   }
 }
 
@@ -657,10 +669,14 @@ fn parse_apple_section(
   ])
   let macos_tbl = get_opt_table("apple.macos", tbl, "macos")
   let ios_tbl = get_opt_table("apple.ios", tbl, "ios")
+  let prebuilt_assets_car = get_opt_str("apple", tbl, "prebuilt_assets_car", "")
+  if !prebuilt_assets_car.is_empty() {
+    check_safe_rel_target(prebuilt_assets_car, "'apple.prebuilt_assets_car'")
+  }
   {
     team_id: get_opt_str("apple", tbl, "team_id", ""),
     signing: get_opt_str("apple", tbl, "signing", "adhoc"),
-    prebuilt_assets_car: get_opt_str("apple", tbl, "prebuilt_assets_car", ""),
+    prebuilt_assets_car,
     macos: parse_apple_macos_section(macos_tbl),
     ios: parse_apple_ios_section(ios_tbl),
   }
@@ -718,6 +734,8 @@ pub fn toml_value_to_plist(val : TomlValue) -> @Plist.PlistValue {
   match val {
     TStr(s) => PString(s)
     TInt(n) => PInt(n.to_int64())
+    TInt64(n) => PInt(n)
+    TFloat(f) => PReal("\{f}")
     TBool(b) => PBool(b)
     TArray(items) => {
       let out : Array[@Plist.PlistValue] = []
@@ -797,9 +815,31 @@ fn parse_windows_section(
         "windows.winappsdk_profile must be 'ui' or 'full', got '\{other}'",
       )
   }
+  let ui_backend = get_opt_str("windows", tbl, "ui_backend", "win32")
+    .trim()
+    .to_lower()
+    .to_owned()
+  match ui_backend {
+    "win32" | "winui3" | "none" => ()
+    other =>
+      raise ManifestError(
+        "windows.ui_backend must be 'win32', 'winui3', or 'none', got '\{other}'",
+      )
+  }
+  let arch = get_opt_str("windows", tbl, "arch", "x86_64")
+    .trim()
+    .to_lower()
+    .to_owned()
+  match arch {
+    "x86_64" | "x64" | "arm64" | "aarch64" => ()
+    other =>
+      raise ManifestError(
+        "windows.arch must be 'x86_64', 'x64', 'arm64', or 'aarch64', got '\{other}'",
+      )
+  }
   {
-    ui_backend: get_opt_str("windows", tbl, "ui_backend", "win32"),
-    arch: get_opt_str("windows", tbl, "arch", "x86_64"),
+    ui_backend,
+    arch,
     min_os: get_opt_str("windows", tbl, "min_os", "10.0.19041"),
     dpi_awareness,
     utf8_codepage: get_opt_bool("windows", tbl, "utf8_codepage", true),
@@ -822,12 +862,20 @@ fn parse_web_section(
   if dev_port <= 0 || dev_port > 65535 {
     raise ManifestError("Invalid 'web.dev_port' \{dev_port}; expected 1..65535")
   }
+  let html = get_opt_str("web", tbl, "html", "")
+  if !html.is_empty() {
+    check_safe_rel_target(html, "'web.html'")
+  }
+  let css = get_opt_str_array("web", tbl, "css", [])
+  for c in css {
+    check_safe_rel_target(c, "'web.css'")
+  }
   {
     formats: get_opt_str_array("web", tbl, "formats", ["dir"]),
     coop_coep: get_opt_bool("web", tbl, "coop_coep", false),
     dev_port,
-    html: get_opt_str("web", tbl, "html", ""),
-    css: get_opt_str_array("web", tbl, "css", []),
+    html,
+    css,
     css_minify: get_opt_bool_option("web", tbl, "css_minify"),
     css_targets: get_opt_str_array("web", tbl, "css_targets", []),
   }
@@ -994,16 +1042,15 @@ fn looks_like_jsonc(src : String) -> Bool {
     Some(rest) => rest.trim_start()
     None => src.trim_start()
   }
-  cleaned.has_prefix("{") || cleaned.has_prefix("//") || cleaned.has_prefix("/*")
+  cleaned.has_prefix("{") ||
+  cleaned.has_prefix("//") ||
+  cleaned.has_prefix("/*")
 }
 
 ///|
-pub fn parse_manifest(src : String) -> AppManifest raise ManifestError {
-  let root = if looks_like_jsonc(src) {
-    parse_jsonc(src)
-  } else {
-    parse_toml(src)
-  }
+fn parse_manifest_from_table(
+  root : Map[String, TomlValue],
+) -> AppManifest raise ManifestError {
   check_allowed_keys("", root, [
     "$schema", "schema_version", "app", "entry", "capabilities", "apple", "android",
     "linux", "windows", "web", "js", "variant",
@@ -1058,11 +1105,28 @@ pub fn parse_manifest(src : String) -> AppManifest raise ManifestError {
 }
 
 ///|
+pub fn parse_manifest(src : String) -> AppManifest raise ManifestError {
+  let root = if looks_like_jsonc(src) {
+    parse_jsonc(src)
+  } else {
+    parse_toml(src)
+  }
+  parse_manifest_from_table(root)
+}
+
+///|
 pub async fn load_manifest(path : String) -> AppManifest raise ManifestError {
   let text = @fs.read_text(path) catch {
     e => raise ManifestError("Failed to read manifest '\{path}': \{e}")
   }
-  parse_manifest(text)
+  let low = path.trim().to_lower()
+  if low.has_suffix(".jsonc") || low.has_suffix(".json") {
+    parse_manifest_from_table(parse_jsonc(text))
+  } else if low.has_suffix(".toml") {
+    parse_manifest_from_table(parse_toml(text))
+  } else {
+    parse_manifest(text)
+  }
 }
 
 ///|
@@ -1157,14 +1221,43 @@ fn escape_toml_basic(s : String) -> String {
 }
 
 ///|
+fn escape_json_string(s : String) -> String {
+  let sb = StringBuilder()
+  let hex = "0123456789abcdef"
+  for ch in s {
+    let code = ch.to_int()
+    match ch {
+      '\\' => sb.write_string("\\\\")
+      '"' => sb.write_string("\\\"")
+      '\n' => sb.write_string("\\n")
+      '\r' => sb.write_string("\\r")
+      '\t' => sb.write_string("\\t")
+      '\u{0008}' => sb.write_string("\\b")
+      '\u{000C}' => sb.write_string("\\f")
+      _ =>
+        if code >= 0 && code < 0x20 {
+          sb.write_string("\\u00")
+          sb.write_char(
+            hex[(code >> 4) & 0xf].to_int() |> Int32::unsafe_to_char,
+          )
+          sb.write_char(hex[code & 0xf].to_int() |> Int32::unsafe_to_char)
+        } else {
+          sb.write_char(ch)
+        }
+    }
+  }
+  sb.to_string()
+}
+
+///|
 pub fn default_manifest_jsonc(
   name : String,
   slug : String,
   app_id : String,
 ) -> String {
-  let esc_name = escape_toml_basic(name)
-  let esc_slug = escape_toml_basic(slug)
-  let esc_id = escape_toml_basic(app_id)
+  let esc_name = escape_json_string(name)
+  let esc_slug = escape_json_string(slug)
+  let esc_id = escape_json_string(app_id)
   (
     $|{
     $|  "$schema": "https://raw.githubusercontent.com/opraying/mbt-xtool/main/schemas/mx.schema.json",

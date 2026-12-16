@@ -19,6 +19,8 @@ pub impl Show for ManifestError with fn output(self, logger) {
 pub(all) enum TomlValue {
   TStr(String)
   TInt(Int32)
+  TInt64(Int64)
+  TFloat(Double)
   TBool(Bool)
   TArray(Array[TomlValue])
   TTable(Map[String, TomlValue])

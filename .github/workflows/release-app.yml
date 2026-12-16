@@ -364,17 +364,20 @@ jobs:
             const androidAbis = Array.isArray(androidSec["abis"]) ? androidSec["abis"] : [];
 
             const rawTargets = (process.env.IN_TARGETS || "").trim();
+            const nonEmptyStr = (v) => Boolean(v && String(v).trim());
+            const hasDefaultEntry = nonEmptyStr(entrySec["default"]);
+            const hasJsEntry = nonEmptyStr(entrySec["js"]);
             let tokens;
             if (!rawTargets || rawTargets.toLowerCase() === "auto") {
               tokens = [];
-              if (entrySec["web"]) tokens.push("web");
-              if (entrySec["macos"]) tokens.push("macos-arm64");
-              if (entrySec["linux"]) tokens.push("linux-x86_64");
-              if (entrySec["windows"]) tokens.push(`windows-${winArch}`);
-              if (entrySec["android"]) {
+              if (nonEmptyStr(entrySec["web"]) || hasJsEntry || hasDefaultEntry) tokens.push("web");
+              if (nonEmptyStr(entrySec["macos"]) || hasDefaultEntry) tokens.push("macos-arm64");
+              if (nonEmptyStr(entrySec["linux"]) || hasDefaultEntry) tokens.push("linux-x86_64");
+              if (nonEmptyStr(entrySec["windows"]) || hasDefaultEntry) tokens.push(`windows-${winArch}`);
+              if (nonEmptyStr(entrySec["android"]) || hasDefaultEntry) {
                 tokens.push(androidAbis.length >= 2 ? "android-universal" : "android-arm64");
               }
-              if (entrySec["ios"]) {
+              if (nonEmptyStr(entrySec["ios"]) || hasDefaultEntry) {
                 tokens.push((iosSec["mobileprovision"] || process.env.HAS_IOS_PROVISION === "true") ? "ios-arm64" : "ios-sim-arm64");
               }
               if (tokens.length === 0) {
@@ -401,7 +404,7 @@ jobs:
             const sameRepo = sdkRepo && sdkRepo === (process.env.CALLER_REPO || "");
             const appleOnUbuntu = rawAppleTargets.length > 0 && (
               appleMode === "ubuntu" ||
-              (appleMode === "auto" && Boolean(sdkRepo) && (hasSdkToken || sameRepo || sdkRepo !== "opraying/darwin-sdk-cache"))
+              (appleMode === "auto" && Boolean(sdkRepo) && (hasSdkToken || sameRepo))
             );
             const crossTargets = [
               ...(hasWeb ? ["web"] : []),
@@ -493,7 +496,8 @@ jobs:
           HAS_APPIMAGE: ${{ needs.plan.outputs.has_appimage }}
           WINAPPSDK_VER: ${{ needs.plan.outputs.winappsdk_version }}
           WINAPPSDK_ARCH: ${{ needs.plan.outputs.winappsdk_arch }}
-          ACCEPT_MS: ${{ inputs.accept_ms_license }}
+          MX_WINDOWS_CERT_PATH: ${{ secrets.MX_WINDOWS_CERT_PATH }}
+          MX_WINDOWS_SIGN_COMMAND: ${{ secrets.MX_WINDOWS_SIGN_COMMAND }}
         run: |
           set -euo pipefail
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
@@ -506,6 +510,9 @@ jobs:
 
           if [ "$HAS_WINDOWS" = "true" ] || [ "$APPLE_ON_UBUNTU" = "true" ]; then
             sudo apt-get update
+            if [ "$HAS_WINDOWS" = "true" ] && { [ -n "${MX_WINDOWS_CERT_PATH:-}" ] || [ -n "${MX_WINDOWS_SIGN_COMMAND:-}" ]; }; then
+              sudo apt-get install -y --no-install-recommends osslsigncode || true
+            fi
             if apt-cache show clang-19 >/dev/null 2>&1; then
               sudo apt-get install -y --no-install-recommends llvm-19 clang-19 lld-19
             else
@@ -529,20 +536,25 @@ jobs:
           if [ "$APPLE_ON_UBUNTU" = "true" ]; then
             SDK_CACHE_DIR="$HOME/.cache/mbt/sdk/darwin-sysroot"
             mkdir -p "$SDK_CACHE_DIR"
-            if ! compgen -G "${SDK_CACHE_DIR}/*.sdk" >/dev/null 2>&1; then
+            if ! find "$SDK_CACHE_DIR" -maxdepth 6 -type d -name '*.sdk' 2>/dev/null | grep -q .; then
               SDK_DL_TMP="${RUNNER_TEMP:-/tmp}/darwin-sdk"
               rm -rf "$SDK_DL_TMP" && mkdir -p "$SDK_DL_TMP"
-              GH_TOKEN="${MX_DARWIN_SDK_TOKEN:-$GITHUB_TOKEN}" gh release download "$DARWIN_SDK_TAG" \
-                --repo "$DARWIN_SDK_REPO" \
-                --pattern "$DARWIN_SDK_ASSET" \
-                --dir "$SDK_DL_TMP"
-              case "$DARWIN_SDK_ASSET" in
-                *.tar.gz|*.tgz) tar -xzf "${SDK_DL_TMP}/${DARWIN_SDK_ASSET}" -C "$SDK_CACHE_DIR" ;;
-                *.tar.xz) tar -xJf "${SDK_DL_TMP}/${DARWIN_SDK_ASSET}" -C "$SDK_CACHE_DIR" ;;
-                *.tar) tar -xf "${SDK_DL_TMP}/${DARWIN_SDK_ASSET}" -C "$SDK_CACHE_DIR" ;;
-                *.zip) unzip -q "${SDK_DL_TMP}/${DARWIN_SDK_ASSET}" -d "$SDK_CACHE_DIR" ;;
-                *) echo "::error::Unsupported Darwin SDK archive format: ${DARWIN_SDK_ASSET}"; exit 1 ;;
-              esac
+              IFS=',' read -ra SDK_ASSET_LIST <<< "$DARWIN_SDK_ASSET"
+              for raw_asset in "${SDK_ASSET_LIST[@]}"; do
+                asset="$(printf '%s' "$raw_asset" | xargs)"
+                [ -n "$asset" ] || continue
+                GH_TOKEN="${MX_DARWIN_SDK_TOKEN:-$GITHUB_TOKEN}" gh release download "$DARWIN_SDK_TAG" \
+                  --repo "$DARWIN_SDK_REPO" \
+                  --pattern "$asset" \
+                  --dir "$SDK_DL_TMP"
+                case "$asset" in
+                  *.tar.gz|*.tgz) tar -xzf "${SDK_DL_TMP}/${asset}" -C "$SDK_CACHE_DIR" ;;
+                  *.tar.xz) tar -xJf "${SDK_DL_TMP}/${asset}" -C "$SDK_CACHE_DIR" ;;
+                  *.tar) tar -xf "${SDK_DL_TMP}/${asset}" -C "$SDK_CACHE_DIR" ;;
+                  *.zip) unzip -q "${SDK_DL_TMP}/${asset}" -d "$SDK_CACHE_DIR" ;;
+                  *) echo "::error::Unsupported Darwin SDK archive format: ${asset}"; exit 1 ;;
+                esac
+              done
               rm -rf "$SDK_DL_TMP"
             fi
           fi
@@ -588,6 +600,8 @@ jobs:
           MX_APPLE_P12: ${{ secrets.MX_APPLE_P12 }}
           MX_APPLE_P12_PASSWORD: ${{ secrets.MX_APPLE_P12_PASSWORD }}
           MX_APPLE_INSTALLER_SIGN_IDENTITY: ${{ secrets.MX_APPLE_INSTALLER_SIGN_IDENTITY }}
+          MX_APPLE_INSTALLER_P12: ${{ secrets.MX_APPLE_INSTALLER_P12 }}
+          MX_APPLE_INSTALLER_P12_PASSWORD: ${{ secrets.MX_APPLE_INSTALLER_P12_PASSWORD }}
           MX_APPLE_MOBILEPROVISION: ${{ secrets.MX_APPLE_MOBILEPROVISION }}
           MX_NOTARY_KEY: ${{ secrets.MX_NOTARY_KEY }}
           MX_NOTARY_KEY_ID: ${{ secrets.MX_NOTARY_KEY_ID }}
@@ -648,6 +662,7 @@ jobs:
             exit 1
           fi
           materialize_secret_file MX_APPLE_P12 apple-cert.p12
+          materialize_secret_file MX_APPLE_INSTALLER_P12 apple-installer.p12
           materialize_secret_file MX_APPLE_MOBILEPROVISION ios.mobileprovision
           materialize_secret_file MX_NOTARY_KEY "AuthKey_${notary_kid}.p8"
           materialize_secret_file MX_ANDROID_KEYSTORE android.keystore
@@ -710,7 +725,13 @@ jobs:
                 else
                   run_mx "$target" "${args[@]}"
                 fi
-                for f in "dist-ci/${target}"/*.deb "dist-ci/${target}"/*.rpm "dist-ci/${target}"/*.tar.gz "dist-ci/${target}"/*.AppImage "dist-ci/${target}"/*.asc; do
+                if [ -n "${MX_GPG_KEY:-}" ]; then
+                  for f in "dist-ci/${target}"/*.deb "dist-ci/${target}"/*.rpm "dist-ci/${target}"/*.tar.gz "dist-ci/${target}"/*.AppImage; do
+                    [ -f "$f" ] || continue
+                    mx sign "$f" --gpg
+                  done
+                fi
+                for f in "dist-ci/${target}"/*.deb "dist-ci/${target}"/*.rpm "dist-ci/${target}"/*.tar.gz "dist-ci/${target}"/*.AppImage "dist-ci/${target}"/*.asc "dist-ci/${target}"/*.sig; do
                   cp -f "$f" release-staging/
                 done
                 ;;
@@ -725,7 +746,13 @@ jobs:
                 else
                   run_mx "$target" "${args[@]}"
                 fi
-                for f in "dist-ci/${target}"/*.zip "dist-ci/${target}"/*.msix; do
+                if [ -n "${MX_WINDOWS_CERT_PATH:-}" ] || [ -n "${MX_WINDOWS_SIGN_COMMAND:-}" ]; then
+                  for f in "dist-ci/${target}"/*.msix "dist-ci/${target}"/*.exe; do
+                    [ -f "$f" ] || continue
+                    mx sign "$f" --win
+                  done
+                fi
+                for f in "dist-ci/${target}"/*.zip "dist-ci/${target}"/*.msix "dist-ci/${target}"/*.exe; do
                   cp -f "$f" release-staging/
                 done
                 ;;
@@ -883,6 +910,8 @@ jobs:
           MX_APPLE_P12: ${{ secrets.MX_APPLE_P12 }}
           MX_APPLE_P12_PASSWORD: ${{ secrets.MX_APPLE_P12_PASSWORD }}
           MX_APPLE_INSTALLER_SIGN_IDENTITY: ${{ secrets.MX_APPLE_INSTALLER_SIGN_IDENTITY }}
+          MX_APPLE_INSTALLER_P12: ${{ secrets.MX_APPLE_INSTALLER_P12 }}
+          MX_APPLE_INSTALLER_P12_PASSWORD: ${{ secrets.MX_APPLE_INSTALLER_P12_PASSWORD }}
           MX_APPLE_MOBILEPROVISION: ${{ secrets.MX_APPLE_MOBILEPROVISION }}
           MX_NOTARY_KEY: ${{ secrets.MX_NOTARY_KEY }}
           MX_NOTARY_KEY_ID: ${{ secrets.MX_NOTARY_KEY_ID }}
@@ -935,18 +964,29 @@ jobs:
             exit 1
           fi
           materialize_secret_file MX_APPLE_P12 apple-cert.p12
+          materialize_secret_file MX_APPLE_INSTALLER_P12 apple-installer.p12
           materialize_secret_file MX_APPLE_MOBILEPROVISION ios.mobileprovision
           materialize_secret_file MX_NOTARY_KEY "AuthKey_${notary_kid}.p8"
 
-          if [ -n "${MX_APPLE_INSTALLER_SIGN_IDENTITY:-}" ] && [ -n "${MX_APPLE_P12:-}" ] && [ -f "$MX_APPLE_P12" ]; then
+          if { [ -n "${MX_APPLE_P12:-}" ] && [ -f "$MX_APPLE_P12" ]; } || { [ -n "${MX_APPLE_INSTALLER_P12:-}" ] && [ -f "$MX_APPLE_INSTALLER_P12" ]; }; then
             MX_KEYCHAIN="${MX_SECRETS_DIR}/mx-signing.keychain-db"
             kc_pass="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
             security create-keychain -p "$kc_pass" "$MX_KEYCHAIN"
             security set-keychain-settings -lut 21600 "$MX_KEYCHAIN"
             security unlock-keychain -p "$kc_pass" "$MX_KEYCHAIN"
-            security import "$MX_APPLE_P12" -P "${MX_APPLE_P12_PASSWORD:-}" -A -t cert -f pkcs12 -k "$MX_KEYCHAIN"
+            if [ -n "${MX_APPLE_P12:-}" ] && [ -f "$MX_APPLE_P12" ]; then
+              security import "$MX_APPLE_P12" -P "${MX_APPLE_P12_PASSWORD:-}" -A -t cert -f pkcs12 -k "$MX_KEYCHAIN"
+            fi
+            if [ -n "${MX_APPLE_INSTALLER_P12:-}" ] && [ -f "$MX_APPLE_INSTALLER_P12" ]; then
+              security import "$MX_APPLE_INSTALLER_P12" -P "${MX_APPLE_INSTALLER_P12_PASSWORD:-}" -A -t cert -f pkcs12 -k "$MX_KEYCHAIN"
+            fi
             security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$kc_pass" "$MX_KEYCHAIN"
-            security list-keychains -d user -s "$MX_KEYCHAIN" $(security list-keychains -d user | tr -d '"' | tr '\n' ' ')
+            existing_kcs=()
+            while IFS= read -r kc; do
+              kc="$(printf '%s' "$kc" | sed -e 's/^[[:space:]]*"//' -e 's/"[[:space:]]*$//')"
+              [ -n "$kc" ] && existing_kcs+=("$kc")
+            done < <(security list-keychains -d user)
+            security list-keychains -d user -s "$MX_KEYCHAIN" "${existing_kcs[@]}"
           fi
 
           inspect_apple_artifact() {

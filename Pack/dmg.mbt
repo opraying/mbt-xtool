@@ -123,7 +123,10 @@ pub fn pack_macos_dmg(
     }
     let staged_app = join_path(stage_dir, app_base)
     let _ = copy_tree(app_bundle_path, staged_app)
-    let _ = @CoreFfi.fs_symlink("/Applications", join_path(stage_dir, "Applications")) catch {
+    let _ = @CoreFfi.fs_symlink(
+      "/Applications",
+      join_path(stage_dir, "Applications"),
+    ) catch {
       _ => ()
     }
     let hdi_args : Array[String] = if fast_compression {
@@ -174,36 +177,15 @@ pub fn pack_macos_dmg(
   if codesign_identity is Some(id) &&
     !id.is_empty() &&
     id != "-" &&
-    id != "adhoc" {
-    if (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
-      run_checked("/usr/bin/codesign", [
-        "--force", "--timestamp", "--sign", id, dmg_path,
-      ])
-      |> ignore
-    } else if dmg_env_non_empty("MX_APPLE_P12") is Some(p12) {
-      let s_fields : Map[String, Json] = {
-        "path": Json::string(dmg_path),
-        "identity": Json::string("p12"),
-        "p12_path": Json::string(p12),
-      }
-      if @env.get_env_var("MX_APPLE_P12_PASSWORD") is Some(pw) {
-        s_fields["p12_password"] = Json::string(pw)
-      }
-      let _ = @CoreFfi.apple_sign(Json::object(s_fields).stringify()) catch {
-        err => raise PackError("apple_sign dmg failed: \{err}")
-      }
-    } else if dmg_env_non_empty("MX_APPLE_CERT_PEM") is Some(cpem) &&
-      dmg_env_non_empty("MX_APPLE_KEY_PEM") is Some(kpem) {
-      let s_req = Json::object({
-        "path": Json::string(dmg_path),
-        "identity": Json::string("pem"),
-        "cert_pem_path": Json::string(cpem),
-        "key_pem_path": Json::string(kpem),
-      })
-      let _ = @CoreFfi.apple_sign(s_req.stringify()) catch {
-        err => raise PackError("apple_sign dmg failed: \{err}")
-      }
-    }
+    id != "adhoc" &&
+    id != "p12" &&
+    id != "pem" &&
+    !is_windows_host() &&
+    (@CoreFfi.fs_is_file("/usr/bin/codesign") catch { _ => false }) {
+    run_checked("/usr/bin/codesign", [
+      "--force", "--timestamp", "--sign", id, dmg_path,
+    ])
+    |> ignore
   }
   let sha256 = @CoreFfi.sha256_file(dmg_path) catch {
     err => raise PackError("sha256 '\{dmg_path}': \{err}")
@@ -351,35 +333,48 @@ pub fn pack_macos_pkg(
   let pkg_path = join_path(out_dir, out_file)
   let _ = @CoreFfi.fs_remove_all(pkg_path) catch { _ => () }
 
-  let has_p12_or_pem = dmg_env_non_empty("MX_APPLE_P12") is Some(_) ||
-    (
-      dmg_env_non_empty("MX_APPLE_CERT_PEM") is Some(_) &&
-      dmg_env_non_empty("MX_APPLE_KEY_PEM") is Some(_)
-    )
+  let has_installer_p12 = dmg_env_non_empty("MX_APPLE_INSTALLER_P12") is Some(_)
+  let has_installer_pem = dmg_env_non_empty("MX_APPLE_INSTALLER_CERT_PEM")
+    is Some(_) &&
+    dmg_env_non_empty("MX_APPLE_INSTALLER_KEY_PEM") is Some(_)
+  let has_installer_p12_or_pem = has_installer_p12 || has_installer_pem
   let has_productbuild = @CoreFfi.fs_is_file("/usr/bin/productbuild") catch {
     _ => false
   }
-  if has_productbuild && !has_p12_or_pem {
+  if has_productbuild && !has_installer_p12_or_pem {
     let args : Array[String] = ["--component", app_bundle_path, "/Applications"]
-    if installer_identity is Some(id) && !id.is_empty() {
+    if installer_identity is Some(id) &&
+      !id.is_empty() &&
+      id != "-" &&
+      id != "adhoc" {
       args.push("--sign")
       args.push(id)
     }
     args.push(pkg_path)
     run_checked("/usr/bin/productbuild", args) |> ignore
   } else {
+    if !has_installer_p12_or_pem {
+      if installer_identity is Some(id) &&
+        !id.is_empty() &&
+        id != "-" &&
+        id != "adhoc" {
+        raise PackError(
+          "macOS .pkg installer signing identity '\{id}' requires macOS Keychain or MX_APPLE_INSTALLER_P12 / MX_APPLE_INSTALLER_CERT_PEM",
+        )
+      }
+    }
     let fields : Map[String, Json] = {
       "app_bundle_path": Json::string(app_bundle_path),
       "output": Json::string(pkg_path),
       "install_location": Json::string("/Applications"),
     }
-    if dmg_env_non_empty("MX_APPLE_P12") is Some(p12) {
+    if dmg_env_non_empty("MX_APPLE_INSTALLER_P12") is Some(p12) {
       fields["p12_path"] = Json::string(p12)
-      if @env.get_env_var("MX_APPLE_P12_PASSWORD") is Some(pw) {
+      if @env.get_env_var("MX_APPLE_INSTALLER_P12_PASSWORD") is Some(pw) {
         fields["p12_password"] = Json::string(pw)
       }
-    } else if dmg_env_non_empty("MX_APPLE_CERT_PEM") is Some(cpem) &&
-      dmg_env_non_empty("MX_APPLE_KEY_PEM") is Some(kpem) {
+    } else if dmg_env_non_empty("MX_APPLE_INSTALLER_CERT_PEM") is Some(cpem) &&
+      dmg_env_non_empty("MX_APPLE_INSTALLER_KEY_PEM") is Some(kpem) {
       fields["cert_pem_path"] = Json::string(cpem)
       fields["key_pem_path"] = Json::string(kpem)
     }
