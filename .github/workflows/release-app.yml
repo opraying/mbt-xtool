@@ -427,17 +427,6 @@ jobs:
           if [ -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
             export XWIN_DIR="$HOME/.cache/mbt/sdk/xwin"
           fi
-          if [ "$HAS_LINUX" = "true" ]; then
-            (cd "$IN_PROJECT_DIR" && moon install)
-            if [ -d "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" ]; then
-              if echo ",${CROSS_TARGETS}," | grep -q ",linux-x86_64,"; then
-                mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch x86_64
-              fi
-              if echo ",${CROSS_TARGETS}," | grep -q ",linux-arm64,"; then
-                mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch aarch64
-              fi
-            fi
-          fi
 
           MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
           mkdir -p release-staging
@@ -459,6 +448,14 @@ jobs:
                 tar -C pages-site -czf "release-staging/${SLUG}-${TAG}-web.tar.gz" .
                 ;;
               linux-*)
+                stub_arch="x86_64"
+                if [ "$target" = "linux-arm64" ]; then stub_arch="aarch64"; fi
+                if [ ! -d "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" ]; then
+                  (cd "$IN_PROJECT_DIR" && (moon check --target native >/dev/null 2>&1 || moon check --target js >/dev/null 2>&1 || true))
+                fi
+                if [ -d "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" ]; then
+                  mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch "$stub_arch"
+                fi
                 if [ -n "${LINUX_FORMATS:-}" ]; then
                   IFS=',' read -ra LINUX_FMT_LIST <<< "$LINUX_FORMATS"
                   for raw_fmt in "${LINUX_FMT_LIST[@]}"; do
@@ -590,17 +587,6 @@ jobs:
 
           if [ -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
             export XWIN_DIR="$HOME/.cache/mbt/sdk/xwin"
-          fi
-          if [ "$HAS_LINUX" = "true" ]; then
-            (cd "$IN_PROJECT_DIR" && moon install)
-            if [ -d "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" ]; then
-              if echo ",${CROSS_TARGETS}," | grep -q ",linux-x86_64,"; then
-                mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch x86_64
-              fi
-              if echo ",${CROSS_TARGETS}," | grep -q ",linux-arm64,"; then
-                mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch aarch64
-              fi
-            fi
           fi
 
           MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
