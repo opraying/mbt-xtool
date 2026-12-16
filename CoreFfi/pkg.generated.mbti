@@ -8,6 +8,8 @@ import {
 // Values
 pub fn appimage_pack(String) -> String raise CoreError
 
+pub fn apple_notarize(String) -> String raise CoreError
+
 pub fn apple_sign(String) -> String raise CoreError
 
 pub fn apple_verify_info(String) -> String raise CoreError
@@ -82,6 +84,8 @@ pub fn js_optimize(String) -> JsOptimizeResult raise CoreError
 
 pub fn kill_pid(Int64) -> Bool
 
+pub fn macho_lipo(String) -> String raise CoreError
+
 pub fn md5_hex(Bytes) -> String raise CoreError
 
 pub fn monotonic_ms() -> Int64
@@ -89,6 +93,10 @@ pub fn monotonic_ms() -> Int64
 pub fn msix_pack(String) -> String raise CoreError
 
 pub fn normalize_xwin_sysroot(String) -> Unit
+
+pub fn pack_dmg(String) -> String raise CoreError
+
+pub fn pack_pkg(String) -> String raise CoreError
 
 pub fn pe_embed_manifest(String) -> String raise CoreError
 

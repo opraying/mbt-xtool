@@ -328,3 +328,64 @@ test "pack_macos_pkg builds signed-ready component installer when productbuild e
   assert_true(xar_res.stdout.contains(".pkg"))
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+test "pure-Rust CoreFfi pack_dmg and pack_pkg produce valid archives" {
+  let base = "scratchpad/pack_dmg_pkg_rust_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let c_src = "\{base}/hello.c"
+  let bin_path = "\{base}/hello_bin"
+  @CoreFfi.fs_write_text(c_src, "int main(void) { return 0; }\n")
+  let cc_res = @CoreFfi.exec("cc", [c_src, "-o", bin_path])
+  assert_eq(cc_res.exit_code, 0)
+
+  let out_dir = "\{base}/dist"
+  let app_spec = @Pack.MacosPackSpec::new(
+    app_name="RustPkgDmg",
+    bundle_id="dev.opraying.rustpkgdmg",
+    version="0.6.5",
+    binary_path=bin_path,
+    out_dir~,
+  )
+  let app_out = @Pack.pack_macos_app(app_spec)
+
+  let dmg_path = "\{out_dir}/RustPkgDmg.dmg"
+  let dmg_req = Json::object({
+    "source_dir": Json::string(app_out.artifact_path),
+    "output": Json::string(dmg_path),
+    "volume_name": Json::string("RustPkgDmg"),
+  })
+  let dmg_resp = @json.parse(@CoreFfi.pack_dmg(dmg_req.stringify()))
+  guard dmg_resp is Object(dobj) else { fail("expected JSON object from pack_dmg") }
+  assert_eq(dobj.get("ok"), Some(Json::boolean(true)))
+  assert_true(@CoreFfi.fs_is_file(dmg_path))
+
+  let pkg_path = "\{out_dir}/RustPkgDmg.pkg"
+  let pkg_req = Json::object({
+    "app_bundle_path": Json::string(app_out.artifact_path),
+    "output": Json::string(pkg_path),
+    "install_location": Json::string("/Applications"),
+  })
+  let pkg_resp = @json.parse(@CoreFfi.pack_pkg(pkg_req.stringify()))
+  guard pkg_resp is Object(pobj) else { fail("expected JSON object from pack_pkg") }
+  assert_eq(pobj.get("ok"), Some(Json::boolean(true)))
+  assert_true(@CoreFfi.fs_is_file(pkg_path))
+
+  if (@CoreFfi.fs_is_file("/usr/bin/hdiutil") catch { _ => false }) {
+    let hv = @CoreFfi.exec("/usr/bin/hdiutil", ["verify", dmg_path])
+    assert_eq(hv.exit_code, 0)
+  }
+  if (@CoreFfi.fs_is_file("/usr/sbin/pkgutil") catch { _ => false }) {
+    let exp_dir = "\{base}/expanded"
+    let pe = @CoreFfi.exec("/usr/sbin/pkgutil", ["--expand-full", pkg_path, exp_dir])
+    assert_eq(pe.exit_code, 0)
+    assert_true(
+      @CoreFfi.fs_is_file(
+        "\{exp_dir}/dev.opraying.rustpkgdmg.pkg/Payload/RustPkgDmg.app/Contents/MacOS/RustPkgDmg",
+      ),
+    )
+  }
+  @CoreFfi.fs_remove_all(base)
+}

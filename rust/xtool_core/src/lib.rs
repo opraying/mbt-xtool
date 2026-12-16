@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, DateTime, ZipArchive, ZipWriter};
 
+mod apple_pack;
 mod apple_sign;
 mod crypto_net;
 mod ios_devices;
@@ -25,7 +26,8 @@ mod winappsdk;
 mod xip_extract;
 mod xwin_install;
 
-pub use apple_sign::{xtool_apple_sign, xtool_apple_verify_info};
+pub use apple_pack::{xtool_macho_lipo, xtool_pack_dmg, xtool_pack_pkg};
+pub use apple_sign::{xtool_apple_notarize, xtool_apple_sign, xtool_apple_verify_info};
 pub use crypto_net::{
     xtool_crypto_ed25519_keygen, xtool_crypto_ed25519_sign, xtool_crypto_ed25519_verify,
     xtool_crypto_es256_sign, xtool_crypto_es256_verify, xtool_crypto_p256_keygen,

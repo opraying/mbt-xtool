@@ -528,17 +528,149 @@ async fn probe_core_tools(home : String) -> (String, Array[ProbeItem]) {
 }
 
 ///|
-async fn probe_apple_tools(host_os : String) -> Array[ProbeItem] {
+async fn find_extracted_apple_sdk_root(
+  root : String,
+  sdk_name : String,
+) -> String? {
+  if root.length() == 0 || !is_dir(root) {
+    return None
+  }
+  let sdk_prefix = match sdk_name {
+    "iphoneos" => "iPhoneOS"
+    "iphonesimulator" => "iPhoneSimulator"
+    _ => "MacOSX"
+  }
+  let plat_subdir = match sdk_name {
+    "iphoneos" => "iPhoneOS.platform/Developer/SDKs"
+    "iphonesimulator" => "iPhoneSimulator.platform/Developer/SDKs"
+    _ => "MacOSX.platform/Developer/SDKs"
+  }
+  let direct_dirs : Array[String] = [
+    root,
+    join_path(root, "Xcode.app/Contents/Developer/Platforms/\{plat_subdir}"),
+    join_path(root, "Contents/Developer/Platforms/\{plat_subdir}"),
+    join_path(root, "Platforms/\{plat_subdir}"),
+    join_path(root, "SDKs"),
+  ]
+  for dir in direct_dirs {
+    if !is_dir(dir) {
+      continue
+    }
+    let has_sdk_marker = is_dir(join_path(dir, "System/Library/Frameworks")) ||
+      path_exists(join_path(dir, "SDKSettings.json"))
+    if dir.contains(sdk_prefix) && has_sdk_marker {
+      return Some(dir)
+    }
+    let entries = list_dir_safe(dir)
+    entries.sort()
+    for entry in entries {
+      if entry.has_prefix(sdk_prefix) && entry.has_suffix(".sdk") {
+        let cand = join_path(dir, entry)
+        if is_dir(join_path(cand, "System/Library/Frameworks")) ||
+          path_exists(join_path(cand, "SDKSettings.json")) {
+          return Some(cand)
+        }
+      }
+    }
+  }
+  None
+}
+
+///|
+async fn find_darwin_cross_sdk(home : String, sdk_name : String) -> String? {
+  let roots : Array[String] = []
+  for env_name in ["DARWIN_SYSROOT", "MACOS_SYSROOT", "XTOOL_HOME"] {
+    match non_empty_env(env_name) {
+      Some(v) =>
+        if env_name == "XTOOL_HOME" {
+          roots.push(join_path(v, "sdks/darwin"))
+        } else {
+          roots.push(v)
+        }
+      None => ()
+    }
+  }
+  if home.length() > 0 {
+    roots.push(join_path(home, ".cache/mbt/sdk/darwin-sysroot"))
+    roots.push(join_path(home, ".cache/mbt-xtool/sdks/darwin"))
+  }
+  for root in roots {
+    if find_extracted_apple_sdk_root(root, sdk_name) is Some(found) {
+      return Some(found)
+    }
+  }
+  None
+}
+
+///|
+async fn find_llvm_tool_in_env(tool : String) -> String? {
+  if non_empty_env("DEV_LLVM_BIN") is Some(dir) {
+    if find_in_dir(dir, tool) is Some(p) {
+      return Some(p)
+    }
+  }
+  if find_in_path(tool) is Some(p) {
+    return Some(p)
+  }
+  if find_nix_store_bin("dev-llvm", tool) is Some(p) {
+    return Some(p)
+  }
+  None
+}
+
+///|
+async fn probe_apple_tools(
+  host_os : String,
+  home : String,
+) -> Array[ProbeItem] {
   let items : Array[ProbeItem] = []
   if host_os != "macos" {
+    let clang_path = find_llvm_tool_in_env("clang")
+    let lld_path = match find_llvm_tool_in_env("ld64.lld") {
+      Some(p) => Some(p)
+      None => find_llvm_tool_in_env("lld")
+    }
+    let cross_cc_ok = clang_path is Some(_) && lld_path is Some(_)
     items.push({
-      name: "apple-host",
+      name: "darwin-cross-clang",
       category: "apple",
-      ok: false,
-      path: "",
+      ok: cross_cc_ok,
+      path: clang_path.unwrap_or(""),
       version: "",
-      detail: "Xcode/xcrun probes require macOS; use `mx sdk extract-xcode` + DARWIN_SYSROOT for cross-host builds",
+      detail: if cross_cc_ok {
+        "LLVM clang + lld (\{lld_path.unwrap_or("")})"
+      } else {
+        "Cross-host Darwin builds require LLVM clang and lld/ld64.lld"
+      },
     })
+    for
+      pair in [
+        ("macosx-sdk", "macosx", "MacOSX.sdk"),
+        ("iphoneos-sdk", "iphoneos", "iPhoneOS.sdk"),
+        ("iphonesimulator-sdk", "iphonesimulator", "iPhoneSimulator.sdk"),
+      ] {
+      let (probe_name, sdk_name, label) = pair
+      match find_darwin_cross_sdk(home, sdk_name) {
+        Some(sdk_path) =>
+          items.push({
+            name: probe_name,
+            category: "apple",
+            ok: true,
+            path: sdk_path,
+            version: "",
+            detail: "Cross-host \{label} (DARWIN_SYSROOT)",
+          })
+        None =>
+          items.push({
+            name: probe_name,
+            category: "apple",
+            ok: false,
+            path: "",
+            version: "",
+            detail: "Set DARWIN_SYSROOT or run `mx sdk extract-xcode <Xcode.xip>` for \{label}",
+          })
+      }
+    }
     return items
   }
   let (xs_code, xs_out, _) = run_cmd("xcode-select", ["-p"])
@@ -1156,6 +1288,10 @@ pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
   let has_zig = probe_ok(report.probes, "zig")
   let has_xcode = probe_ok(report.probes, "macosx-sdk") ||
     probe_ok(report.probes, "xcode-select")
+  let has_macosx_sdk = probe_ok(report.probes, "macosx-sdk")
+  let has_iphoneos_sdk = probe_ok(report.probes, "iphoneos-sdk")
+  let has_iossim_sdk = probe_ok(report.probes, "iphonesimulator-sdk")
+  let has_darwin_clang = probe_ok(report.probes, "darwin-cross-clang")
   let has_ndk = probe_ok(report.probes, "android-ndk")
   let has_bt = probe_ok(report.probes, "android-build-tools") &&
     probe_ok(report.probes, "android-platform")
@@ -1166,7 +1302,27 @@ pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
   let is_win = report.host_os == "windows"
 
   let rows : Array[TargetCapability] = []
-  let mac_build = if has_moon && is_mac && has_xcode { "ok" } else { "missing" }
+  let mac_build = if has_moon &&
+    ((is_mac && has_xcode) || (!is_mac && has_darwin_clang && has_macosx_sdk)) {
+    "ok"
+  } else {
+    "missing"
+  }
+  let ios_sim_build = if has_moon &&
+    ((is_mac && has_xcode) || (!is_mac && has_darwin_clang && has_iossim_sdk)) {
+    "ok"
+  } else {
+    "missing"
+  }
+  let ios_build = if has_moon &&
+    (
+      (is_mac && has_xcode) ||
+      (!is_mac && has_darwin_clang && has_iphoneos_sdk)
+    ) {
+    "ok"
+  } else {
+    "missing"
+  }
   rows.push({
     target: "macos-arm64",
     build_state: mac_build,
@@ -1181,7 +1337,7 @@ pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
     } else if is_mac {
       "xcode-select --install"
     } else {
-      "mx sdk extract-xcode <Xcode.xip>"
+      "mx sdk extract-xcode <Xcode.xip> (or set DARWIN_SYSROOT)"
     },
   })
   rows.push({
@@ -1198,37 +1354,41 @@ pub fn compute_target_matrix(report : DoctorReport) -> Array[TargetCapability] {
     } else if is_mac {
       "xcode-select --install"
     } else {
-      "mx sdk extract-xcode <Xcode.xip>"
+      "mx sdk extract-xcode <Xcode.xip> (or set DARWIN_SYSROOT)"
     },
   })
   rows.push({
     target: "ios-sim-arm64",
-    build_state: mac_build,
-    pack_state: mac_build,
-    run_state: if is_mac && mac_build == "ok" {
+    build_state: ios_sim_build,
+    pack_state: ios_sim_build,
+    run_state: if is_mac && ios_sim_build == "ok" {
       "ok"
     } else {
       "na"
     },
-    fix: if mac_build == "ok" {
+    fix: if ios_sim_build == "ok" {
       ""
+    } else if is_mac {
+      "Requires Xcode iOS Simulator SDK"
     } else {
-      "Requires Xcode iOS SDK"
+      "mx sdk extract-xcode <Xcode.xip> (or set DARWIN_SYSROOT with iPhoneSimulator.sdk)"
     },
   })
   rows.push({
     target: "ios-arm64",
-    build_state: mac_build,
-    pack_state: mac_build,
-    run_state: if is_mac && mac_build == "ok" {
+    build_state: ios_build,
+    pack_state: ios_build,
+    run_state: if is_mac && ios_build == "ok" {
       "ok"
     } else {
       "na"
     },
-    fix: if mac_build == "ok" {
+    fix: if ios_build == "ok" {
       ""
-    } else {
+    } else if is_mac {
       "Requires Xcode iOS SDK"
+    } else {
+      "mx sdk extract-xcode <Xcode.xip> (or set DARWIN_SYSROOT with iPhoneOS.sdk)"
     },
   })
   let and_build = if has_moon && has_ndk { "ok" } else { "missing" }
@@ -1467,8 +1627,13 @@ pub async fn run_doctor(target_filter : String?) -> DoctorReport {
   let mut win_items : Array[ProbeItem] = []
   let mut js_items : Array[ProbeItem] = []
 
+  let has_darwin_env = non_empty_env("DARWIN_SYSROOT") is Some(_) ||
+    non_empty_env("MACOS_SYSROOT") is Some(_) ||
+    non_empty_env("XTOOL_HOME") is Some(_) ||
+    is_dir(join_path(home, ".cache/mbt/sdk/darwin-sysroot")) ||
+    is_dir(join_path(home, ".cache/mbt-xtool/sdks/darwin"))
   let do_apple = should_probe_category(target_filter, "apple") &&
-    (host_os == "macos" || target_filter is Some(_))
+    (host_os == "macos" || target_filter is Some(_) || has_darwin_env)
   let do_android = should_probe_category(target_filter, "android")
   let do_linux = should_probe_category(target_filter, "linux")
   let do_llvm = should_probe_category(target_filter, "llvm")
@@ -1482,7 +1647,7 @@ pub async fn run_doctor(target_filter : String?) -> DoctorReport {
       core_items = items
     })
     if do_apple {
-      group.spawn_bg(() => apple_items = probe_apple_tools(host_os))
+      group.spawn_bg(() => apple_items = probe_apple_tools(host_os, home))
     }
     if do_android {
       group.spawn_bg(() => android_items = probe_android_tools(home))

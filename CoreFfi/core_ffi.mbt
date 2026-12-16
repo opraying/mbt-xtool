@@ -256,6 +256,38 @@ extern "C" fn c_xtool_apple_verify_info(
 
 ///|
 #borrow(buf)
+extern "C" fn c_xtool_apple_notarize(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_apple_notarize"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_macho_lipo(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_macho_lipo"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_pack_dmg(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_pack_dmg"
+
+///|
+#borrow(buf)
+extern "C" fn c_xtool_pack_pkg(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_pack_pkg"
+
+///|
+#borrow(buf)
 extern "C" fn c_xtool_xip_extract(
   buf : Bytes,
   off : Int32,
@@ -467,6 +499,26 @@ pub fn apple_sign(spec_json : String) -> String raise CoreError {
 pub fn apple_verify_info(path : String) -> String raise CoreError {
   let req = Json::object({ "path": Json::string(path) })
   call_json_raw_ffi(c_xtool_apple_verify_info, req.stringify())
+}
+
+///|
+pub fn apple_notarize(spec_json : String) -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_apple_notarize, spec_json)
+}
+
+///|
+pub fn macho_lipo(spec_json : String) -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_macho_lipo, spec_json)
+}
+
+///|
+pub fn pack_dmg(spec_json : String) -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_pack_dmg, spec_json)
+}
+
+///|
+pub fn pack_pkg(spec_json : String) -> String raise CoreError {
+  call_json_raw_ffi(c_xtool_pack_pkg, spec_json)
 }
 
 ///|

@@ -38,6 +38,10 @@ extern uint8_t *xtool_rpm_pack(const uint8_t *spec_ptr, size_t spec_len, size_t 
 extern uint8_t *xtool_appimage_pack(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_apple_sign(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_apple_verify_info(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_apple_notarize(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_macho_lipo(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_pack_dmg(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_pack_pkg(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_xip_extract(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_xwin_install(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_winappsdk_install(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
@@ -237,6 +241,34 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_apple_verify_info(
     int32_t off,
     int32_t len) {
   return call_rust_bytes_fn(xtool_apple_verify_info, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_apple_notarize(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_apple_notarize, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_macho_lipo(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_macho_lipo, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_pack_dmg(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_pack_dmg, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_pack_pkg(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_pack_pkg, buf, off, len);
 }
 
 MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_xip_extract(

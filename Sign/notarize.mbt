@@ -1,6 +1,8 @@
 ///|
-/// Apple notarization (`xcrun notarytool`) and stapling (`xcrun stapler`)
-/// with automatic JSON parsing, rejection log retrieval, and secret redaction.
+/// Cross-platform Apple notarization and stapling:
+/// uses pure-Rust Notary v2 + S3 SigV4 + `apple-codesign` Stapler when API key is
+/// configured (works on Linux/Windows/macOS), or `xcrun notarytool` / `stapler`
+/// when using a macOS `--keychain-profile`.
 
 ///|
 #derive(Eq, Debug)
@@ -177,11 +179,6 @@ pub fn notarize_apple(
   if clean_path.is_empty() {
     raise SignError("notarize_apple requires a non-empty artifact path")
   }
-  if !(@CoreFfi.fs_is_file("/usr/bin/xcrun") catch { _ => false }) {
-    raise SignError(
-      "Apple notarization (`xcrun notarytool`) requires a macOS host with Xcode",
-    )
-  }
   let secrets : Array[String] = []
   if spec.key_path is Some(k) {
     secrets.push(k)
@@ -194,6 +191,56 @@ pub fn notarize_apple(
   }
   if spec.keychain_profile is Some(kp) {
     secrets.push(kp)
+  }
+
+  let use_keychain = spec.keychain_profile is Some(kp) && !kp.trim().is_empty()
+  if !use_keychain {
+    match (spec.key_path, spec.key_id, spec.issuer_id) {
+      (Some(kp), Some(kid), Some(iss)) => {
+        let req = Json::object({
+          "artifact_path": Json::string(clean_path),
+          "key_path": Json::string(kp),
+          "key_id": Json::string(kid),
+          "issuer_id": Json::string(iss),
+          "staple": Json::boolean(spec.staple),
+        })
+        let raw = @CoreFfi.apple_notarize(req.stringify()) catch {
+          err =>
+            raise SignError(
+              "Apple notarization failed: \{redact_secrets("\{err}", secrets)}",
+            )
+        }
+        let obj = parse_json_object(raw, "apple_notarize")
+        guard obj.get("ok") is Some(True) else {
+          raise SignError("apple_notarize returned ok=false")
+        }
+        return {
+          submission_id: match obj.get("submission_id") {
+            Some(String(s)) => s
+            _ => ""
+          },
+          status: match obj.get("status") {
+            Some(String(s)) => s
+            _ => "Accepted"
+          },
+          stapled: match obj.get("stapled") {
+            Some(True) => true
+            _ => false
+          },
+          log_summary: match obj.get("log_summary") {
+            Some(String(s)) => s
+            _ => "Accepted"
+          },
+        }
+      }
+      _ => ()
+    }
+  }
+
+  if !(@CoreFfi.fs_is_file("/usr/bin/xcrun") catch { _ => false }) {
+    raise SignError(
+      "Apple notarization requires --notary-key + --notary-key-id + --notary-issuer (MX_NOTARY_KEY/KEY_ID/ISSUER) on non-macOS hosts",
+    )
   }
 
   let is_dir = @CoreFfi.fs_is_dir(clean_path) catch { _ => false }

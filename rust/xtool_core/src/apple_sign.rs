@@ -112,7 +112,7 @@ pub extern "C" fn xtool_apple_verify_info(
     })
 }
 
-fn load_pem_identity(
+pub(crate) fn load_pem_identity(
     cert_pem_path: &str,
     key_pem_path: &str,
 ) -> Result<(Vec<CapturedX509Certificate>, InMemoryPrivateKey), String> {
@@ -416,12 +416,476 @@ fn apple_verify_info_impl(path: &Path) -> Result<AppleVerifyResp, String> {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Cross-platform Apple Notary v2 + S3 SigV4 + Ticket Stapler
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize)]
+struct AppleNotarizeSpec {
+    artifact_path: String,
+    key_path: String,
+    key_id: String,
+    issuer_id: String,
+    #[serde(default = "default_true")]
+    staple: bool,
+    #[serde(default = "default_wait_secs")]
+    wait_seconds: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_wait_secs() -> u64 {
+    900
+}
+
+#[derive(Serialize)]
+struct AppleNotarizeResp {
+    ok: bool,
+    submission_id: String,
+    status: String,
+    stapled: bool,
+    log_summary: String,
+}
+
+fn civil_from_unix_seconds(secs: u64) -> (i64, u32, u32, u32, u32, u32) {
+    let sec = (secs % 60) as u32;
+    let total_min = secs / 60;
+    let min = (total_min % 60) as u32;
+    let total_hrs = total_min / 60;
+    let hour = (total_hrs % 24) as u32;
+    let days = (total_hrs / 24) as i64;
+    // Howard Hinnant civil-from-days algorithm (epoch 1970-01-01)
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d, hour, min, sec)
+}
+
+fn sign_appstore_connect_jwt(
+    key_pem: &str,
+    key_id: &str,
+    issuer_id: &str,
+    now_secs: u64,
+) -> Result<String, String> {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+    use base64::Engine;
+    use p256::ecdsa::signature::Signer;
+    use p256::ecdsa::{Signature, SigningKey};
+    use p256::pkcs8::DecodePrivateKey;
+
+    let signing_key = SigningKey::from_pkcs8_pem(key_pem.trim())
+        .map_err(|e| format!("parse App Store Connect ES256 .p8 key: {e}"))?;
+    let header = serde_json::json!({
+        "alg": "ES256",
+        "kid": key_id,
+        "typ": "JWT",
+    });
+    let claims = serde_json::json!({
+        "iss": issuer_id,
+        "iat": now_secs,
+        "exp": now_secs + 900,
+        "aud": "appstoreconnect-v1",
+    });
+    let header_b64 = URL_SAFE_NO_PAD.encode(header.to_string().as_bytes());
+    let claims_b64 = URL_SAFE_NO_PAD.encode(claims.to_string().as_bytes());
+    let signing_input = format!("{header_b64}.{claims_b64}");
+    let sig: Signature = signing_key.sign(signing_input.as_bytes());
+    let sig_b64 = URL_SAFE_NO_PAD.encode(sig.to_bytes());
+    Ok(format!("{signing_input}.{sig_b64}"))
+}
+
+fn lower_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn aws_uri_encode_path(key: &str) -> String {
+    let mut out = String::with_capacity(key.len() + 8);
+    if !key.starts_with('/') {
+        out.push('/');
+    }
+    for b in key.as_bytes() {
+        let ch = *b as char;
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '~' | '/') {
+            out.push(ch);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn build_s3_sigv4_headers(
+    host: &str,
+    object_key: &str,
+    payload_sha256: &str,
+    access_key: &str,
+    secret_key: &str,
+    session_token: &str,
+    region: &str,
+    now_secs: u64,
+) -> (String, String) {
+    use ring::hmac;
+    use sha2::{Digest, Sha256};
+
+    let (y, m, d, hh, mm, ss) = civil_from_unix_seconds(now_secs);
+    let datestamp = format!("{y:04}{m:02}{d:02}");
+    let amz_date = format!("{datestamp}T{hh:02}{mm:02}{ss:02}Z");
+    let canonical_uri = aws_uri_encode_path(object_key);
+    let canonical_headers = format!(
+        "host:{host}\nx-amz-content-sha256:{payload_sha256}\nx-amz-date:{amz_date}\nx-amz-security-token:{session_token}\n"
+    );
+    let signed_headers = "host;x-amz-content-sha256;x-amz-date;x-amz-security-token";
+    let canonical_request = format!(
+        "PUT\n{canonical_uri}\n\n{canonical_headers}\n{signed_headers}\n{payload_sha256}"
+    );
+    let req_hash = lower_hex(&Sha256::digest(canonical_request.as_bytes()));
+    let scope = format!("{datestamp}/{region}/s3/aws4_request");
+    let string_to_sign = format!("AWS4-HMAC-SHA256\n{amz_date}\n{scope}\n{req_hash}");
+
+    let hmac_sign = |key_bytes: &[u8], msg: &[u8]| -> Vec<u8> {
+        let k = hmac::Key::new(hmac::HMAC_SHA256, key_bytes);
+        hmac::sign(&k, msg).as_ref().to_vec()
+    };
+    let k_date = hmac_sign(format!("AWS4{secret_key}").as_bytes(), datestamp.as_bytes());
+    let k_region = hmac_sign(&k_date, region.as_bytes());
+    let k_service = hmac_sign(&k_region, b"s3");
+    let k_signing = hmac_sign(&k_service, b"aws4_request");
+    let sig = lower_hex(&hmac_sign(&k_signing, string_to_sign.as_bytes()));
+
+    let authorization = format!(
+        "AWS4-HMAC-SHA256 Credential={access_key}/{scope}, SignedHeaders={signed_headers}, Signature={sig}"
+    );
+    (amz_date, authorization)
+}
+
+fn zip_bundle_dir_in_memory(bundle_dir: &Path) -> Result<Vec<u8>, String> {
+    use std::io::{Cursor, Write};
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ZipWriter};
+
+    let root_name = bundle_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| format!("invalid bundle directory '{}'", bundle_dir.display()))?;
+    let mut zf = ZipWriter::new(Cursor::new(Vec::new()));
+
+    fn add_rec(
+        disk: &Path,
+        zip_rel: &str,
+        zf: &mut ZipWriter<Cursor<Vec<u8>>>,
+    ) -> Result<(), String> {
+        let meta = fs::symlink_metadata(disk)
+            .map_err(|e| format!("stat '{}': {e}", disk.display()))?;
+        let ft = meta.file_type();
+        if ft.is_symlink() {
+            let target = fs::read_link(disk)
+                .map_err(|e| format!("read_link '{}': {e}", disk.display()))?;
+            let target_s = target.to_string_lossy().replace('\\', "/");
+            let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
+            zf.add_symlink(zip_rel, &target_s, opts)
+                .map_err(|e| format!("zip add_symlink '{zip_rel}': {e}"))?;
+            return Ok(());
+        }
+        if ft.is_file() {
+            #[cfg(unix)]
+            let is_exec = {
+                use std::os::unix::fs::PermissionsExt;
+                (meta.permissions().mode() & 0o111) != 0
+            };
+            #[cfg(not(unix))]
+            let is_exec = false;
+            let opts = SimpleFileOptions::default()
+                .compression_method(CompressionMethod::Deflated)
+                .unix_permissions(if is_exec { 0o755 } else { 0o644 });
+            zf.start_file(zip_rel, opts)
+                .map_err(|e| format!("zip start_file '{zip_rel}': {e}"))?;
+            let bytes = fs::read(disk).map_err(|e| format!("read '{}': {e}", disk.display()))?;
+            zf.write_all(&bytes)
+                .map_err(|e| format!("zip write '{zip_rel}': {e}"))?;
+            return Ok(());
+        }
+        if ft.is_dir() {
+            let mut entries = Vec::new();
+            for item in fs::read_dir(disk)
+                .map_err(|e| format!("read_dir '{}': {e}", disk.display()))?
+            {
+                let item = item.map_err(|e| format!("read_dir entry: {e}"))?;
+                entries.push(item.path());
+            }
+            entries.sort();
+            for child in entries {
+                let cname = child
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .ok_or_else(|| format!("non-UTF-8 path '{}'", child.display()))?;
+                let child_zip = format!("{zip_rel}/{cname}");
+                add_rec(&child, &child_zip, zf)?;
+            }
+        }
+        Ok(())
+    }
+
+    add_rec(bundle_dir, root_name, &mut zf)?;
+    let cursor = zf.finish().map_err(|e| format!("finish zip: {e}"))?;
+    Ok(cursor.into_inner())
+}
+
+#[no_mangle]
+pub extern "C" fn xtool_apple_notarize(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    crate::ffi_guard(out_len, || {
+        let bytes = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+            Ok(b) => b,
+            Err(e) => return return_err(e, out_len),
+        };
+        let spec: AppleNotarizeSpec = match serde_json::from_slice(bytes) {
+            Ok(s) => s,
+            Err(e) => return return_err(&format!("invalid apple_notarize JSON: {e}"), out_len),
+        };
+        match apple_notarize_impl(&spec) {
+            Ok(resp) => return_json(&resp, out_len),
+            Err(e) => return return_err(&e, out_len),
+        }
+    })
+}
+
+fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn apple_notarize_impl(spec: &AppleNotarizeSpec) -> Result<AppleNotarizeResp, String> {
+    use sha2::{Digest, Sha256};
+    use std::time::{Duration, Instant};
+
+    let artifact_str = spec.artifact_path.trim();
+    if artifact_str.is_empty() {
+        return Err("apple_notarize requires artifact_path".to_string());
+    }
+    let artifact = Path::new(artifact_str);
+    if !artifact.exists() {
+        return Err(format!("notarize target does not exist: '{artifact_str}'"));
+    }
+    let key_pem = fs::read_to_string(spec.key_path.trim())
+        .map_err(|e| format!("read notary API key '{}': {e}", spec.key_path))?;
+    let key_id = spec.key_id.trim();
+    let issuer_id = spec.issuer_id.trim();
+    if key_id.is_empty() || issuer_id.is_empty() {
+        return Err("apple_notarize requires key_id and issuer_id".to_string());
+    }
+
+    let (upload_name, upload_bytes) = if artifact.is_dir() {
+        let base = artifact
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("app");
+        (format!("{base}.zip"), zip_bundle_dir_in_memory(artifact)?)
+    } else {
+        let base = artifact
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("artifact");
+        let data = fs::read(artifact).map_err(|e| format!("read '{artifact_str}': {e}"))?;
+        (base.to_string(), data)
+    };
+
+    let payload_sha256 = lower_hex(&Sha256::digest(&upload_bytes));
+    let client = reqwest::blocking::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|e| format!("build HTTP client: {e}"))?;
+
+    let mut jwt = sign_appstore_connect_jwt(&key_pem, key_id, issuer_id, now_unix_secs())?;
+    let mut jwt_issued_at = Instant::now();
+
+    let create_url = "https://appstoreconnect.apple.com/notary/v2/submissions";
+    let create_body = serde_json::json!({
+        "sha256": payload_sha256,
+        "submissionName": upload_name,
+    });
+    let create_resp = client
+        .post(create_url)
+        .bearer_auth(&jwt)
+        .json(&create_body)
+        .send()
+        .map_err(|e| format!("Notary v2 create submission failed: {e}"))?;
+    let create_status = create_resp.status();
+    let create_text = create_resp
+        .text()
+        .map_err(|e| format!("read Notary v2 create submission body: {e}"))?;
+    if !create_status.is_success() {
+        return Err(format!(
+            "Apple Notary v2 create submission HTTP {create_status}: {create_text}"
+        ));
+    }
+    let create_json: serde_json::Value = serde_json::from_str(&create_text)
+        .map_err(|e| format!("parse Notary v2 create response: {e}"))?;
+    let submission_id = create_json
+        .pointer("/data/id")
+        .and_then(|v| v.as_str())
+        .ok_or_else(|| "Notary v2 response missing data.id".to_string())?
+        .to_string();
+    let attrs = create_json
+        .pointer("/data/attributes")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| "Notary v2 response missing data.attributes".to_string())?;
+    let aws_ak = attrs
+        .get("awsAccessKeyId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let aws_sk = attrs
+        .get("awsSecretAccessKey")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let aws_tok = attrs
+        .get("awsSessionToken")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let bucket = attrs.get("bucket").and_then(|v| v.as_str()).unwrap_or("");
+    let object_key = attrs.get("object").and_then(|v| v.as_str()).unwrap_or("");
+    if aws_ak.is_empty() || aws_sk.is_empty() || bucket.is_empty() || object_key.is_empty() {
+        return Err("Notary v2 response missing S3 upload credentials/location".to_string());
+    }
+
+    let s3_host = format!("{bucket}.s3.us-west-2.amazonaws.com");
+    let encoded_path = aws_uri_encode_path(object_key);
+    let s3_url = format!("https://{s3_host}{encoded_path}");
+    let (amz_date, authorization) = build_s3_sigv4_headers(
+        &s3_host,
+        object_key,
+        &payload_sha256,
+        aws_ak,
+        aws_sk,
+        aws_tok,
+        "us-west-2",
+        now_unix_secs(),
+    );
+    let put_resp = client
+        .put(&s3_url)
+        .header("host", &s3_host)
+        .header("x-amz-date", &amz_date)
+        .header("x-amz-content-sha256", &payload_sha256)
+        .header("x-amz-security-token", aws_tok)
+        .header("authorization", &authorization)
+        .body(upload_bytes)
+        .send()
+        .map_err(|e| format!("Notary S3 upload failed: {e}"))?;
+    let put_status = put_resp.status();
+    if !put_status.is_success() {
+        let err_body = put_resp.text().unwrap_or_default();
+        return Err(format!("Notary S3 upload HTTP {put_status}: {err_body}"));
+    }
+
+    let poll_url = format!("{create_url}/{submission_id}");
+    let wait_limit = Duration::from_secs(spec.wait_seconds.max(10));
+    let start = Instant::now();
+    let final_status: String;
+    loop {
+        if jwt_issued_at.elapsed() > Duration::from_secs(600) {
+            jwt = sign_appstore_connect_jwt(&key_pem, key_id, issuer_id, now_unix_secs())?;
+            jwt_issued_at = Instant::now();
+        }
+        let resp = client
+            .get(&poll_url)
+            .bearer_auth(&jwt)
+            .send()
+            .map_err(|e| format!("Notary status poll failed: {e}"))?;
+        let st = resp.status();
+        let body = resp.text().unwrap_or_default();
+        if !st.is_success() {
+            return Err(format!("Notary status poll HTTP {st}: {body}"));
+        }
+        let parsed: serde_json::Value =
+            serde_json::from_str(&body).map_err(|e| format!("parse Notary status: {e}"))?;
+        let status_str = parsed
+            .pointer("/data/attributes/status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown")
+            .to_string();
+        if status_str != "In Progress" {
+            final_status = status_str;
+            break;
+        }
+        if start.elapsed() >= wait_limit {
+            return Err(format!(
+                "Apple notarization timed out after {}s (submission_id={submission_id})",
+                wait_limit.as_secs()
+            ));
+        }
+        std::thread::sleep(Duration::from_secs(5));
+    }
+
+    if final_status != "Accepted" {
+        let log_url = format!("{create_url}/{submission_id}/logs");
+        let mut log_detail = String::new();
+        if let Ok(lr) = client.get(&log_url).bearer_auth(&jwt).send() {
+            if let Ok(lj) = lr.json::<serde_json::Value>() {
+                if let Some(dev_url) = lj.pointer("/data/attributes/developerLogUrl").and_then(|v| v.as_str()) {
+                    if let Ok(dl) = client.get(dev_url).send() {
+                        log_detail = dl.text().unwrap_or_default();
+                    }
+                }
+            }
+        }
+        return Err(format!(
+            "Apple notarization rejected (id={submission_id}, status={final_status}): {log_detail}"
+        ));
+    }
+
+    let low = artifact_str.to_ascii_lowercase();
+    let is_staplable = low.ends_with(".app") || low.ends_with(".dmg") || low.ends_with(".pkg");
+    let mut stapled = false;
+    if spec.staple && is_staplable {
+        let stapler = apple_codesign::stapling::Stapler::new()
+            .map_err(|e| format!("init Stapler: {e}"))?;
+        stapler
+            .staple_path(artifact)
+            .map_err(|e| format!("staple '{artifact_str}': {e}"))?;
+        stapled = true;
+    }
+
+    Ok(AppleNotarizeResp {
+        ok: true,
+        submission_id,
+        status: final_status,
+        stapled,
+        log_summary: "Accepted".to_string(),
+    })
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    /// Build a minimal valid 64-bit arm64 Mach-O executable with LC_BUILD_VERSION and __TEXT/__LINKEDIT.
+    pub(crate) fn build_minimal_macho_arch(cputype: u32, cpusubtype: u32) -> Vec<u8> {
+        build_minimal_macho_with_arch(cputype, cpusubtype, (16, 0, 0), (18, 0, 0))
+    }
+
+    /// Build a minimal valid 64-bit Mach-O executable with LC_BUILD_VERSION and __TEXT/__LINKEDIT.
     fn build_minimal_macho(minos: (u16, u8, u8), sdk: (u16, u8, u8)) -> Vec<u8> {
+        build_minimal_macho_with_arch(0x0100_000c, 0, minos, sdk)
+    }
+
+    fn build_minimal_macho_with_arch(
+        cputype: u32,
+        cpusubtype: u32,
+        minos: (u16, u8, u8),
+        sdk: (u16, u8, u8),
+    ) -> Vec<u8> {
         let mut buf = vec![0u8; 0x8000];
         let minos_u32 = ((minos.0 as u32) << 16) | ((minos.1 as u32) << 8) | (minos.2 as u32);
         let sdk_u32 = ((sdk.0 as u32) << 16) | ((sdk.1 as u32) << 8) | (sdk.2 as u32);
@@ -451,8 +915,8 @@ mod tests {
         let sizeofcmds = (72 + 152 + 72 + 24) as u32;
 
         write_u32(&mut buf, &mut off, 0xfeed_facf); // MH_MAGIC_64
-        write_u32(&mut buf, &mut off, 0x0100_000c); // CPU_TYPE_ARM64
-        write_u32(&mut buf, &mut off, 0); // CPU_SUBTYPE_ARM64_ALL
+        write_u32(&mut buf, &mut off, cputype);
+        write_u32(&mut buf, &mut off, cpusubtype);
         write_u32(&mut buf, &mut off, 2); // MH_EXECUTE
         write_u32(&mut buf, &mut off, 4); // ncmds
         write_u32(&mut buf, &mut off, sizeofcmds);
@@ -588,5 +1052,29 @@ mod tests {
         assert!(info_zero.sdk_warning.contains("0.0.0"));
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn notary_jwt_and_s3_sigv4_helpers() {
+        use p256::pkcs8::EncodePrivateKey;
+        let sk = p256::ecdsa::SigningKey::random(&mut p256::elliptic_curve::rand_core::OsRng);
+        let pem = sk.to_pkcs8_pem(p256::pkcs8::LineEnding::LF).unwrap();
+        let jwt = sign_appstore_connect_jwt(&pem, "KEY123", "ISSUER456", 1_700_000_000).unwrap();
+        let parts: Vec<&str> = jwt.split('.').collect();
+        assert_eq!(parts.len(), 3);
+
+        let (amz_date, auth) = build_s3_sigv4_headers(
+            "my-bucket.s3.us-west-2.amazonaws.com",
+            "folder/sub file.zip",
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "AKIAEXAMPLE",
+            "secretkey",
+            "sessToken",
+            "us-west-2",
+            1_700_000_000,
+        );
+        assert_eq!(amz_date, "20231114T221320Z");
+        assert!(auth.contains("Credential=AKIAEXAMPLE/20231114/us-west-2/s3/aws4_request"));
+        assert!(auth.contains("Signature="));
     }
 }

@@ -240,7 +240,7 @@ async fn resolve_default_xtool_exe() -> String noraise {
 }
 
 ///|
-/// Loads `mx.toml` and initializes an `XtoolContext` for `project_dir`.
+/// Loads `mx.jsonc` (or legacy `mx.toml`) and initializes an `XtoolContext` for `project_dir`.
 pub async fn XtoolContext::load(
   project_dir~ : String,
   manifest_path~ : String = "",
@@ -259,7 +259,15 @@ pub async fn XtoolContext::load(
   }
 
   let resolved_manifest = if manifest_path.trim().is_empty() {
-    join_path(abs_proj, "mx.toml")
+    let jsonc_cand = join_path(abs_proj, "mx.jsonc")
+    let toml_cand = join_path(abs_proj, "mx.toml")
+    if (@fs.exists(jsonc_cand) catch { _ => false }) {
+      jsonc_cand
+    } else if (@fs.exists(toml_cand) catch { _ => false }) {
+      toml_cand
+    } else {
+      jsonc_cand
+    }
   } else if is_abs_path(manifest_path) {
     manifest_path
   } else {
@@ -2213,6 +2221,14 @@ pub async fn XtoolContext::pack_macos_universal(
       cb(name, ms)
     }
   }
+  let stage_dir = join_path(self.out_dir, ".universal-stage")
+  @CoreFfi.fs_remove_all(stage_dir) catch {
+    _ => ()
+  }
+  @CoreFfi.fs_mkdir_all(stage_dir) catch {
+    err => raise XtoolError("mkdir '\{stage_dir}': \{err}")
+  }
+  let stage_xt : XtoolContext = { ..self, out_dir: stage_dir }
   let par_t0 = @CoreFfi.monotonic_ms()
   emit_phase("build-universal")
   let mut arm_res : Result[PackSummary, XtoolError]? = None
@@ -2221,7 +2237,7 @@ pub async fn XtoolContext::pack_macos_universal(
     group.spawn_bg(() => {
       arm_res = Some(
         Ok(
-          self.pack(
+          stage_xt.pack(
             MacosArm64,
             format="app",
             release~,
@@ -2238,7 +2254,7 @@ pub async fn XtoolContext::pack_macos_universal(
     group.spawn_bg(() => {
       x64_res = Some(
         Ok(
-          self.pack(
+          stage_xt.pack(
             MacosX86_64,
             format="app",
             release~,
@@ -2253,17 +2269,42 @@ pub async fn XtoolContext::pack_macos_universal(
       )
     })
   }) catch {
-    err => raise XtoolError("macos-universal parallel build failed: \{err}")
+    err => {
+      @CoreFfi.fs_remove_all(stage_dir) catch {
+        _ => ()
+      }
+      raise XtoolError("macos-universal parallel build failed: \{err}")
+    }
   }
   let arm = match arm_res {
     Some(Ok(v)) => v
-    Some(Err(e)) => raise e
-    None => raise XtoolError("macos-arm64 build task did not complete")
+    Some(Err(e)) => {
+      @CoreFfi.fs_remove_all(stage_dir) catch {
+        _ => ()
+      }
+      raise e
+    }
+    None => {
+      @CoreFfi.fs_remove_all(stage_dir) catch {
+        _ => ()
+      }
+      raise XtoolError("macos-arm64 build task did not complete")
+    }
   }
   let x64 = match x64_res {
     Some(Ok(v)) => v
-    Some(Err(e)) => raise e
-    None => raise XtoolError("macos-x86_64 build task did not complete")
+    Some(Err(e)) => {
+      @CoreFfi.fs_remove_all(stage_dir) catch {
+        _ => ()
+      }
+      raise e
+    }
+    None => {
+      @CoreFfi.fs_remove_all(stage_dir) catch {
+        _ => ()
+      }
+      raise XtoolError("macos-x86_64 build task did not complete")
+    }
   }
   let par_ms = @CoreFfi.monotonic_ms() - par_t0
   record_stage("build-universal", par_ms)
@@ -2272,7 +2313,12 @@ pub async fn XtoolContext::pack_macos_universal(
   emit_phase("merge")
   let uni_dir = join_path(self.out_dir, "macos-universal")
   @CoreFfi.fs_mkdir_all(uni_dir) catch {
-    err => raise XtoolError("mkdir '\{uni_dir}': \{err}")
+    err => {
+      @CoreFfi.fs_remove_all(stage_dir) catch {
+        _ => ()
+      }
+      raise XtoolError("mkdir '\{uni_dir}': \{err}")
+    }
   }
   let uni_app = join_path(uni_dir, "\{self.manifest.app.name}.app")
   let merged = @Pack.merge_macos_universal(
@@ -2281,7 +2327,15 @@ pub async fn XtoolContext::pack_macos_universal(
     uni_app,
     self.manifest.app.slug,
   ) catch {
-    err => raise XtoolError("merge macos-universal failed: \{err}")
+    err => {
+      @CoreFfi.fs_remove_all(stage_dir) catch {
+        _ => ()
+      }
+      raise XtoolError("merge macos-universal failed: \{err}")
+    }
+  }
+  @CoreFfi.fs_remove_all(stage_dir) catch {
+    _ => ()
   }
   record_stage("merge", @CoreFfi.monotonic_ms() - merge_t0)
 
