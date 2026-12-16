@@ -246,6 +246,11 @@ pub fn sign_windows(spec : WindowsSignSpec) -> String raise SignError {
   }
 
   // 3. Cross-host Unix osslsigncode with RFC 3161 failover
+  if spec.path.to_lower().has_suffix(".msix") {
+    raise SignError(
+      "osslsigncode does not support .msix containers; sign on Windows with signtool.exe or provide MX_WINDOWS_SIGN_COMMAND",
+    )
+  }
   guard spec.pfx_path is Some(pfx) && !pfx.is_empty() else {
     raise SignError(
       "Cross-host Windows signing requires --p12/--pfx <file.pfx> (with osslsigncode) or MX_WINDOWS_SIGN_COMMAND",

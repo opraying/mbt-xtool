@@ -694,6 +694,10 @@ fn normalize_tbd_targets_bytes(raw: &[u8]) -> Option<String> {
                 match v {
                     serde_json::Value::Array(arr) => {
                         let all_strings = !arr.is_empty() && arr.iter().all(|x| x.is_string());
+                        let all_target_objs = !arr.is_empty()
+                            && arr
+                                .iter()
+                                .all(|x| x.as_object().and_then(|o| o.get("target")).is_some());
                         if all_strings {
                             let mut seen = Vec::with_capacity(arr.len());
                             for item in arr.drain(..) {
@@ -702,6 +706,15 @@ fn normalize_tbd_targets_bytes(raw: &[u8]) -> Option<String> {
                                 }
                             }
                             *arr = seen;
+                        } else if all_target_objs {
+                            let mut seen_objs: Vec<serde_json::Value> = Vec::with_capacity(arr.len());
+                            for mut item in arr.drain(..) {
+                                dedup_target_arrays(&mut item);
+                                if !seen_objs.contains(&item) {
+                                    seen_objs.push(item);
+                                }
+                            }
+                            *arr = seen_objs;
                         } else {
                             for item in arr.iter_mut() {
                                 dedup_target_arrays(item);
@@ -732,39 +745,65 @@ fn normalize_tbd_targets_bytes(raw: &[u8]) -> Option<String> {
     let mut in_dash_targets = false;
     let mut dash_indent: usize = 0;
     let mut seen_dash: Vec<String> = Vec::new();
-    let mut in_bracket_targets = false;
+    let mut bracket_buf: Option<(String, String)> = None;
 
     for segment in replaced.split_inclusive('\n') {
+        if let Some((prefix, mut acc)) = bracket_buf.take() {
+            acc.push_str(segment);
+            if let Some(close_rel) = acc.find(']') {
+                let mid = &acc[..close_rel];
+                let post = &acc[close_rel..];
+                let mut dedup: Vec<String> = Vec::new();
+                for tok in mid.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                    let ts = tok.to_string();
+                    if !dedup.contains(&ts) {
+                        dedup.push(ts);
+                    }
+                }
+                out.push_str(&prefix);
+                out.push(' ');
+                out.push_str(&dedup.join(", "));
+                out.push(' ');
+                out.push_str(post);
+            } else {
+                bracket_buf = Some((prefix, acc));
+            }
+            continue;
+        }
+
         let trimmed = segment.trim_start();
         let indent = segment.len() - trimmed.len();
 
-        // Single-line `targets: [ a, b ]`
+        // Single-line or multiline `targets: [ ... ]`
         if trimmed.starts_with("targets:") || trimmed.starts_with("- targets:") {
-            in_bracket_targets = false;
             in_dash_targets = false;
             seen_dash.clear();
-            if let (Some(open), Some(close)) = (segment.find('['), segment.rfind(']')) {
-                if close > open {
-                    let pre = &segment[..=open];
-                    let mid = &segment[open + 1..close];
-                    let post = &segment[close..];
-                    let mut dedup: Vec<String> = Vec::new();
-                    for tok in mid.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                        let ts = tok.to_string();
-                        if !dedup.contains(&ts) {
-                            dedup.push(ts);
+            if let Some(open) = segment.find('[') {
+                if let Some(close) = segment.rfind(']') {
+                    if close > open {
+                        let pre = &segment[..=open];
+                        let mid = &segment[open + 1..close];
+                        let post = &segment[close..];
+                        let mut dedup: Vec<String> = Vec::new();
+                        for tok in mid.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+                            let ts = tok.to_string();
+                            if !dedup.contains(&ts) {
+                                dedup.push(ts);
+                            }
                         }
+                        out.push_str(pre);
+                        out.push(' ');
+                        out.push_str(&dedup.join(", "));
+                        out.push(' ');
+                        out.push_str(post);
+                        continue;
                     }
-                    out.push_str(pre);
-                    out.push(' ');
-                    out.push_str(&dedup.join(", "));
-                    out.push(' ');
-                    out.push_str(post);
+                } else {
+                    let pre = segment[..=open].to_string();
+                    let rest = segment[open + 1..].to_string();
+                    bracket_buf = Some((pre, rest));
                     continue;
                 }
-            } else if trimmed.trim_end().ends_with('[') {
-                in_bracket_targets = true;
-                seen_dash.clear();
             } else if trimmed
                 .trim_end()
                 .strip_prefix("targets:")
@@ -793,22 +832,12 @@ fn normalize_tbd_targets_bytes(raw: &[u8]) -> Option<String> {
             }
         }
 
-        if in_bracket_targets {
-            if trimmed.contains(']') {
-                in_bracket_targets = false;
-                seen_dash.clear();
-            } else {
-                let item = trimmed.trim().trim_end_matches(',').trim().to_string();
-                if !item.is_empty() {
-                    if seen_dash.contains(&item) {
-                        continue;
-                    }
-                    seen_dash.push(item);
-                }
-            }
-        }
-
         out.push_str(segment);
+    }
+
+    if let Some((prefix, acc)) = bracket_buf {
+        out.push_str(&prefix);
+        out.push_str(&acc);
     }
 
     if out != txt {
@@ -1079,12 +1108,22 @@ mod tests {
         assert!(norm_multi.contains("- arm64-watchos"));
         assert!(!norm_multi.contains("arm64e.x1"));
 
-        // TBD v5 JSON
+        // Multiline YAML bracket targets list
+        let multi_bracket = "--- !tapi-tbd\ntbd-version: 4\ntargets: [\n  arm64-ios, arm64e.x1-ios,\n  arm64-maccatalyst, arm64e.x1-maccatalyst ]\n";
+        let norm_bracket = normalize_tbd_targets_bytes(multi_bracket.as_bytes())
+            .expect("should normalize multiline bracket");
+        assert_eq!(norm_bracket.matches("arm64-ios").count(), 1);
+        assert_eq!(norm_bracket.matches("arm64-maccatalyst").count(), 1);
+
+        // TBD v5 JSON (both target_info objects and targets arrays)
         let tbd_v5 = r#"{"tapi_tbd_version":5,"main_library":{"target_info":[{"target":"arm64-ios"},{"target":"arm64e.x1-ios"}],"targets":["arm64-ios","arm64e.x1-ios","arm64e.x1-maccatalyst"]}}"#;
         let norm_v5 =
             normalize_tbd_targets_bytes(tbd_v5.as_bytes()).expect("should normalize TBD v5 JSON");
         assert!(!norm_v5.contains("arm64e.x1"));
         assert!(norm_v5.contains("arm64-maccatalyst"));
+        let v5_val: serde_json::Value = serde_json::from_str(&norm_v5).unwrap();
+        let ti = v5_val.pointer("/main_library/target_info").unwrap().as_array().unwrap();
+        assert_eq!(ti.len(), 1);
 
         let normal = "--- !tapi-tbd\ntargets: [ arm64-macos, arm64e-macos ]\n";
         assert!(normalize_tbd_targets_bytes(normal.as_bytes()).is_none());

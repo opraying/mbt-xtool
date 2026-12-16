@@ -33,7 +33,7 @@ plan (ubuntu-24.04)
   - Note: the slimmed `pack-cross` job delegates Windows `xwin` sysroot normalization, `clang` flag handling, and WinAppSDK case resolution directly to `mx` itself (`mx` built from latest `main` / next release).
 - **Post-pack quality gate & Apple notarization**:
   - Packed cross-platform artifacts (`.zip`, `.msix`, `.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `.apk`, `.aab`) and Apple outputs (`.app` before `.app.zip` archiving, `.dmg`, `.pkg`, `.ipa`) run through `mx inspect --json` in memory with zero temp extraction (checking PE `RT_MANIFEST` WinRT DLL completeness, XAR/UDIF metadata, bundle binaries, etc.). Unsigned open-source `.aab` warnings are downgraded to `::warning::` when `MX_ANDROID_KEYSTORE` is unset, while structural errors fail the job immediately.
-  - When `MX_NOTARY_KEY`, `MX_NOTARY_KEY_ID`, and `MX_NOTARY_ISSUER` are set, `pack-apple` automatically invokes `mx sign <artifact> --notarize` on produced macOS `.dmg`, `.pkg`, and `.app` bundles (before `.app.zip` archiving so the stapled ticket stays inside); when `MX_APPLE_INSTALLER_SIGN_IDENTITY` + `MX_APPLE_P12` are set, an ephemeral macOS keychain is created and deleted on exit.
+  - When `MX_NOTARY_KEY`, `MX_NOTARY_KEY_ID`, and `MX_NOTARY_ISSUER` are set, `pack-apple` automatically invokes `mx sign <artifact> --notarize` on produced macOS `.dmg`, `.pkg`, and `.app` bundles (before `.app.zip` archiving so the stapled ticket stays inside); when `MX_APPLE_P12` or `MX_APPLE_INSTALLER_P12` is set, an ephemeral macOS keychain is created and deleted on exit.
 
 ---
 

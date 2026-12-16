@@ -1101,23 +1101,32 @@ pub fn pack_windows_msix(spec : WindowsPackSpec) -> PackOutput raise PackError {
       seen_paths["\{slug}.exe.manifest".to_lower()] = true
     } else if mode_norm == "self-contained" || mode_norm.is_empty() {
       verify_winappsdk_self_contained_dir(rt_dir)
-      let servers = filter_winappsdk_servers(
-        rt_dir,
-        spec.winappsdk_profile,
-        meta.in_process_servers,
-      )
-      let manifest_xml = render_windows_manifest_with_servers(spec, servers)
-      let staged_exe = join_path(stage_dir, exe_archive_name)
-      @CoreFfi.fs_copy_file(spec.binary_path, staged_exe, mode=493) catch {
-        err => raise PackError("stage '\{staged_exe}': \{err}")
+      if spec.skip_manifest_embed {
+        entries.push(
+          Json::object({
+            "msix_path": Json::string(exe_archive_name),
+            "src_path": Json::string(spec.binary_path),
+          }),
+        )
+      } else {
+        let servers = filter_winappsdk_servers(
+          rt_dir,
+          spec.winappsdk_profile,
+          meta.in_process_servers,
+        )
+        let manifest_xml = render_windows_manifest_with_servers(spec, servers)
+        let staged_exe = join_path(stage_dir, exe_archive_name)
+        @CoreFfi.fs_copy_file(spec.binary_path, staged_exe, mode=493) catch {
+          err => raise PackError("stage '\{staged_exe}': \{err}")
+        }
+        embed_manifest_into_exe(staged_exe, manifest_xml, stage_dir)
+        entries.push(
+          Json::object({
+            "msix_path": Json::string(exe_archive_name),
+            "src_path": Json::string(staged_exe),
+          }),
+        )
       }
-      embed_manifest_into_exe(staged_exe, manifest_xml, stage_dir)
-      entries.push(
-        Json::object({
-          "msix_path": Json::string(exe_archive_name),
-          "src_path": Json::string(staged_exe),
-        }),
-      )
       for
         rt_pair in collect_winappsdk_runtime_files(
           rt_dir,

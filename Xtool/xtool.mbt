@@ -1868,20 +1868,118 @@ pub async fn XtoolContext::pack(
       } else {
         fmt_override
       }
-      match fmt {
-        "msix" | "windows-msix" =>
-          @Pack.pack_windows_msix(spec) catch {
-            err => raise XtoolError("Pack windows msix failed: \{err}")
+      if fmt != "msix" &&
+        fmt != "windows-msix" &&
+        fmt != "zip" &&
+        fmt != "windows-zip" &&
+        fmt != "exe" {
+        raise XtoolError(
+          "Unsupported Windows pack format '\{fmt}' (expected 'zip' or 'msix')",
+        )
+      }
+      let has_win_sign = !skip_codesign &&
+        (
+          non_empty_env_str("MX_WINDOWS_CERT_PATH") is Some(_) ||
+          non_empty_env_str("MX_WINDOWS_PFX") is Some(_) ||
+          non_empty_env_str("MX_WINDOWS_SIGN_COMMAND") is Some(_) ||
+          non_empty_env_str("MX_WINDOWS_CERT_SHA1") is Some(_)
+        )
+      let mut effective_spec = spec
+      let mut win_sign_stage : String? = None
+      if has_win_sign {
+        let sign_stage_dir = join_path(
+          self.out_dir,
+          ".win_sign_stage_\{tid}_\{@CoreFfi.unique_token()}",
+        )
+        @CoreFfi.fs_remove_all(sign_stage_dir) catch {
+          _ => ()
+        }
+        @CoreFfi.fs_mkdir_all(sign_stage_dir) catch {
+          err => raise XtoolError("mkdir windows sign stage: \{err}")
+        }
+        win_sign_stage = Some(sign_stage_dir)
+        let staged_exe = join_path(
+          sign_stage_dir,
+          "\{self.manifest.app.slug}.exe",
+        )
+        let external_manifest_mode = winappsdk_mode == "framework-bootstrap" ||
+          (
+            (fmt == "msix" || fmt == "windows-msix") &&
+            winappsdk_mode == "framework"
+          )
+        if external_manifest_mode {
+          @CoreFfi.fs_copy_file(bres.artifact_path, staged_exe, mode=493) catch {
+            err => {
+              let _ = @CoreFfi.fs_remove_all(sign_stage_dir) catch { _ => () }
+              raise XtoolError("stage windows exe for signing: \{err}")
+            }
           }
-        "zip" | "windows-zip" | "exe" =>
-          @Pack.pack_windows_zip(spec) catch {
-            err => raise XtoolError("Pack windows zip failed: \{err}")
+        } else {
+          @Pack.prepare_windows_manifest_exe(
+            spec,
+            bres.artifact_path,
+            staged_exe,
+            sign_stage_dir,
+          ) catch {
+            err => {
+              let _ = @CoreFfi.fs_remove_all(sign_stage_dir) catch { _ => () }
+              raise XtoolError("prepare windows exe for signing: \{err}")
+            }
+          }
+        }
+        let _ = @Sign.sign_windows(@Sign.WindowsSignSpec::new(staged_exe)) catch {
+          err => {
+            let _ = @CoreFfi.fs_remove_all(sign_stage_dir) catch { _ => () }
+            raise XtoolError("sign windows exe failed: \{err}")
+          }
+        }
+        effective_spec = @Pack.WindowsPackSpec::new(
+          app_name=spec.app_name,
+          slug=spec.slug,
+          identity_name=spec.identity_name,
+          publisher=spec.publisher,
+          publisher_display_name=spec.publisher_display_name,
+          version=spec.version,
+          arch=spec.arch,
+          binary_path=staged_exe,
+          out_dir=spec.out_dir,
+          capabilities=spec.capabilities,
+          dpi_awareness=spec.dpi_awareness,
+          utf8_codepage=spec.utf8_codepage,
+          icon_png=spec.icon_png,
+          assets=spec.assets,
+          llvm_rc_path=spec.llvm_rc_path,
+          min_os=spec.min_os,
+          winappsdk_root=spec.winappsdk_root,
+          winappsdk_mode=spec.winappsdk_mode,
+          winappsdk_profile=spec.winappsdk_profile,
+          skip_manifest_embed=!external_manifest_mode,
+        )
+      }
+      let win_out = match fmt {
+        "msix" | "windows-msix" =>
+          @Pack.pack_windows_msix(effective_spec) catch {
+            err => {
+              if win_sign_stage is Some(sd) {
+                let _ = @CoreFfi.fs_remove_all(sd) catch { _ => () }
+              }
+              raise XtoolError("Pack windows msix failed: \{err}")
+            }
           }
         _ =>
-          raise XtoolError(
-            "Unsupported Windows pack format '\{fmt}' (expected 'zip' or 'msix')",
-          )
+          @Pack.pack_windows_zip(effective_spec) catch {
+            err => {
+              if win_sign_stage is Some(sd) {
+                let _ = @CoreFfi.fs_remove_all(sd) catch { _ => () }
+              }
+              raise XtoolError("Pack windows zip failed: \{err}")
+            }
+          }
       }
+      if win_sign_stage is Some(sd) {
+        let _ = @CoreFfi.fs_remove_all(sd) catch { _ => () }
+      }
+      win_out
     }
     Web => {
       let fmt = if !fmt_override.is_empty() {
@@ -2213,7 +2311,7 @@ pub async fn XtoolContext::sdks() -> Array[@Sdk.SdkEntry] {
 /// `.app` bundle via `lipo -create`, re-signs, and optionally wraps as `.dmg`/`.pkg`.
 pub async fn XtoolContext::pack_macos_universal(
   self : XtoolContext,
-  format~ : String = "app",
+  format~ : String = "",
   release~ : Bool = true,
   opt_size~ : Bool = false,
   strip_symbols~ : Bool? = None,
@@ -2256,6 +2354,22 @@ pub async fn XtoolContext::pack_macos_universal(
   }
   @CoreFfi.fs_mkdir_all(stage_dir) catch {
     err => raise XtoolError("mkdir '\{stage_dir}': \{err}")
+  }
+  let prev_uni_syms = join_path(
+    join_path(self.out_dir, "macos-universal"),
+    "symbols",
+  )
+  for arch_pair in [("macos-arm64", "arm64"), ("macos-x86_64", "x86_64")] {
+    let (staged_tid, arch_sub) = arch_pair
+    let prev_sym = join_path(prev_uni_syms, arch_sub)
+    if (@CoreFfi.fs_is_dir(prev_sym) catch { _ => false }) {
+      copy_tree_for_stage(
+        prev_sym,
+        join_path(join_path(stage_dir, staged_tid), "symbols"),
+      ) catch {
+        _ => ()
+      }
+    }
   }
   let stage_xt : XtoolContext = { ..self, out_dir: stage_dir, }
   let par_t0 = @CoreFfi.monotonic_ms()

@@ -303,12 +303,12 @@
       "properties": {
         "ui_backend": {
           "type": "string",
-          "enum": ["win32", "winui3"],
+          "enum": ["win32", "winui3", "none"],
           "default": "win32"
         },
         "arch": {
           "type": "string",
-          "enum": ["x86_64", "arm64", "x64"],
+          "enum": ["x86_64", "arm64", "x64", "aarch64"],
           "default": "x86_64"
         },
         "min_os": { "type": "string", "default": "10.0.19041" },

@@ -753,7 +753,10 @@ fn build_bom(entries: &[PkgEntry], total_file_bytes: u64) -> Vec<u8> {
         .map(|(_, _, vid, kid)| (vid, kid))
         .collect();
 
-    // Build multi-level B-tree nodes for Paths (4096-byte pages hold up to 510 entries; cap at 450).
+    // Build multi-level B+Tree nodes for Paths (4096-byte pages hold up to 510 entries; cap at 450).
+    // Note: Apple BOMTree internal nodes (`isLeaf = 0`) store `count = children.len() - 1` separator
+    // keys: slots `0..count` store `(child[i].id, child[i].last_key_id)` and slot `count` stores
+    // `(child[count].id, 0)` per `/usr/bin/mkbom` & `BOMTree` traversal rules.
     const MAX_PER_NODE: usize = 450;
     let paths_root_id = if leaf_pairs.len() <= MAX_PER_NODE {
         let mut node = vec![0u8; 4096];
@@ -766,6 +769,7 @@ fn build_bom(entries: &[PkgEntry], total_file_bytes: u64) -> Vec<u8> {
         }
         bom_alloc_block(&mut blocks, node)
     } else {
+        // Each item in `level` is `(node_block_id, max_key_block_id_in_subtree)`
         let mut level: Vec<(u32, u32)> = Vec::new();
         let chunks: Vec<&[(u32, u32)]> = leaf_pairs.chunks(MAX_PER_NODE).collect();
         let mut leaf_ids = Vec::with_capacity(chunks.len());
@@ -786,10 +790,10 @@ fn build_bom(entries: &[PkgEntry], total_file_bytes: u64) -> Vec<u8> {
                 node[off..off + 4].copy_from_slice(&vid.to_be_bytes());
                 node[off + 4..off + 8].copy_from_slice(&kid.to_be_bytes());
             }
-            level.push((bid, chunk[0].1));
+            level.push((bid, chunk[chunk.len() - 1].1));
         }
 
-        while level.len() > MAX_PER_NODE {
+        while level.len() > 1 {
             let int_chunks: Vec<&[(u32, u32)]> = level.chunks(MAX_PER_NODE).collect();
             let mut node_ids = Vec::with_capacity(int_chunks.len());
             for _ in 0..int_chunks.len() {
@@ -800,34 +804,23 @@ fn build_bom(entries: &[PkgEntry], total_file_bytes: u64) -> Vec<u8> {
                 let bid = node_ids[idx];
                 let node = &mut blocks[(bid - 1) as usize];
                 node[0..2].copy_from_slice(&0u16.to_be_bytes()); // internal
-                node[2..4].copy_from_slice(&(chunk.len() as u16).to_be_bytes());
+                let sep_count = chunk.len() - 1;
+                node[2..4].copy_from_slice(&(sep_count as u16).to_be_bytes());
                 let fwd = if idx + 1 < node_ids.len() { node_ids[idx + 1] } else { 0 };
                 let bwd = if idx > 0 { node_ids[idx - 1] } else { 0 };
                 node[4..8].copy_from_slice(&fwd.to_be_bytes());
                 node[8..12].copy_from_slice(&bwd.to_be_bytes());
-                for (i, (child_id, first_kid)) in chunk.iter().enumerate() {
+                for (i, (child_id, last_kid)) in chunk.iter().enumerate() {
                     let off = 12 + i * 8;
+                    let key_sep = if i < sep_count { *last_kid } else { 0 };
                     node[off..off + 4].copy_from_slice(&child_id.to_be_bytes());
-                    node[off + 4..off + 8].copy_from_slice(&first_kid.to_be_bytes());
+                    node[off + 4..off + 8].copy_from_slice(&key_sep.to_be_bytes());
                 }
-                next_level.push((bid, chunk[0].1));
+                next_level.push((bid, chunk[chunk.len() - 1].1));
             }
             level = next_level;
         }
-
-        if level.len() == 1 {
-            level[0].0
-        } else {
-            let mut root_node = vec![0u8; 4096];
-            root_node[0..2].copy_from_slice(&0u16.to_be_bytes()); // internal
-            root_node[2..4].copy_from_slice(&(level.len() as u16).to_be_bytes());
-            for (i, (child_id, first_kid)) in level.iter().enumerate() {
-                let off = 12 + i * 8;
-                root_node[off..off + 4].copy_from_slice(&child_id.to_be_bytes());
-                root_node[off + 4..off + 8].copy_from_slice(&first_kid.to_be_bytes());
-            }
-            bom_alloc_block(&mut blocks, root_node)
-        }
+        level[0].0
     };
 
     // Populate BomInfo (block 1)
@@ -882,6 +875,9 @@ fn build_bom(entries: &[PkgEntry], total_file_bytes: u64) -> Vec<u8> {
         out.extend_from_slice(&off.to_be_bytes());
         out.extend_from_slice(&len.to_be_bytes());
     }
+    // BOMStorage BlockIndex ends with free-list count (0 = no free blocks); omitting it
+    // causes Apple BOMStream/lsbom to hit EOF buffer overflow reading free-list header.
+    out.extend_from_slice(&0u32.to_be_bytes());
     let idx_len = (out.len() as u32) - idx_off;
 
     // Write 32-byte BOMStore header
@@ -1498,6 +1494,18 @@ mod tests {
             assert!(exp_dir
                 .join("dev.opraying.rustpacktest.pkg/Payload/Demo.app/Contents/MacOS/demo")
                 .is_file());
+            let pkg_bom = exp_dir.join("dev.opraying.rustpacktest.pkg/Bom");
+            assert!(pkg_bom.is_file());
+            let ls_pkg = Command::new("/usr/bin/lsbom")
+                .arg(pkg_bom.to_str().unwrap())
+                .output()
+                .unwrap();
+            assert!(
+                ls_pkg.status.success(),
+                "lsbom failed on Demo.pkg Bom: {}",
+                String::from_utf8_lossy(&ls_pkg.stderr)
+            );
+            assert!(String::from_utf8_lossy(&ls_pkg.stdout).contains("./Demo.app/Contents/MacOS/demo"));
         }
 
         let _ = fs::remove_dir_all(&dir);
@@ -1529,22 +1537,37 @@ mod tests {
             assert!(err.contains("symlink") && err.contains("pkg"));
         }
 
-        // Build >500 BOM entries in reverse alphabetical order and ensure B-Tree allocates without panic
-        let mut entries = vec![PkgEntry {
-            id: 1,
-            parent_id: 0,
-            name: ".".to_string(),
-            cpio_path: ".".to_string(),
-            mode: 0o040755,
-            mtime: 0,
-            kind: PkgEntryKind::Dir,
-        }];
+        // Build >500 BOM entries in reverse alphabetical order and ensure multi-level B-Tree works with lsbom
+        let mut entries = vec![
+            PkgEntry {
+                id: 1,
+                parent_id: 0,
+                name: ".".to_string(),
+                cpio_path: ".".to_string(),
+                mode: 0o040755,
+                mtime: 0,
+                kind: PkgEntryKind::Dir,
+            },
+            PkgEntry {
+                id: 2,
+                parent_id: 1,
+                name: "sub".to_string(),
+                cpio_path: "./sub".to_string(),
+                mode: 0o040755,
+                mtime: 0,
+                kind: PkgEntryKind::Dir,
+            },
+        ];
         for idx in (0..620u32).rev() {
             entries.push(PkgEntry {
-                id: idx + 2,
+                id: idx + 3,
                 parent_id: if idx < 300 { 1 } else { 2 },
                 name: format!("file_{idx:04}.txt"),
-                cpio_path: format!("./file_{idx:04}.txt"),
+                cpio_path: if idx < 300 {
+                    format!("./file_{idx:04}.txt")
+                } else {
+                    format!("./sub/file_{idx:04}.txt")
+                },
                 mode: 0o100644,
                 mtime: 0,
                 kind: PkgEntryKind::File(vec![1, 2, 3]),
@@ -1552,6 +1575,26 @@ mod tests {
         }
         let bom = build_bom(&entries, 1860);
         assert!(bom.starts_with(b"BOMStore"));
+
+        #[cfg(target_os = "macos")]
+        {
+            let bom_p = dir.join("multi.bom");
+            fs::write(&bom_p, &bom).unwrap();
+            let ls = Command::new("/usr/bin/lsbom")
+                .arg(bom_p.to_str().unwrap())
+                .output()
+                .unwrap();
+            assert!(
+                ls.status.success(),
+                "lsbom failed on multi-level BOM: {}",
+                String::from_utf8_lossy(&ls.stderr)
+            );
+            let lines = String::from_utf8_lossy(&ls.stdout).lines().count();
+            assert!(
+                lines >= 622,
+                "lsbom expected >= 622 lines on multi-level BOM, got {lines}"
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

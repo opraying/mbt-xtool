@@ -133,6 +133,12 @@ on:
         required: false
       MX_APPLE_P12_PASSWORD:
         required: false
+      MX_APPLE_INSTALLER_P12:
+        description: "Base64-encoded Developer ID Installer .p12 certificate (for .pkg signing)"
+        required: false
+      MX_APPLE_INSTALLER_P12_PASSWORD:
+        description: "Password protecting MX_APPLE_INSTALLER_P12"
+        required: false
       MX_APPLE_INSTALLER_SIGN_IDENTITY:
         required: false
       MX_APPLE_MOBILEPROVISION:
@@ -367,6 +373,7 @@ jobs:
             const nonEmptyStr = (v) => Boolean(v && String(v).trim());
             const hasDefaultEntry = nonEmptyStr(entrySec["default"]);
             const hasJsEntry = nonEmptyStr(entrySec["js"]);
+            const isHoltGuest = String(entrySec["model"] || "").trim().toLowerCase() === "holt-guest";
             let tokens;
             if (!rawTargets || rawTargets.toLowerCase() === "auto") {
               tokens = [];
@@ -374,10 +381,10 @@ jobs:
               if (nonEmptyStr(entrySec["macos"]) || hasDefaultEntry) tokens.push("macos-arm64");
               if (nonEmptyStr(entrySec["linux"]) || hasDefaultEntry) tokens.push("linux-x86_64");
               if (nonEmptyStr(entrySec["windows"]) || hasDefaultEntry) tokens.push(`windows-${winArch}`);
-              if (nonEmptyStr(entrySec["android"]) || hasDefaultEntry) {
+              if (nonEmptyStr(entrySec["android"]) || (isHoltGuest && hasDefaultEntry)) {
                 tokens.push(androidAbis.length >= 2 ? "android-universal" : "android-arm64");
               }
-              if (nonEmptyStr(entrySec["ios"]) || hasDefaultEntry) {
+              if (nonEmptyStr(entrySec["ios"]) || (isHoltGuest && hasDefaultEntry)) {
                 tokens.push((iosSec["mobileprovision"] || process.env.HAS_IOS_PROVISION === "true") ? "ios-arm64" : "ios-sim-arm64");
               }
               if (tokens.length === 0) {
@@ -473,8 +480,10 @@ jobs:
           path: |
             ~/.moon/registry
             ~/.cache/mbt
-          key: mbt-cross-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/moon.mod', '**/mx.jsonc', '**/mx.toml') }}
-          restore-keys: mbt-cross-${{ runner.os }}-${{ runner.arch }}-
+          key: mbt-cross-${{ runner.os }}-${{ runner.arch }}-${{ inputs.darwin_sdk_tag }}-${{ inputs.darwin_sdk_asset }}-${{ hashFiles('**/moon.mod', '**/mx.jsonc', '**/mx.toml') }}
+          restore-keys: |
+            mbt-cross-${{ runner.os }}-${{ runner.arch }}-${{ inputs.darwin_sdk_tag }}-
+            mbt-cross-${{ runner.os }}-${{ runner.arch }}-
 
       - uses: mlugg/setup-zig@v2
         if: needs.plan.outputs.has_linux == 'true' || needs.plan.outputs.has_windows == 'true'
@@ -496,6 +505,7 @@ jobs:
           HAS_APPIMAGE: ${{ needs.plan.outputs.has_appimage }}
           WINAPPSDK_VER: ${{ needs.plan.outputs.winappsdk_version }}
           WINAPPSDK_ARCH: ${{ needs.plan.outputs.winappsdk_arch }}
+          ACCEPT_MS: ${{ inputs.accept_ms_license }}
           MX_WINDOWS_CERT_PATH: ${{ secrets.MX_WINDOWS_CERT_PATH }}
           MX_WINDOWS_SIGN_COMMAND: ${{ secrets.MX_WINDOWS_SIGN_COMMAND }}
         run: |
@@ -510,8 +520,8 @@ jobs:
 
           if [ "$HAS_WINDOWS" = "true" ] || [ "$APPLE_ON_UBUNTU" = "true" ]; then
             sudo apt-get update
-            if [ "$HAS_WINDOWS" = "true" ] && { [ -n "${MX_WINDOWS_CERT_PATH:-}" ] || [ -n "${MX_WINDOWS_SIGN_COMMAND:-}" ]; }; then
-              sudo apt-get install -y --no-install-recommends osslsigncode || true
+            if [ "$HAS_WINDOWS" = "true" ] && [ -n "${MX_WINDOWS_CERT_PATH:-}" ] && [ -z "${MX_WINDOWS_SIGN_COMMAND:-}" ]; then
+              sudo apt-get install -y --no-install-recommends osslsigncode
             fi
             if apt-cache show clang-19 >/dev/null 2>&1; then
               sudo apt-get install -y --no-install-recommends llvm-19 clang-19 lld-19
@@ -561,7 +571,7 @@ jobs:
           if [ "$HAS_LINUX" = "true" ] && [ "$HAS_APPIMAGE" = "true" ]; then
             "$HOME/.local/bin/mx" sdk install appimage-runtime
           fi
-          if [ "$HAS_WINDOWS" = "true" ] && [ "$ACCEPT_MS" = "true" ]; then
+          if [ "$HAS_WINDOWS" = "true" ] && [ "${ACCEPT_MS:-false}" = "true" ]; then
             if ! command -v xwin >/dev/null 2>&1; then
               XWIN_TAG="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/Jake-Shadle/xwin/releases/latest)"
               XWIN_VER="${XWIN_TAG##*/}"
@@ -747,10 +757,16 @@ jobs:
                   run_mx "$target" "${args[@]}"
                 fi
                 if [ -n "${MX_WINDOWS_CERT_PATH:-}" ] || [ -n "${MX_WINDOWS_SIGN_COMMAND:-}" ]; then
-                  for f in "dist-ci/${target}"/*.msix "dist-ci/${target}"/*.exe; do
+                  for f in "dist-ci/${target}"/*.exe; do
                     [ -f "$f" ] || continue
                     mx sign "$f" --win
                   done
+                  if [ -n "${MX_WINDOWS_SIGN_COMMAND:-}" ]; then
+                    for f in "dist-ci/${target}"/*.msix; do
+                      [ -f "$f" ] || continue
+                      mx sign "$f" --win
+                    done
+                  fi
                 fi
                 for f in "dist-ci/${target}"/*.zip "dist-ci/${target}"/*.msix "dist-ci/${target}"/*.exe; do
                   cp -f "$f" release-staging/

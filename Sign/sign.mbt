@@ -45,11 +45,22 @@ pub fn AppleSignSpec::new(
 ) -> AppleSignSpec {
   let id_low = identity.trim().to_lower()
   let wants_adhoc = id_low == "-" || id_low == "adhoc"
+  let is_pkg = path.trim().to_lower().has_suffix(".pkg")
+  let p12_env_key = if is_pkg {
+    "MX_APPLE_INSTALLER_P12"
+  } else {
+    "MX_APPLE_P12"
+  }
+  let p12_pw_env_key = if is_pkg {
+    "MX_APPLE_INSTALLER_P12_PASSWORD"
+  } else {
+    "MX_APPLE_P12_PASSWORD"
+  }
   let effective_p12_path = match p12_path {
     Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
     _ =>
       if !wants_adhoc && cert_pem_path is None && key_pem_path is None {
-        match @env.get_env_var("MX_APPLE_P12") {
+        match @env.get_env_var(p12_env_key) {
           Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
           _ => None
         }
@@ -61,7 +72,7 @@ pub fn AppleSignSpec::new(
     Some(v) => Some(v)
     None =>
       if effective_p12_path is Some(_) {
-        @env.get_env_var("MX_APPLE_P12_PASSWORD")
+        @env.get_env_var(p12_pw_env_key)
       } else {
         None
       }

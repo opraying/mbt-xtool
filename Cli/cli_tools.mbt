@@ -392,14 +392,11 @@ fn cmd_sign(m : @argparse.Matches, log : CliLogger) -> Unit raise CliExit {
     }
   }
   let p12_password = if is_pkg {
-    match m_opt_some(m, "password") {
-      Some(v) => Some(v)
-      None =>
-        match @env.get_env_var("MX_APPLE_INSTALLER_P12_PASSWORD") {
-          Some(v) if !v.is_empty() => Some(v)
-          _ => None
-        }
+    let pw = match m_opt_some(m, "password") {
+      Some(v) => v
+      None => @env.get_env_var("MX_APPLE_INSTALLER_P12_PASSWORD").unwrap_or("")
     }
+    Some(pw)
   } else {
     match m_opt_some(m, "password") {
       Some(v) => Some(v)
