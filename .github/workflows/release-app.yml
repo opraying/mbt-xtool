@@ -167,7 +167,10 @@ jobs:
       has_appimage: ${{ steps.resolve.outputs.has_appimage }}
       winappsdk_version: ${{ steps.resolve.outputs.winappsdk_version }}
       winappsdk_arch: ${{ steps.resolve.outputs.winappsdk_arch }}
+      macos_formats: ${{ steps.resolve.outputs.macos_formats }}
       linux_formats: ${{ steps.resolve.outputs.linux_formats }}
+      windows_formats: ${{ steps.resolve.outputs.windows_formats }}
+      android_formats: ${{ steps.resolve.outputs.android_formats }}
       cross_targets: ${{ steps.resolve.outputs.cross_targets }}
       apple_targets: ${{ steps.resolve.outputs.apple_targets }}
     steps:
@@ -183,7 +186,10 @@ jobs:
           IN_PROJECT_DIR: ${{ inputs.project_dir }}
           IN_MANIFEST: ${{ inputs.manifest }}
           IN_TARGETS: ${{ inputs.targets }}
+          IN_MACOS_FORMAT: ${{ inputs.macos_format }}
           IN_LINUX_FORMAT: ${{ inputs.linux_format }}
+          IN_WINDOWS_FORMAT: ${{ inputs.windows_format }}
+          IN_ANDROID_FORMAT: ${{ inputs.android_format }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -225,6 +231,7 @@ jobs:
 
             const appSec = sections["app"] || {};
             const entrySec = sections["entry"] || {};
+            const macosSec = sections["apple.macos"] || {};
             const linuxSec = sections["linux"] || {};
             const winSec = sections["windows"] || {};
             const androidSec = sections["android"] || {};
@@ -286,9 +293,16 @@ jobs:
               throw new Error(`Unsupported target(s) in release-app.yml: ${unknown.join(", ")}`);
             }
 
-            const linuxFmtList = (process.env.IN_LINUX_FORMAT || "").trim()
-              ? process.env.IN_LINUX_FORMAT.split(",").map((s) => s.trim()).filter(Boolean)
-              : (Array.isArray(linuxSec["formats"]) ? linuxSec["formats"].map((s) => s.trim()).filter(Boolean) : []);
+            const resolveFmtList = (override, sec) => {
+              if ((override || "").trim()) {
+                return override.split(",").map((s) => s.trim()).filter(Boolean);
+              }
+              return Array.isArray(sec["formats"]) ? sec["formats"].map((s) => s.trim()).filter(Boolean) : [];
+            };
+            const macosFmtList = resolveFmtList(process.env.IN_MACOS_FORMAT, macosSec);
+            const linuxFmtList = resolveFmtList(process.env.IN_LINUX_FORMAT, linuxSec);
+            const windowsFmtList = resolveFmtList(process.env.IN_WINDOWS_FORMAT, winSec);
+            const androidFmtList = resolveFmtList(process.env.IN_ANDROID_FORMAT, androidSec);
             const hasAppImage = linux.length > 0 && linuxFmtList.some((s) => s.toLowerCase() === "appimage");
 
             const winappsdkVer = (winSec["winappsdk"] || "1.8").trim();
@@ -308,7 +322,10 @@ jobs:
             console.log(`has_appimage=${hasAppImage}`);
             console.log(`winappsdk_version=${winappsdkVer}`);
             console.log(`winappsdk_arch=${winappsdkArch}`);
+            console.log(`macos_formats=${macosFmtList.join(",")}`);
             console.log(`linux_formats=${linuxFmtList.join(",")}`);
+            console.log(`windows_formats=${windowsFmtList.join(",")}`);
+            console.log(`android_formats=${androidFmtList.join(",")}`);
             console.log(`cross_targets=${crossTargets.join(",")}`);
             console.log(`apple_targets=${appleTargets.join(",")}`);
           EOF
@@ -393,8 +410,8 @@ jobs:
           CROSS_TARGETS: ${{ needs.plan.outputs.cross_targets }}
           HAS_LINUX: ${{ needs.plan.outputs.has_linux }}
           LINUX_FORMATS: ${{ needs.plan.outputs.linux_formats }}
-          IN_WINDOWS_FORMAT: ${{ inputs.windows_format }}
-          IN_ANDROID_FORMAT: ${{ inputs.android_format }}
+          WINDOWS_FORMATS: ${{ needs.plan.outputs.windows_formats }}
+          ANDROID_FORMATS: ${{ needs.plan.outputs.android_formats }}
           SLUG: ${{ needs.plan.outputs.slug }}
           TAG: ${{ needs.plan.outputs.tag }}
           MX_GPG_KEY: ${{ secrets.MX_GPG_KEY }}
@@ -424,10 +441,6 @@ jobs:
             moon update
           fi
 
-          if [ -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
-            export XWIN_DIR="$HOME/.cache/mbt/sdk/xwin"
-          fi
-
           MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
           mkdir -p release-staging
           shopt -s nullglob
@@ -450,11 +463,35 @@ jobs:
               linux-*)
                 stub_arch="x86_64"
                 if [ "$target" = "linux-arm64" ]; then stub_arch="aarch64"; fi
-                if [ ! -d "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" ]; then
+                linux_pkg_dir="$(cd "$IN_PROJECT_DIR" && pwd)/.mooncakes/opraying/linux"
+                if [ ! -d "$linux_pkg_dir" ]; then
                   (cd "$IN_PROJECT_DIR" && (moon check --target native >/dev/null 2>&1 || moon check --target js >/dev/null 2>&1 || true))
                 fi
-                if [ -d "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" ]; then
-                  mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch "$stub_arch"
+                if [ -d "$linux_pkg_dir" ]; then
+                  stub_src="$linux_pkg_dir"
+                  if [ -d "${linux_pkg_dir}/generated" ]; then
+                    has_c_in_gen="$(find "${linux_pkg_dir}/generated" -maxdepth 2 -name '*.c' -print -quit || true)"
+                    if [ -z "$has_c_in_gen" ]; then
+                      stub_src="${RUNNER_TEMP}/mbt-linux-stubs"
+                      rm -rf "$stub_src"
+                      mkdir -p "${stub_src}/generated"
+                      for gdir in "${linux_pkg_dir}/generated"/*; do
+                        [ -d "$gdir" ] || continue
+                        pkg_name="$(basename "$gdir")"
+                        mkdir -p "${stub_src}/generated/${pkg_name}"
+                        if [ -f "${gdir}/link.json" ]; then
+                          ln -sf "${gdir}/link.json" "${stub_src}/generated/${pkg_name}/link.json"
+                        fi
+                        if [ -d "${linux_pkg_dir}/${pkg_name}" ]; then
+                          for cfile in "${linux_pkg_dir}/${pkg_name}"/*.c; do
+                            [ -f "$cfile" ] || continue
+                            ln -sf "$cfile" "${stub_src}/generated/${pkg_name}/$(basename "$cfile")"
+                          done
+                        fi
+                      done
+                    fi
+                  fi
+                  mx sdk install linux-stubs --mbt-linux "$stub_src" --arch "$stub_arch"
                 fi
                 if [ -n "${LINUX_FORMATS:-}" ]; then
                   IFS=',' read -ra LINUX_FMT_LIST <<< "$LINUX_FORMATS"
@@ -471,15 +508,31 @@ jobs:
                 done
                 ;;
               windows-*)
-                if [ -n "$IN_WINDOWS_FORMAT" ]; then args+=(-f "$IN_WINDOWS_FORMAT"); fi
-                mx "${args[@]}"
+                if [ -n "${WINDOWS_FORMATS:-}" ]; then
+                  IFS=',' read -ra WIN_FMT_LIST <<< "$WINDOWS_FORMATS"
+                  for raw_fmt in "${WIN_FMT_LIST[@]}"; do
+                    fmt="$(printf '%s' "$raw_fmt" | xargs)"
+                    [ -n "$fmt" ] || continue
+                    mx "${args[@]}" -f "$fmt"
+                  done
+                else
+                  mx "${args[@]}"
+                fi
                 for f in "dist-ci/${target}"/*.zip "dist-ci/${target}"/*.msix; do
                   cp -f "$f" release-staging/
                 done
                 ;;
               android-*)
-                if [ -n "$IN_ANDROID_FORMAT" ]; then args+=(-f "$IN_ANDROID_FORMAT"); fi
-                mx "${args[@]}"
+                if [ -n "${ANDROID_FORMATS:-}" ]; then
+                  IFS=',' read -ra AND_FMT_LIST <<< "$ANDROID_FORMATS"
+                  for raw_fmt in "${AND_FMT_LIST[@]}"; do
+                    fmt="$(printf '%s' "$raw_fmt" | xargs)"
+                    [ -n "$fmt" ] || continue
+                    mx "${args[@]}" -f "$fmt"
+                  done
+                else
+                  mx "${args[@]}"
+                fi
                 for f in "dist-ci/${target}"/*.apk "dist-ci/${target}"/*.aab; do
                   cp -f "$f" release-staging/
                 done
@@ -556,7 +609,7 @@ jobs:
           IN_MANIFEST: ${{ inputs.manifest }}
           IN_VARIANT: ${{ inputs.variant }}
           APPLE_TARGETS: ${{ needs.plan.outputs.apple_targets }}
-          IN_MACOS_FORMAT: ${{ inputs.macos_format }}
+          MACOS_FORMATS: ${{ needs.plan.outputs.macos_formats }}
           SLUG: ${{ needs.plan.outputs.slug }}
           TAG: ${{ needs.plan.outputs.tag }}
           MX_APPLE_SIGN_IDENTITY: ${{ secrets.MX_APPLE_SIGN_IDENTITY }}
@@ -585,10 +638,6 @@ jobs:
             moon update
           fi
 
-          if [ -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
-            export XWIN_DIR="$HOME/.cache/mbt/sdk/xwin"
-          fi
-
           MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
           mkdir -p release-staging
           shopt -s nullglob
@@ -601,14 +650,23 @@ jobs:
 
             case "$target" in
               macos-*)
-                if [ -n "$IN_MACOS_FORMAT" ]; then args+=(-f "$IN_MACOS_FORMAT"); fi
-                mx "${args[@]}"
+                if [ -n "${MACOS_FORMATS:-}" ]; then
+                  IFS=',' read -ra MAC_FMT_LIST <<< "$MACOS_FORMATS"
+                  for raw_fmt in "${MAC_FMT_LIST[@]}"; do
+                    fmt="$(printf '%s' "$raw_fmt" | xargs)"
+                    [ -n "$fmt" ] || continue
+                    mx "${args[@]}" -f "$fmt"
+                  done
+                else
+                  mx "${args[@]}"
+                fi
                 out_dir="dist-ci/${target}"
-                pkg_files=("$out_dir"/*.dmg "$out_dir"/*.pkg)
-                for f in "${pkg_files[@]}"; do
+                pkg_count=0
+                for f in "$out_dir"/*.dmg "$out_dir"/*.pkg; do
                   cp -f "$f" release-staging/
+                  pkg_count=$((pkg_count + 1))
                 done
-                if [ ${#pkg_files[@]} -eq 0 ] || echo ",$IN_MACOS_FORMAT," | grep -q ",app,"; then
+                if [ "$pkg_count" -eq 0 ] || echo ",${MACOS_FORMATS}," | grep -q ",app,"; then
                   for app in "$out_dir"/*.app; do
                     ditto -c -k --sequesterRsrc --keepParent "$app" "release-staging/${SLUG}-${TAG}-${target}.app.zip"
                   done
