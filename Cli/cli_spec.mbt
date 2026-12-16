@@ -122,7 +122,7 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
       ),
       @argparse.Command(
         "inspect",
-        about="Inspect .app/.apk/.aab/.zip/.msix/.deb/.rpm/.AppImage/.dmg/.tar.gz/.mobileprovision/.plist/.desktop/.xml/AXML/ELF/Mach-O/PE or convert XML <-> bplist00",
+        about="Inspect .app/.apk/.aab/.ipa/.zip/.msix/.deb/.rpm/.AppImage/.dmg/.pkg/.tar.gz/.mobileprovision/.plist/.desktop/.xml/AXML/ELF/Mach-O/PE or convert XML <-> bplist00",
         options=[
           @argparse.OptionArg(
             "to-xml",

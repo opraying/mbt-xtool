@@ -969,6 +969,9 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
   if lower.has_suffix(".apk") {
     return inspect_apk_file(clean)
   }
+  if lower.has_suffix(".ipa") {
+    return inspect_ipa_file(clean)
+  }
   if lower.has_suffix(".zip") {
     return inspect_zip_archive(clean, "zip")
   }
@@ -1062,6 +1065,9 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
   }
   if lower.has_suffix(".dmg") {
     return inspect_dmg_file(clean, raw)
+  }
+  if lower.has_suffix(".pkg") {
+    return inspect_pkg_file(clean, raw)
   }
   if lower.has_suffix(".mobileprovision") ||
     lower.has_suffix(".provisionprofile") {
@@ -1196,7 +1202,7 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
     return inspect_pe_bytes(clean, raw)
   }
   raise XtoolError(
-    "Unrecognized artifact format for '\{clean}' (supported: .app, .apk, .aab, .zip, .msix, .deb, .rpm, .AppImage, .dmg, .tar.gz, .mobileprovision, .plist/.entitlements, .desktop, .xml/.manifest, AXML, ELF, Mach-O, PE)",
+    "Unrecognized artifact format for '\{clean}' (supported: .app, .apk, .aab, .zip, .msix, .deb, .rpm, .AppImage, .dmg, .pkg, .ipa, .tar.gz, .mobileprovision, .plist/.entitlements, .desktop, .xml/.manifest, AXML, ELF, Mach-O, PE)",
   )
 }
 
@@ -1322,6 +1328,162 @@ fn inspect_dmg_file(
     ("xml_plist_bytes", "\{xml_len}"),
   ]
   { path, kind: "dmg", ok: xml_valid, fields, warnings, }
+}
+
+///|
+fn inspect_ipa_file(path : String) -> InspectReport raise XtoolError {
+  let raw = @CoreFfi.fs_read_bytes(path) catch {
+    err => raise XtoolError("read IPA '\{path}': \{err}")
+  }
+  let directory = drive_zip_directory(raw, "ipa", path)
+  let entries = directory.entries()
+  let entry_rels : Array[String] = []
+  let mut app_prefix = ""
+  let mut app_bundle = ""
+  let mut info_idx = -1
+  let mut mp_idx = -1
+  for idx = 0; idx < entries.length(); idx = idx + 1 {
+    let entry = entries[idx]
+    if entry.is_directory() {
+      continue
+    }
+    let rel = entry.name().replace_all(old="\\", new="/")
+    if rel.is_empty() || rel.has_suffix("/") {
+      continue
+    }
+    entry_rels.push(rel)
+    if info_idx < 0 &&
+      rel.has_prefix("Payload/") &&
+      rel.has_suffix(".app/Info.plist") {
+      let inner = rel.clamped_view(start=8, end=rel.length() - 11).to_owned()
+      if !inner.is_empty() && !inner.contains("/") {
+        app_bundle = inner
+        app_prefix = "Payload/\{inner}/"
+        info_idx = idx
+      }
+    }
+  }
+  if info_idx < 0 {
+    return {
+      path,
+      kind: "ipa",
+      ok: false,
+      fields: [("file_count", "\{entry_rels.length()}")],
+      warnings: ["IPA is missing Payload/*.app/Info.plist"],
+    }
+  }
+  let mp_target = "\{app_prefix}embedded.mobileprovision"
+  for idx = 0; idx < entries.length(); idx = idx + 1 {
+    let rel = entries[idx].name().replace_all(old="\\", new="/")
+    if rel == mp_target {
+      mp_idx = idx
+      break
+    }
+  }
+  let plist_bytes = read_zip_entry_bytes(raw, directory, info_idx, "\{app_prefix}Info.plist")
+  let pval = @Plist.parse_plist_bytes(plist_bytes) catch {
+    err => raise XtoolError("parse IPA Info.plist in '\{path}': \{err}")
+  }
+  let fields : Array[(String, String)] = [
+    ("bundle", app_bundle),
+    ("file_count", "\{entry_rels.length()}"),
+  ]
+  let warnings : Array[String] = []
+  guard pval is PDict(m) else {
+    raise XtoolError("IPA Info.plist root is not a dict: '\{path}'")
+  }
+  let bid = plist_str_field(m, "CFBundleIdentifier")
+  if !bid.is_empty() {
+    fields.push(("CFBundleIdentifier", bid))
+  }
+  let short_ver = plist_str_field(m, "CFBundleShortVersionString")
+  if !short_ver.is_empty() {
+    fields.push(("CFBundleShortVersionString", short_ver))
+  }
+  let min_os = plist_str_field(m, "MinimumOSVersion")
+  if !min_os.is_empty() {
+    fields.push(("MinimumOSVersion", min_os))
+  }
+  let exec_name = plist_str_field(m, "CFBundleExecutable")
+  if exec_name.is_empty() {
+    warnings.push("Info.plist is missing CFBundleExecutable")
+  } else {
+    fields.push(("executable", exec_name))
+    let bin_rel = "\{app_prefix}\{exec_name}"
+    if !entry_rels.contains(bin_rel) {
+      warnings.push("Declared executable '\{bin_rel}' does not exist in IPA")
+    }
+  }
+  if mp_idx >= 0 {
+    let mp_bytes = read_zip_entry_bytes(raw, directory, mp_idx, mp_target) catch {
+      _ => b""
+    }
+    if !mp_bytes.is_empty() {
+      if (Ok(@Plist.parse_mobileprovision(mp_bytes)) catch { e => Err(e) })
+        is Ok(prof) {
+        fields.push(("provisioning_profile", "\{prof.name} (\{prof.team_name})"))
+      }
+    }
+  }
+  { path, kind: "ipa", ok: warnings.is_empty(), fields, warnings, }
+}
+
+///|
+fn inspect_pkg_file(
+  path : String,
+  raw : Bytes,
+) -> InspectReport raise XtoolError {
+  if raw.length() < 28 ||
+    raw[0] != b'x' ||
+    raw[1] != b'a' ||
+    raw[2] != b'r' ||
+    raw[3] != b'!' {
+    raise XtoolError("Invalid .pkg XAR header: '\{path}'")
+  }
+  let hdr_size = read_u16_be_inspect(raw, 4)
+  let version = read_u16_be_inspect(raw, 6)
+  let toc_comp = read_u64_be_inspect(raw, 8)
+  let _toc_uncomp = read_u64_be_inspect(raw, 16)
+  let cksum_alg = read_u32_be_inspect(raw, 24)
+  let total = raw.length().to_int64()
+  if hdr_size < 28 ||
+    toc_comp <= 0L ||
+    toc_comp > 16L * 1024L * 1024L ||
+    hdr_size.to_int64() > total - toc_comp {
+    raise XtoolError("Invalid .pkg XAR TOC bounds: '\{path}'")
+  }
+  let toc_bytes = @zlib.decompress(
+    raw[hdr_size:hdr_size + toc_comp.to_int()],
+    max_output_bytes=16 * 1024 * 1024,
+  ) catch {
+    err => raise XtoolError("decompress .pkg XAR TOC '\{path}': \{err}")
+  }
+  let toc_xml = @utf8.decode_lossy(toc_bytes[:])
+  let has_xar_toc = toc_xml.contains("<xar")
+  let has_pkg_meta = toc_xml.contains("Distribution") ||
+    toc_xml.contains("PackageInfo") ||
+    toc_xml.contains("<pkg-ref")
+  let signed = toc_xml.contains("<signature") || toc_xml.contains("<x-signature")
+  let cksum_name = match cksum_alg {
+    0L => "none"
+    1L => "sha1"
+    2L => "md5"
+    3L => "sha256"
+    4L => "sha512"
+    _ => "\{cksum_alg}"
+  }
+  let warnings : Array[String] = []
+  if !has_xar_toc {
+    warnings.push("XAR TOC XML does not contain <xar root element")
+  }
+  let fields : Array[(String, String)] = [
+    ("xar_version", "\{version}"),
+    ("checksum_alg", cksum_name),
+    ("toc_bytes", "\{toc_bytes.length()}"),
+    ("signed", if signed { "true" } else { "false" }),
+    ("has_installer_meta", if has_pkg_meta { "true" } else { "false" }),
+  ]
+  { path, kind: "pkg", ok: has_xar_toc, fields, warnings, }
 }
 
 ///|

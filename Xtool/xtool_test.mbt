@@ -715,5 +715,91 @@ test "inspect_artifact inspects windows zip PE manifest and detects missing XAML
   }
   assert_true(bad_dmg_err)
 
+  // Regression: inspect_artifact handles valid & missing-binary .ipa, and valid/invalid XAR .pkg
+  let info_plist_file = "\{base}/Info.plist"
+  let demo_bin_file = "\{base}/Demo"
+  @CoreFfi.fs_write_text(
+    info_plist_file,
+    "<?xml version=\"1.0\" encoding=\"UTF-8\"?><plist version=\"1.0\"><dict><key>CFBundleIdentifier</key><string>com.example.demo</string><key>CFBundleExecutable</key><string>Demo</string><key>CFBundleShortVersionString</key><string>1.2.3</string><key>MinimumOSVersion</key><string>17.0</string></dict></plist>",
+  )
+  @CoreFfi.fs_write_bytes(demo_bin_file, b"\xcf\xfa\xed\xfeDEMO")
+  let ok_ipa_path = "\{base}/demo.ipa"
+  ignore(
+    @CoreFfi.zip_pack(
+      Json::object({
+        "out_path": Json::string(ok_ipa_path),
+        "entries": Json::array([
+          Json::object({
+            "archive_path": Json::string("Payload/Demo.app/Info.plist"),
+            "src_path": Json::string(info_plist_file),
+          }),
+          Json::object({
+            "archive_path": Json::string("Payload/Demo.app/Demo"),
+            "src_path": Json::string(demo_bin_file),
+            "mode": Json::number(493.0),
+          }),
+        ]),
+      }).stringify(),
+    ),
+  )
+  let ok_ipa_rep = @Xtool.inspect_artifact(ok_ipa_path)
+  assert_eq(ok_ipa_rep.kind, "ipa")
+  assert_true(ok_ipa_rep.ok)
+  assert_true(ok_ipa_rep.to_text().contains("CFBundleIdentifier: com.example.demo"))
+  assert_true(ok_ipa_rep.to_text().contains("executable: Demo"))
+
+  let bad_ipa_path = "\{base}/missing-bin.ipa"
+  ignore(
+    @CoreFfi.zip_pack(
+      Json::object({
+        "out_path": Json::string(bad_ipa_path),
+        "entries": Json::array([
+          Json::object({
+            "archive_path": Json::string("Payload/Demo.app/Info.plist"),
+            "src_path": Json::string(info_plist_file),
+          }),
+        ]),
+      }).stringify(),
+    ),
+  )
+  let bad_ipa_rep = @Xtool.inspect_artifact(bad_ipa_path)
+  assert_eq(bad_ipa_rep.kind, "ipa")
+  assert_false(bad_ipa_rep.ok)
+  assert_false(bad_ipa_rep.warnings.is_empty())
+
+  let toc_xml = "<xar><toc><signature style=\"CMS\"/><file><name>Distribution</name></file></toc></xar>"
+  let toc_z = @zlib.compress(@utf8.encode(toc_xml[:])[:])
+  let toc_len = toc_z.length()
+  let pkg_arr = FixedArray::make(28 + toc_len, b'\x00')
+  pkg_arr[0] = b'x'
+  pkg_arr[1] = b'a'
+  pkg_arr[2] = b'r'
+  pkg_arr[3] = b'!'
+  pkg_arr[5] = b'\x1c' // header_size = 28
+  pkg_arr[7] = b'\x01' // version = 1
+  pkg_arr[14] = ((toc_len >> 8) & 0xff).to_byte()
+  pkg_arr[15] = (toc_len & 0xff).to_byte()
+  pkg_arr[27] = b'\x01' // cksum_alg = sha1
+  for i = 0; i < toc_len; i = i + 1 {
+    pkg_arr[28 + i] = toc_z[i]
+  }
+  let pkg_path = "\{base}/demo.pkg"
+  @CoreFfi.fs_write_bytes(pkg_path, Bytes::from_array(pkg_arr[:]))
+  let pkg_rep = @Xtool.inspect_artifact(pkg_path)
+  assert_eq(pkg_rep.kind, "pkg")
+  assert_true(pkg_rep.ok)
+  assert_true(pkg_rep.to_text().contains("signed: true"))
+  assert_true(pkg_rep.to_text().contains("has_installer_meta: true"))
+
+  let bad_pkg_path = "\{base}/short.pkg"
+  @CoreFfi.fs_write_bytes(bad_pkg_path, b"not-a-pkg")
+  let bad_pkg_err = try {
+    let _ = @Xtool.inspect_artifact(bad_pkg_path)
+    false
+  } catch {
+    @Xtool.XtoolError(_) => true
+  }
+  assert_true(bad_pkg_err)
+
   @CoreFfi.fs_remove_all(base)
 }

@@ -5,6 +5,7 @@ import {
   "moonbitlang/core/async/process",
   "moonbitlang/core/buffer",
   "moonbitlang/core/compress/gzip",
+  "moonbitlang/core/compress/zlib",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
@@ -27,6 +28,7 @@ import {
 
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/compress/zlib",
   "moonbitlang/core/encoding/utf8",
 } for "test"
 
@@ -39,5 +41,6 @@ options(
     "moonbitlang/core/async/fs",
     "moonbitlang/core/async/process",
     "moonbitlang/core/compress/gzip",
+    "moonbitlang/core/compress/zlib",
   ],
 )
