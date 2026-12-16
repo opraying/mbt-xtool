@@ -1,0 +1,180 @@
+name: "Setup MoonBit & mx (xtool)"
+description: "Install MoonBit, mx (opraying/mbt-xtool), optional Zig, and optional cross-platform SDK caches"
+inputs:
+  mx-version:
+    description: "mx release tag to install (e.g. v0.6.4 or 'latest')"
+    required: false
+    default: "latest"
+  mx-repo:
+    description: "GitHub repository hosting mx releases"
+    required: false
+    default: "opraying/mbt-xtool"
+  install-moon:
+    description: "Install MoonBit CLI toolchain"
+    required: false
+    default: "true"
+  install-zig:
+    description: "Install Zig for zero-Docker Linux/Windows cross-compilation"
+    required: false
+    default: "false"
+  zig-version:
+    description: "Zig version to install when install-zig is true"
+    required: false
+    default: "0.14.1"
+  sdks:
+    description: "Comma-separated mx SDKs to preinstall (e.g. linux-stubs,appimage-runtime,winappsdk)"
+    required: false
+    default: ""
+  accept-ms-license:
+    description: "Pass --accept-ms-license to mx sdk install (required for winappsdk/windows)"
+    required: false
+    default: "false"
+  cache:
+    description: "Cache ~/.cache/mbt SDKs and MoonBit registry downloads"
+    required: false
+    default: "true"
+outputs:
+  mx-path:
+    description: "Resolved path to installed mx executable"
+    value: ${{ steps.mx-info.outputs.mx-path }}
+  mx-version:
+    description: "Installed mx version string"
+    value: ${{ steps.mx-info.outputs.mx-version }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Cache MoonBit registry and mx SDKs
+      if: inputs.cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.moon/registry
+          ~/.cache/mbt
+        key: mbt-xtool-${{ runner.os }}-${{ runner.arch }}-${{ inputs.mx-version }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+        restore-keys: |
+          mbt-xtool-${{ runner.os }}-${{ runner.arch }}-${{ inputs.mx-version }}-
+          mbt-xtool-${{ runner.os }}-${{ runner.arch }}-
+
+    - name: Install MoonBit (Unix)
+      if: inputs.install-moon == 'true' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        if ! command -v moon >/dev/null 2>&1; then
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+        fi
+        echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+        "$HOME/.moon/bin/moon" version
+
+    - name: Install MoonBit (Windows)
+      if: inputs.install-moon == 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $MoonBin = Join-Path $env:USERPROFILE ".moon\bin"
+        if (-not (Test-Path (Join-Path $MoonBin "moon.exe"))) {
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+        }
+        "$MoonBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+        & (Join-Path $MoonBin "moon.exe") version
+
+    - name: Install mx (Unix)
+      if: runner.os != 'Windows'
+      shell: bash
+      env:
+        MX_REPO: ${{ inputs.mx-repo }}
+        MX_REQ_VERSION: ${{ inputs.mx-version }}
+      run: |
+        set -euo pipefail
+        INSTALL_DIR="$HOME/.local/bin"
+        if [ "$MX_REQ_VERSION" = "latest" ] || [ -z "$MX_REQ_VERSION" ]; then
+          export MX_VERSION=""
+        else
+          export MX_VERSION="$MX_REQ_VERSION"
+        fi
+        export MX_INSTALL_DIR="$INSTALL_DIR"
+        if [ -f "${{ github.action_path }}/../scripts/install.sh" ]; then
+          bash "${{ github.action_path }}/../scripts/install.sh"
+        else
+          curl -fsSL "https://raw.githubusercontent.com/${MX_REPO}/main/scripts/install.sh" | bash
+        fi
+        echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+
+    - name: Install mx (Windows)
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        MX_REPO: ${{ inputs.mx-repo }}
+        MX_REQ_VERSION: ${{ inputs.mx-version }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        $InstallDir = Join-Path $env:USERPROFILE ".local\bin"
+        $env:MX_INSTALL_DIR = $InstallDir
+        $env:MX_REPO = $env:MX_REPO
+        if ($env:MX_REQ_VERSION -eq "latest" -or -not $env:MX_REQ_VERSION) {
+          $env:MX_VERSION = ""
+        } else {
+          $env:MX_VERSION = $env:MX_REQ_VERSION
+        }
+        $LocalScript = Join-Path "${{ github.action_path }}" "..\scripts\install.ps1"
+        if (Test-Path $LocalScript) {
+          & $LocalScript
+        } else {
+          $tmp = Join-Path $env:RUNNER_TEMP "install-mx.ps1"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/$($env:MX_REPO)/main/scripts/install.ps1" -OutFile $tmp
+          & $tmp
+        }
+        "$InstallDir" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+    - name: Setup Zig
+      if: inputs.install-zig == 'true'
+      uses: mlugg/setup-zig@v2
+      with:
+        version: ${{ inputs.zig-version }}
+
+    - name: Install mx SDKs (Unix)
+      if: inputs.sdks != '' && runner.os != 'Windows'
+      shell: bash
+      env:
+        MX_SDKS: ${{ inputs.sdks }}
+        ACCEPT_MS: ${{ inputs.accept-ms-license }}
+      run: |
+        set -euo pipefail
+        IFS=',' read -ra LIST <<< "$MX_SDKS"
+        for raw in "${LIST[@]}"; do
+          sdk="$(echo "$raw" | xargs)"
+          [ -n "$sdk" ] || continue
+          if [ "$ACCEPT_MS" = "true" ]; then
+            mx sdk install "$sdk" --accept-ms-license
+          else
+            mx sdk install "$sdk"
+          fi
+        done
+
+    - name: Install mx SDKs (Windows)
+      if: inputs.sdks != '' && runner.os == 'Windows'
+      shell: pwsh
+      env:
+        MX_SDKS: ${{ inputs.sdks }}
+        ACCEPT_MS: ${{ inputs.accept-ms-license }}
+      run: |
+        $ErrorActionPreference = "Stop"
+        foreach ($raw in ($env:MX_SDKS -split ',')) {
+          $sdk = $raw.Trim()
+          if (-not $sdk) { continue }
+          if ($env:ACCEPT_MS -eq "true") {
+            mx sdk install $sdk --accept-ms-license
+          } else {
+            mx sdk install $sdk
+          }
+          if ($LASTEXITCODE -ne 0) { throw "mx sdk install $sdk failed" }
+        }
+
+    - name: Record mx outputs
+      id: mx-info
+      shell: bash
+      run: |
+        MX_BIN="$(command -v mx || command -v mx.exe)"
+        MX_VER="$("$MX_BIN" version)"
+        echo "mx-path=$MX_BIN" >> "$GITHUB_OUTPUT"
+        echo "mx-version=$MX_VER" >> "$GITHUB_OUTPUT"

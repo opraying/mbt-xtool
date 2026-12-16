@@ -1,0 +1,934 @@
+name: Reusable App Release (Pages Preview + Multi-Platform Artifacts)
+
+on:
+  workflow_call:
+    inputs:
+      tag:
+        description: "Release tag (defaults to v<mx.toml version> or github.ref_name on tag push)"
+        required: false
+        type: string
+        default: ""
+      ref:
+        description: "Git ref or SHA to checkout (defaults to triggering SHA)"
+        required: false
+        type: string
+        default: ""
+      project_dir:
+        description: "Project directory containing mx.toml (relative to repo root)"
+        required: false
+        type: string
+        default: "."
+      manifest:
+        description: "Explicit path to mx.toml (relative to repo root, overrides project_dir/mx.toml)"
+        required: false
+        type: string
+        default: ""
+      variant:
+        description: "Optional [variant.<name>] overlay in mx.toml"
+        required: false
+        type: string
+        default: ""
+      targets:
+        description: "Comma-separated mx targets (e.g. web,macos-arm64,linux-x86_64,windows-x86_64,android-arm64)"
+        required: false
+        type: string
+        default: "web,macos-arm64"
+      macos_format:
+        description: "macOS pack format(s): dmg | pkg | app"
+        required: false
+        type: string
+        default: "dmg"
+      linux_format:
+        description: "Linux pack format(s): tar.gz,deb | rpm | appimage"
+        required: false
+        type: string
+        default: "tar.gz,deb"
+      windows_format:
+        description: "Windows pack format(s): zip | msix"
+        required: false
+        type: string
+        default: "zip"
+      android_format:
+        description: "Android pack format(s): apk | aab"
+        required: false
+        type: string
+        default: "apk"
+      mx_version:
+        description: "mx CLI release tag from opraying/mbt-xtool (e.g. v0.6.4 or latest)"
+        required: false
+        type: string
+        default: "latest"
+      deploy_pages:
+        description: "Deploy web build to GitHub Pages when 'web' is in targets"
+        required: false
+        type: boolean
+        default: true
+      create_release:
+        description: "Create/update GitHub Release with packed artifacts and SHA256SUMS"
+        required: false
+        type: boolean
+        default: true
+      prerelease:
+        description: "Mark GitHub Release as prerelease"
+        required: false
+        type: boolean
+        default: false
+      draft:
+        description: "Create GitHub Release as draft"
+        required: false
+        type: boolean
+        default: false
+      release_notes:
+        description: "Explicit release notes markdown (overrides changelog extraction)"
+        required: false
+        type: string
+        default: ""
+      changelog_file:
+        description: "Changelog file path (relative to project_dir or repo root)"
+        required: false
+        type: string
+        default: "CHANGELOG.md"
+      accept_ms_license:
+        description: "Accept Microsoft WinAppSDK license when building Windows WinUI3 targets"
+        required: false
+        type: boolean
+        default: false
+      zig_version:
+        description: "Zig version used for Linux cross-builds"
+        required: false
+        type: string
+        default: "0.14.1"
+      moon_registry_url:
+        description: "Optional custom MoonBit registry base URL (writes ~/.moon/config.json + runs moon update)"
+        required: false
+        type: string
+        default: ""
+    secrets:
+      MX_APPLE_SIGN_IDENTITY:
+        required: false
+      MX_APPLE_P12:
+        required: false
+      MX_APPLE_P12_PASSWORD:
+        required: false
+      MX_APPLE_INSTALLER_SIGN_IDENTITY:
+        required: false
+      MX_NOTARY_KEY:
+        required: false
+      MX_NOTARY_KEY_ID:
+        required: false
+      MX_NOTARY_ISSUER:
+        required: false
+      MX_ANDROID_KEYSTORE:
+        required: false
+      MX_ANDROID_KEYSTORE_PASS:
+        required: false
+      MX_ANDROID_KEY_ALIAS:
+        required: false
+      MX_ANDROID_KEY_PASS:
+        required: false
+      MX_WINDOWS_CERT_PATH:
+        required: false
+      MX_WINDOWS_CERT_PASSWORD:
+        required: false
+      MX_WINDOWS_SIGN_COMMAND:
+        required: false
+      MX_GPG_KEY:
+        required: false
+    outputs:
+      tag:
+        description: "Resolved release tag"
+        value: ${{ jobs.plan.outputs.tag }}
+      pages_url:
+        description: "Deployed GitHub Pages preview URL (if deploy_pages and web enabled)"
+        value: ${{ jobs.deploy-pages.outputs.page_url }}
+      release_url:
+        description: "Published GitHub Release URL (if create_release enabled)"
+        value: ${{ jobs.release.outputs.release_url }}
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.resolve.outputs.tag }}
+      version: ${{ steps.resolve.outputs.version }}
+      slug: ${{ steps.resolve.outputs.slug }}
+      app_name: ${{ steps.resolve.outputs.app_name }}
+      has_web: ${{ steps.resolve.outputs.has_web }}
+      macos_targets: ${{ steps.resolve.outputs.macos_targets }}
+      linux_targets: ${{ steps.resolve.outputs.linux_targets }}
+      windows_targets: ${{ steps.resolve.outputs.windows_targets }}
+      android_targets: ${{ steps.resolve.outputs.android_targets }}
+      ios_targets: ${{ steps.resolve.outputs.ios_targets }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - name: Resolve manifest & target matrix
+        id: resolve
+        shell: bash
+        env:
+          IN_TAG: ${{ inputs.tag }}
+          IN_PROJECT_DIR: ${{ inputs.project_dir }}
+          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_TARGETS: ${{ inputs.targets }}
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          node - <<'EOF' >> "$GITHUB_OUTPUT"
+            const fs = require("node:fs");
+            const path = require("node:path");
+
+            const projDir = process.env.IN_PROJECT_DIR || ".";
+            const manifestPath = process.env.IN_MANIFEST || path.join(projDir, "mx.toml");
+            if (!fs.existsSync(manifestPath)) {
+              throw new Error(`mx.toml not found at ${manifestPath}`);
+            }
+            const raw = fs.readFileSync(manifestPath, "utf8");
+            let inApp = false;
+            let version = "";
+            let slug = "";
+            let appName = "";
+            for (const line of raw.split(/\r?\n/)) {
+              const t = line.trim();
+              if (!t || t.startsWith("#")) continue;
+              const sec = t.match(/^\[([^\]]+)\]$/);
+              if (sec) {
+                inApp = sec[1].trim() === "app";
+                continue;
+              }
+              if (!inApp) continue;
+              const kv = t.match(/^([A-Za-z0-9_]+)\s*=\s*"([^"]*)"/);
+              if (!kv) continue;
+              if (kv[1] === "version") version = kv[2];
+              if (kv[1] === "slug") slug = kv[2];
+              if (kv[1] === "name") appName = kv[2];
+            }
+            if (!slug) slug = (appName || "app").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+            if (!appName) appName = slug;
+
+            let tag = (process.env.IN_TAG || "").trim();
+            if (!tag) {
+              if (process.env.REF_TYPE === "tag" && process.env.REF_NAME) {
+                tag = process.env.REF_NAME;
+              } else if (version) {
+                tag = `v${version.replace(/^v/, "")}`;
+              } else {
+                throw new Error("Could not resolve release tag from inputs.tag, git tag, or mx.toml [app].version");
+              }
+            }
+            const cleanVer = version || tag.replace(/^v/, "");
+
+            const tokens = (process.env.IN_TARGETS || "")
+              .split(",")
+              .map((s) => s.trim())
+              .filter(Boolean);
+
+            const hasWeb = tokens.includes("web");
+            const macos = tokens.filter((t) => t.startsWith("macos-"));
+            const linux = tokens.filter((t) => t.startsWith("linux-"));
+            const windows = tokens.filter((t) => t.startsWith("windows-"));
+            const android = tokens.filter((t) => t.startsWith("android-"));
+            const ios = tokens.filter((t) => t.startsWith("ios-"));
+
+            const known = new Set([...(hasWeb ? ["web"] : []), ...macos, ...linux, ...windows, ...android, ...ios]);
+            const unknown = tokens.filter((t) => !known.has(t));
+            if (unknown.length > 0) {
+              throw new Error(`Unsupported target(s) in release-app.yml: ${unknown.join(", ")}`);
+            }
+
+            console.log(`tag=${tag}`);
+            console.log(`version=${cleanVer}`);
+            console.log(`slug=${slug}`);
+            console.log(`app_name=${appName}`);
+            console.log(`has_web=${hasWeb}`);
+            console.log(`macos_targets=${JSON.stringify(macos)}`);
+            console.log(`linux_targets=${JSON.stringify(linux)}`);
+            console.log(`windows_targets=${JSON.stringify(windows)}`);
+            console.log(`android_targets=${JSON.stringify(android)}`);
+            console.log(`ios_targets=${JSON.stringify(ios)}`);
+          EOF
+
+  pack-web:
+    needs: plan
+    if: needs.plan.outputs.has_web == 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.moon/registry
+            ~/.cache/mbt
+          key: mbt-web-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+          restore-keys: mbt-web-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Install MoonBit & mx
+        shell: bash
+        env:
+          MX_REQ_VERSION: ${{ inputs.mx_version }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          if [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
+            export MX_VERSION="$MX_REQ_VERSION"
+          fi
+          curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build & pack Web bundle
+        shell: bash
+        env:
+          MOON_WORK: off
+          MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
+          IN_PROJECT_DIR: ${{ inputs.project_dir }}
+          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_VARIANT: ${{ inputs.variant }}
+          SLUG: ${{ needs.plan.outputs.slug }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          set -euo pipefail
+          unset MOON_REGISTRY_API MOONCAKES_REGISTRY
+          if [ -n "${MOON_REGISTRY_URL:-}" ]; then
+            REG_URL="${MOON_REGISTRY_URL%/}"
+            mkdir -p "$HOME/.moon"
+            rm -rf "$HOME/.moon/registry/index"
+            cat > "$HOME/.moon/config.json" <<EOF
+          {
+            "api": "${REG_URL}",
+            "download": "${REG_URL}",
+            "index": "${REG_URL}/git/index",
+            "symbols": "${REG_URL}/symbols.zip"
+          }
+          EOF
+            moon update
+          fi
+          args=(pack -t web --release -C "$IN_PROJECT_DIR" -o dist-ci)
+          if [ -n "$IN_MANIFEST" ]; then args+=(-m "$IN_MANIFEST"); fi
+          if [ -n "$IN_VARIANT" ]; then args+=(--variant "$IN_VARIANT"); fi
+          mx "${args[@]}"
+
+          mkdir -p pages-site release-staging
+          cp -R dist-ci/web/. pages-site/
+          rm -f pages-site/build.log
+          touch pages-site/.nojekyll
+          tar -C pages-site -czf "release-staging/${SLUG}-${TAG}-web.tar.gz" .
+
+      - name: Upload GitHub Pages artifact
+        if: inputs.deploy_pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: pages-site
+
+      - name: Upload Web release archive
+        if: inputs.create_release
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-web
+          path: release-staging/*
+          if-no-files-found: error
+
+  deploy-pages:
+    needs: [plan, pack-web]
+    if: inputs.deploy_pages && needs.plan.outputs.has_web == 'true'
+    runs-on: ubuntu-24.04
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    outputs:
+      page_url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  pack-macos:
+    needs: plan
+    if: needs.plan.outputs.macos_targets != '[]' && inputs.create_release
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.macos_targets) }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.moon/registry
+            ~/.cache/mbt
+          key: mbt-macos-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+          restore-keys: mbt-macos-${{ runner.arch }}-${{ matrix.target }}-
+
+      - name: Install MoonBit & mx
+        shell: bash
+        env:
+          MX_REQ_VERSION: ${{ inputs.mx_version }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          if [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
+            export MX_VERSION="$MX_REQ_VERSION"
+          fi
+          curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build & pack ${{ matrix.target }}
+        shell: bash
+        env:
+          MOON_WORK: off
+          MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
+          IN_PROJECT_DIR: ${{ inputs.project_dir }}
+          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_VARIANT: ${{ inputs.variant }}
+          IN_FORMAT: ${{ inputs.macos_format }}
+          TARGET: ${{ matrix.target }}
+          SLUG: ${{ needs.plan.outputs.slug }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          MX_APPLE_SIGN_IDENTITY: ${{ secrets.MX_APPLE_SIGN_IDENTITY }}
+          MX_APPLE_P12: ${{ secrets.MX_APPLE_P12 }}
+          MX_APPLE_P12_PASSWORD: ${{ secrets.MX_APPLE_P12_PASSWORD }}
+          MX_APPLE_INSTALLER_SIGN_IDENTITY: ${{ secrets.MX_APPLE_INSTALLER_SIGN_IDENTITY }}
+          MX_NOTARY_KEY: ${{ secrets.MX_NOTARY_KEY }}
+          MX_NOTARY_KEY_ID: ${{ secrets.MX_NOTARY_KEY_ID }}
+          MX_NOTARY_ISSUER: ${{ secrets.MX_NOTARY_ISSUER }}
+        run: |
+          set -euo pipefail
+          unset MOON_REGISTRY_API MOONCAKES_REGISTRY
+          if [ -n "${MOON_REGISTRY_URL:-}" ]; then
+            REG_URL="${MOON_REGISTRY_URL%/}"
+            mkdir -p "$HOME/.moon"
+            rm -rf "$HOME/.moon/registry/index"
+            cat > "$HOME/.moon/config.json" <<EOF
+          {
+            "api": "${REG_URL}",
+            "download": "${REG_URL}",
+            "index": "${REG_URL}/git/index",
+            "symbols": "${REG_URL}/symbols.zip"
+          }
+          EOF
+            moon update
+          fi
+          args=(pack -t "$TARGET" -f "$IN_FORMAT" --release -C "$IN_PROJECT_DIR" -o dist-ci)
+          if [ -n "$IN_MANIFEST" ]; then args+=(-m "$IN_MANIFEST"); fi
+          if [ -n "$IN_VARIANT" ]; then args+=(--variant "$IN_VARIANT"); fi
+          mx "${args[@]}"
+
+          mkdir -p release-staging
+          out_dir="dist-ci/${TARGET}"
+          shopt -s nullglob
+          for f in "$out_dir"/*.dmg "$out_dir"/*.pkg; do
+            cp -f "$f" release-staging/
+          done
+          if echo ",$IN_FORMAT," | grep -q ",app,"; then
+            for app in "$out_dir"/*.app; do
+              ditto -c -k --sequesterRsrc --keepParent "$app" "release-staging/${SLUG}-${TAG}-${TARGET}.app.zip"
+            done
+          fi
+          ls -la release-staging
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-staging/*
+          if-no-files-found: error
+
+  pack-linux:
+    needs: plan
+    if: needs.plan.outputs.linux_targets != '[]' && inputs.create_release
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.linux_targets) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.moon/registry
+            ~/.cache/mbt
+          key: mbt-linux-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+          restore-keys: mbt-linux-${{ runner.arch }}-${{ matrix.target }}-
+
+      - uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ inputs.zig_version }}
+
+      - name: Install MoonBit, mx & Linux SDKs
+        shell: bash
+        env:
+          MX_REQ_VERSION: ${{ inputs.mx_version }}
+          IN_FORMAT: ${{ inputs.linux_format }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          if [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
+            export MX_VERSION="$MX_REQ_VERSION"
+          fi
+          curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/mx" sdk install linux-stubs || true
+          if echo ",${IN_FORMAT,,}," | grep -q ",appimage,"; then
+            "$HOME/.local/bin/mx" sdk install appimage-runtime || true
+          fi
+
+      - name: Build & pack ${{ matrix.target }}
+        shell: bash
+        env:
+          MOON_WORK: off
+          MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
+          IN_PROJECT_DIR: ${{ inputs.project_dir }}
+          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_VARIANT: ${{ inputs.variant }}
+          IN_FORMAT: ${{ inputs.linux_format }}
+          TARGET: ${{ matrix.target }}
+          MX_GPG_KEY: ${{ secrets.MX_GPG_KEY }}
+        run: |
+          set -euo pipefail
+          unset MOON_REGISTRY_API MOONCAKES_REGISTRY
+          if [ -n "${MOON_REGISTRY_URL:-}" ]; then
+            REG_URL="${MOON_REGISTRY_URL%/}"
+            mkdir -p "$HOME/.moon"
+            rm -rf "$HOME/.moon/registry/index"
+            cat > "$HOME/.moon/config.json" <<EOF
+          {
+            "api": "${REG_URL}",
+            "download": "${REG_URL}",
+            "index": "${REG_URL}/git/index",
+            "symbols": "${REG_URL}/symbols.zip"
+          }
+          EOF
+            moon update
+          fi
+          args=(pack -t "$TARGET" -f "$IN_FORMAT" --release -C "$IN_PROJECT_DIR" -o dist-ci)
+          if [ -n "$IN_MANIFEST" ]; then args+=(-m "$IN_MANIFEST"); fi
+          if [ -n "$IN_VARIANT" ]; then args+=(--variant "$IN_VARIANT"); fi
+          mx "${args[@]}"
+
+          mkdir -p release-staging
+          out_dir="dist-ci/${TARGET}"
+          shopt -s nullglob
+          for f in "$out_dir"/*.deb "$out_dir"/*.rpm "$out_dir"/*.tar.gz "$out_dir"/*.AppImage "$out_dir"/*.asc; do
+            cp -f "$f" release-staging/
+          done
+          ls -la release-staging
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-staging/*
+          if-no-files-found: error
+
+  pack-windows:
+    needs: plan
+    if: needs.plan.outputs.windows_targets != '[]' && inputs.create_release
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.windows_targets) }}
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.moon/registry
+            ~/.cache/mbt
+          key: mbt-win-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+          restore-keys: mbt-win-${{ runner.arch }}-${{ matrix.target }}-
+
+      - name: Install MoonBit & mx
+        shell: pwsh
+        env:
+          MX_REQ_VERSION: ${{ inputs.mx_version }}
+          ACCEPT_MS: ${{ inputs.accept_ms_license }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          $MoonBin = Join-Path $env:USERPROFILE ".moon\bin"
+          "$MoonBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          $LocalBin = Join-Path $env:USERPROFILE ".local\bin"
+          $env:MX_INSTALL_DIR = $LocalBin
+          if ($env:MX_REQ_VERSION -ne "latest" -and $env:MX_REQ_VERSION) {
+            $env:MX_VERSION = $env:MX_REQ_VERSION
+          }
+          $tmp = Join-Path $env:RUNNER_TEMP "install-mx.ps1"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.ps1" -OutFile $tmp
+          & $tmp
+          "$LocalBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          if ($env:ACCEPT_MS -eq "true") {
+            & (Join-Path $LocalBin "mx.exe") sdk install winappsdk --accept-ms-license
+            if ($LASTEXITCODE -ne 0) { throw "mx sdk install winappsdk failed" }
+          }
+
+      - name: Build & pack ${{ matrix.target }}
+        shell: pwsh
+        env:
+          MOON_WORK: off
+          MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
+          IN_PROJECT_DIR: ${{ inputs.project_dir }}
+          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_VARIANT: ${{ inputs.variant }}
+          IN_FORMAT: ${{ inputs.windows_format }}
+          TARGET: ${{ matrix.target }}
+          MX_WINDOWS_CERT_PATH: ${{ secrets.MX_WINDOWS_CERT_PATH }}
+          MX_WINDOWS_CERT_PASSWORD: ${{ secrets.MX_WINDOWS_CERT_PASSWORD }}
+          MX_WINDOWS_SIGN_COMMAND: ${{ secrets.MX_WINDOWS_SIGN_COMMAND }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Remove-Item Env:MOON_REGISTRY_API, Env:MOONCAKES_REGISTRY -ErrorAction SilentlyContinue
+          if ($env:MOON_REGISTRY_URL) {
+            $regUrl = $env:MOON_REGISTRY_URL.TrimEnd('/')
+            $moonDir = Join-Path $env:USERPROFILE ".moon"
+            New-Item -ItemType Directory -Force -Path $moonDir | Out-Null
+            $idxDir = Join-Path $moonDir "registry\index"
+            if (Test-Path $idxDir) { Remove-Item -Recurse -Force $idxDir }
+            $cfg = @{
+              api = $regUrl
+              download = $regUrl
+              index = "$regUrl/git/index"
+              symbols = "$regUrl/symbols.zip"
+            } | ConvertTo-Json
+            Set-Content -Path (Join-Path $moonDir "config.json") -Value $cfg -Encoding utf8
+            moon update
+            if ($LASTEXITCODE -ne 0) { throw "moon update failed for $regUrl" }
+          }
+          $args = @("pack", "-t", $env:TARGET, "-f", $env:IN_FORMAT, "--release", "-C", $env:IN_PROJECT_DIR, "-o", "dist-ci")
+          if ($env:IN_MANIFEST) { $args += @("-m", $env:IN_MANIFEST) }
+          if ($env:IN_VARIANT) { $args += @("--variant", $env:IN_VARIANT) }
+          & mx @args
+          if ($LASTEXITCODE -ne 0) { throw "mx pack failed for $($env:TARGET)" }
+
+          New-Item -ItemType Directory -Force -Path "release-staging" | Out-Null
+          $outDir = Join-Path "dist-ci" $env:TARGET
+          Get-ChildItem -Path $outDir -File | Where-Object { $_.Extension -in ".zip", ".msix" } | ForEach-Object {
+            Copy-Item -Force $_.FullName "release-staging/"
+          }
+          Get-ChildItem "release-staging"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-staging/*
+          if-no-files-found: error
+
+  pack-android:
+    needs: plan
+    if: needs.plan.outputs.android_targets != '[]' && inputs.create_release
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.android_targets) }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.moon/registry
+            ~/.cache/mbt
+          key: mbt-android-${{ runner.os }}-${{ matrix.target }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+          restore-keys: mbt-android-${{ runner.os }}-${{ matrix.target }}-
+
+      - name: Install MoonBit & mx
+        shell: bash
+        env:
+          MX_REQ_VERSION: ${{ inputs.mx_version }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          if [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
+            export MX_VERSION="$MX_REQ_VERSION"
+          fi
+          curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build & pack ${{ matrix.target }}
+        shell: bash
+        env:
+          MOON_WORK: off
+          MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
+          IN_PROJECT_DIR: ${{ inputs.project_dir }}
+          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_VARIANT: ${{ inputs.variant }}
+          IN_FORMAT: ${{ inputs.android_format }}
+          TARGET: ${{ matrix.target }}
+          MX_ANDROID_KEYSTORE: ${{ secrets.MX_ANDROID_KEYSTORE }}
+          MX_ANDROID_KEYSTORE_PASS: ${{ secrets.MX_ANDROID_KEYSTORE_PASS }}
+          MX_ANDROID_KEY_ALIAS: ${{ secrets.MX_ANDROID_KEY_ALIAS }}
+          MX_ANDROID_KEY_PASS: ${{ secrets.MX_ANDROID_KEY_PASS }}
+        run: |
+          set -euo pipefail
+          unset MOON_REGISTRY_API MOONCAKES_REGISTRY
+          if [ -n "${MOON_REGISTRY_URL:-}" ]; then
+            REG_URL="${MOON_REGISTRY_URL%/}"
+            mkdir -p "$HOME/.moon"
+            rm -rf "$HOME/.moon/registry/index"
+            cat > "$HOME/.moon/config.json" <<EOF
+          {
+            "api": "${REG_URL}",
+            "download": "${REG_URL}",
+            "index": "${REG_URL}/git/index",
+            "symbols": "${REG_URL}/symbols.zip"
+          }
+          EOF
+            moon update
+          fi
+          args=(pack -t "$TARGET" -f "$IN_FORMAT" --release -C "$IN_PROJECT_DIR" -o dist-ci)
+          if [ -n "$IN_MANIFEST" ]; then args+=(-m "$IN_MANIFEST"); fi
+          if [ -n "$IN_VARIANT" ]; then args+=(--variant "$IN_VARIANT"); fi
+          mx "${args[@]}"
+
+          mkdir -p release-staging
+          out_dir="dist-ci/${TARGET}"
+          shopt -s nullglob
+          for f in "$out_dir"/*.apk "$out_dir"/*.aab; do
+            cp -f "$f" release-staging/
+          done
+          ls -la release-staging
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-staging/*
+          if-no-files-found: error
+
+  pack-ios:
+    needs: plan
+    if: needs.plan.outputs.ios_targets != '[]' && inputs.create_release
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJson(needs.plan.outputs.ios_targets) }}
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.moon/registry
+            ~/.cache/mbt
+          key: mbt-ios-${{ runner.arch }}-${{ matrix.target }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+          restore-keys: mbt-ios-${{ runner.arch }}-${{ matrix.target }}-
+
+      - name: Install MoonBit & mx
+        shell: bash
+        env:
+          MX_REQ_VERSION: ${{ inputs.mx_version }}
+        run: |
+          set -euo pipefail
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          if [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
+            export MX_VERSION="$MX_REQ_VERSION"
+          fi
+          curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Build & pack ${{ matrix.target }}
+        shell: bash
+        env:
+          MOON_WORK: off
+          MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
+          IN_PROJECT_DIR: ${{ inputs.project_dir }}
+          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_VARIANT: ${{ inputs.variant }}
+          TARGET: ${{ matrix.target }}
+          SLUG: ${{ needs.plan.outputs.slug }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          MX_APPLE_SIGN_IDENTITY: ${{ secrets.MX_APPLE_SIGN_IDENTITY }}
+          MX_APPLE_P12: ${{ secrets.MX_APPLE_P12 }}
+          MX_APPLE_P12_PASSWORD: ${{ secrets.MX_APPLE_P12_PASSWORD }}
+        run: |
+          set -euo pipefail
+          unset MOON_REGISTRY_API MOONCAKES_REGISTRY
+          if [ -n "${MOON_REGISTRY_URL:-}" ]; then
+            REG_URL="${MOON_REGISTRY_URL%/}"
+            mkdir -p "$HOME/.moon"
+            rm -rf "$HOME/.moon/registry/index"
+            cat > "$HOME/.moon/config.json" <<EOF
+          {
+            "api": "${REG_URL}",
+            "download": "${REG_URL}",
+            "index": "${REG_URL}/git/index",
+            "symbols": "${REG_URL}/symbols.zip"
+          }
+          EOF
+            moon update
+          fi
+          args=(pack -t "$TARGET" --release -C "$IN_PROJECT_DIR" -o dist-ci)
+          if [ -n "$IN_MANIFEST" ]; then args+=(-m "$IN_MANIFEST"); fi
+          if [ -n "$IN_VARIANT" ]; then args+=(--variant "$IN_VARIANT"); fi
+          mx "${args[@]}"
+
+          mkdir -p release-staging
+          out_dir="dist-ci/${TARGET}"
+          shopt -s nullglob
+          for f in "$out_dir"/*.ipa; do
+            cp -f "$f" release-staging/
+          done
+          for app in "$out_dir"/*.app; do
+            ditto -c -k --sequesterRsrc --keepParent "$app" "release-staging/${SLUG}-${TAG}-${TARGET}.app.zip"
+          done
+          ls -la release-staging
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: release-staging/*
+          if-no-files-found: error
+
+  release:
+    needs: [plan, pack-web, deploy-pages, pack-macos, pack-linux, pack-windows, pack-android, pack-ios]
+    if: ${{ !failure() && !cancelled() && inputs.create_release }}
+    runs-on: ubuntu-24.04
+    outputs:
+      release_url: ${{ steps.publish.outputs.release_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: release-files
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS, Release Notes, and publish GitHub Release
+        id: publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VER: ${{ needs.plan.outputs.version }}
+          APP_NAME: ${{ needs.plan.outputs.app_name }}
+          PAGES_URL: ${{ needs.deploy-pages.outputs.page_url }}
+          IN_NOTES: ${{ inputs.release_notes }}
+          IN_CHANGELOG: ${{ inputs.changelog_file }}
+          IN_PROJECT_DIR: ${{ inputs.project_dir }}
+          TARGET_SHA: ${{ github.sha }}
+          IS_PRERELEASE: ${{ inputs.prerelease }}
+          IS_DRAFT: ${{ inputs.draft }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-files
+          cd release-files
+          shopt -s nullglob
+          files=(*)
+          if [ ${#files[@]} -eq 0 ]; then
+            echo "::error::No release artifacts were produced"
+            exit 1
+          fi
+          sha256sum ./* > "SHA256SUMS-${TAG}.txt"
+          cat "SHA256SUMS-${TAG}.txt"
+          cd ..
+
+          node - <<'EOF' > release-notes.md
+            const fs = require("node:fs");
+            const path = require("node:path");
+
+            const appName = process.env.APP_NAME || "App";
+            const tag = process.env.TAG;
+            const ver = (process.env.VER || tag).replace(/^v/, "");
+            const pagesUrl = (process.env.PAGES_URL || "").trim();
+            const explicitNotes = (process.env.IN_NOTES || "").trim();
+            const changelogRel = process.env.IN_CHANGELOG || "CHANGELOG.md";
+            const projectDir = process.env.IN_PROJECT_DIR || ".";
+
+            const parts = [];
+            if (pagesUrl) {
+              parts.push(`> **Live Web Preview**: [${pagesUrl}](${pagesUrl})`, "");
+            }
+
+            let body = explicitNotes;
+            if (!body) {
+              const candidates = [
+                path.isAbsolute(changelogRel) ? changelogRel : path.join(projectDir, changelogRel),
+                changelogRel,
+              ];
+              for (const p of candidates) {
+                if (!fs.existsSync(p)) continue;
+                const lines = fs.readFileSync(p, "utf8").split(/\r?\n/);
+                const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+                const re = new RegExp(`^##\\s+(?:\\[${escaped}\\]|${escaped})(?:\\s|$)`);
+                const start = lines.findIndex((l) => re.test(l));
+                if (start !== -1) {
+                  let end = lines.length;
+                  for (let i = start + 1; i < lines.length; i++) {
+                    if (/^##\s+/.test(lines[i])) {
+                      end = i;
+                      break;
+                    }
+                  }
+                  body = lines.slice(start + 1, end).join("\n").trim();
+                  break;
+                }
+              }
+            }
+
+            if (body) {
+              parts.push(body, "");
+            } else {
+              parts.push(`${appName} ${tag} multi-platform release.`, "");
+            }
+
+            const assetList = fs.readdirSync("release-files").sort();
+            parts.push("### Checksums & Artifacts", "");
+            for (const f of assetList) {
+              if (f.startsWith("SHA256SUMS-")) continue;
+              parts.push(`- \`${f}\``);
+            }
+            parts.push("", `Verify integrity with \`SHA256SUMS-${tag}.txt\`.`);
+            process.stdout.write(parts.join("\n") + "\n");
+          EOF
+
+          extra_flags=()
+          if [ "$IS_PRERELEASE" = "true" ]; then extra_flags+=(--prerelease); fi
+          if [ "$IS_DRAFT" = "true" ]; then extra_flags+=(--draft); fi
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "${APP_NAME} ${TAG}" --notes-file release-notes.md "${extra_flags[@]}"
+            gh release upload "$TAG" release-files/* --clobber
+          else
+            gh release create "$TAG" release-files/* \
+              --target "$TARGET_SHA" \
+              --title "${APP_NAME} ${TAG}" \
+              --notes-file release-notes.md \
+              "${extra_flags[@]}"
+          fi
+
+          REL_URL="$(gh release view "$TAG" --json url -q .url)"
+          echo "release_url=$REL_URL" >> "$GITHUB_OUTPUT"

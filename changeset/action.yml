@@ -1,0 +1,110 @@
+name: "mx Changesets"
+description: "Changesets-style versioning and CHANGELOG management for MoonBit + mx.toml apps"
+inputs:
+  mode:
+    description: "Operation mode: status | version | extract-notes"
+    required: false
+    default: "status"
+  working-directory:
+    description: "App directory containing mx.toml and .changeset/"
+    required: false
+    default: "."
+  version:
+    description: "Target version (required when mode is extract-notes)"
+    required: false
+    default: ""
+  changelog:
+    description: "Changelog file path relative to working-directory"
+    required: false
+    default: "CHANGELOG.md"
+outputs:
+  has-changesets:
+    description: "true when one or more .changeset/*.md files are pending"
+    value: ${{ steps.run.outputs.has-changesets }}
+  pending-count:
+    description: "Number of pending changeset files"
+    value: ${{ steps.run.outputs.pending-count }}
+  current-version:
+    description: "Current [app].version in mx.toml"
+    value: ${{ steps.run.outputs.current-version }}
+  next-version:
+    description: "Computed next version (or current version if none pending)"
+    value: ${{ steps.run.outputs.next-version }}
+  tag:
+    description: "Release tag v<current-version> (or v<next-version> after version)"
+    value: ${{ steps.run.outputs.tag }}
+  tag-exists:
+    description: "true when git tag v<current-version> already exists"
+    value: ${{ steps.run.outputs.tag-exists }}
+  should-release:
+    description: "true when pendingCount == 0 and tag does not yet exist"
+    value: ${{ steps.run.outputs.should-release }}
+  pr-body-file:
+    description: "Path to generated Release PR body markdown file (mode=version)"
+    value: ${{ steps.run.outputs.pr-body-file }}
+  notes-file:
+    description: "Path to extracted release notes markdown file (mode=extract-notes)"
+    value: ${{ steps.run.outputs.notes-file }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Run mx changeset
+      id: run
+      shell: bash
+      env:
+        CS_MODE: ${{ inputs.mode }}
+        CS_DIR: ${{ inputs.working-directory }}
+        CS_VERSION: ${{ inputs.version }}
+        CS_CHANGELOG: ${{ inputs.changelog }}
+      run: |
+        set -euo pipefail
+        SCRIPT="${{ github.action_path }}/changeset.mjs"
+        case "$CS_MODE" in
+          status|version)
+            extra=()
+            if [ "$CS_MODE" = "version" ]; then
+              extra=(--changelog "$CS_CHANGELOG")
+            fi
+            JSON_OUT="$(node "$SCRIPT" "$CS_MODE" --dir "$CS_DIR" "${extra[@]}")"
+            echo "$JSON_OUT"
+            NODE_JSON="$JSON_OUT" CS_MODE="$CS_MODE" RUNNER_TEMP="$RUNNER_TEMP" node - <<'EOF' >> "$GITHUB_OUTPUT"
+              const fs = require("node:fs");
+              const path = require("node:path");
+              const data = JSON.parse(process.env.NODE_JSON);
+              const tag = process.env.CS_MODE === "version" && data.updated ? data.nextTag : data.currentTag;
+              console.log(`has-changesets=${data.hasChangesets}`);
+              console.log(`pending-count=${data.pendingCount}`);
+              console.log(`current-version=${data.currentVersion}`);
+              console.log(`next-version=${data.nextVersion}`);
+              console.log(`tag=${tag}`);
+              console.log(`tag-exists=${data.tagExists}`);
+              console.log(`should-release=${data.shouldRelease}`);
+              if (data.prBody) {
+                const prFile = path.join(process.env.RUNNER_TEMP || "/tmp", "mx-changeset-pr.md");
+                fs.writeFileSync(prFile, data.prBody + "\n", "utf8");
+                console.log(`pr-body-file=${prFile}`);
+              } else {
+                console.log("pr-body-file=");
+              }
+              console.log("notes-file=");
+        EOF
+            ;;
+          extract-notes)
+            NOTES_FILE="$RUNNER_TEMP/mx-release-notes.md"
+            node "$SCRIPT" extract-notes --dir "$CS_DIR" --changelog "$CS_CHANGELOG" --version "$CS_VERSION" --out "$NOTES_FILE"
+            echo "notes-file=$NOTES_FILE" >> "$GITHUB_OUTPUT"
+            echo "has-changesets=false" >> "$GITHUB_OUTPUT"
+            echo "pending-count=0" >> "$GITHUB_OUTPUT"
+            echo "current-version=${CS_VERSION#v}" >> "$GITHUB_OUTPUT"
+            echo "next-version=${CS_VERSION#v}" >> "$GITHUB_OUTPUT"
+            echo "tag=v${CS_VERSION#v}" >> "$GITHUB_OUTPUT"
+            echo "tag-exists=false" >> "$GITHUB_OUTPUT"
+            echo "should-release=false" >> "$GITHUB_OUTPUT"
+            echo "pr-body-file=" >> "$GITHUB_OUTPUT"
+            ;;
+          *)
+            echo "::error::Unsupported changeset mode: $CS_MODE"
+            exit 2
+            ;;
+        esac
