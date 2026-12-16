@@ -90,7 +90,7 @@ For the full **3 Hosts × 12 Native Targets** cross-compilation/packaging matrix
 
 ## GitHub Actions & Automated Releases
 
-`opraying/mbt-xtool` ships composable GitHub Actions primitives for **GitHub Pages Web previews** and **multi-platform GitHub Release artifacts** using a 2-runner design (`ubuntu-24.04` cross-builds Web, Linux, Windows, and Android; `macos-15` builds macOS and iOS):
+`opraying/mbt-xtool` ships composable GitHub Actions primitives for **GitHub Pages Web previews** and **multi-platform GitHub Release artifacts** supporting both **single-Ubuntu cross-build mode** (`ubuntu-24.04` building Web, Linux, Windows, Android, plus macOS/iOS using pure-Rust `.dmg`/`apple-dmg`, `.pkg`/XAR+BOM+CPIO, `macos-universal`, `apple-codesign`, and Notary v2 + `Stapler` with a private `DARWIN_SYSROOT` cache) and **dual-runner fallback** (`ubuntu-24.04` + `macos-15` for zero-secret public demos):
 
 - **`opraying/mbt-xtool/setup`** — Installs MoonBit, `mx` (SHA-256 verified), optional Zig, and cross-compile SDK caches.
 - **`opraying/mbt-xtool/changeset`** — Zero-Node Changesets-compatible version & `CHANGELOG.md` release PR automation for `mx.jsonc` (or legacy `mx.toml`) + `moon.mod`.

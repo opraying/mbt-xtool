@@ -23,6 +23,7 @@ plan (ubuntu-24.04)
 - **Single-Ubuntu Cross Mode (Zero macOS Runner)**:
   - Pass a private `darwin_sdk_repo` (default `opraying/darwin-sdk-cache`, tag `v15.4`, asset `MacOSX15.4.sdk.tar.gz`) + secret `MX_DARWIN_SDK_TOKEN` (or `apple_runner: ubuntu`).
   - `pack-cross` installs LLVM 19 (`clang`, `lld`/`ld64.lld`, `llvm-ar`), caches the slimmed Darwin SDK under `~/.cache/mbt/sdk/darwin-sysroot`, compiles MoonBit/ObjC/C via `mx` + pure-Rust `.dmg` (`apple-dmg`) / `.pkg` (XAR+BOM+CPIO) / `lipo` / `apple-codesign`, and optionally notarizes via pure-Rust Notary v2 (`Stapler`).
+  - **Apple SDK Version & Liquid Glass Note**: `MacOSX15.4.sdk` targets macOS 15 APIs only — it does **not** contain macOS 26 / iOS 26 **Liquid Glass** APIs (`NSGlassEffectView`, `UIGlassEffect`, etc.) or embed `LC_BUILD_VERSION sdk >= 26.0` (which triggers automatic Liquid Glass appearance at runtime). To build Liquid Glass UI components or link against 26+ APIs on Ubuntu, cache a slimmed `MacOSX26.x.sdk` / `iPhoneOS26.x.sdk` (or `27.x`) tarball in your private SDK repo and override `darwin_sdk_tag` / `darwin_sdk_asset`.
   - Public demos without `MX_DARWIN_SDK_TOKEN` automatically fall back to `macos-15` under `apple_runner: auto`.
 
 - **`mx.jsonc` as Single Source of Truth**:
