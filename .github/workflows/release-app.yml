@@ -401,6 +401,8 @@ jobs:
                 'args=()' \
                 'for a in "$@"; do' \
                 '  case "$a" in' \
+                '    -l*/*|-l*\\*) args+=("$a") ;;' \
+                '    -l*) args+=("${a,,}") ;;' \
                 '    -*|*/*|*\\*) args+=("$a") ;;' \
                 '    *.[Ll][Ii][Bb])' \
                 '      if [ ! -f "$a" ]; then args+=("-Wl,${a,,}"); else args+=("$a"); fi' \
@@ -489,6 +491,27 @@ jobs:
                               dst = os.path.join(root, lower)
                               if not os.path.lexists(dst):
                                   os.symlink(name, dst)
+
+              pascal_libs = [
+                  "Bcrypt.lib", "BCrypt.lib", "DbgHelp.lib", "Dbghelp.lib",
+                  "Ws2_32.lib", "Mswsock.lib", "User32.lib", "Gdi32.lib",
+                  "Advapi32.lib", "Shell32.lib", "Ole32.lib", "OleAut32.lib",
+                  "Shlwapi.lib", "Shcore.lib", "SHCore.lib", "Kernel32.lib",
+                  "Secur32.lib", "Crypt32.lib", "Winmm.lib", "Imm32.lib",
+                  "Dwmapi.lib", "Dwrite.lib", "RuntimeObject.lib",
+                  "Comdlg32.lib", "Comctl32.lib", "Version.lib",
+                  "Iphlpapi.lib", "Psapi.lib", "Userenv.lib", "Netapi32.lib",
+                  "PowrProf.lib", "Wtsapi32.lib", "Ntdll.lib",
+              ]
+              for base in lib_bases:
+                  if not os.path.isdir(base):
+                      continue
+                  for root, _, files in os.walk(base):
+                      existing = set(files)
+                      for pname in pascal_libs:
+                          lname = pname.lower()
+                          if lname in existing and not os.path.lexists(os.path.join(root, pname)):
+                              os.symlink(lname, os.path.join(root, pname))
 
               required = ["Mswsock.h", "roapi.h", "shcore.h"]
               missing = [h for h in required if not os.path.lexists(os.path.join(um_dir, h))]
