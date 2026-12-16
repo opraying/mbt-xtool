@@ -549,6 +549,51 @@ jobs:
             rm -f "${RUNNER_TEMP}/sse_check.obj"
             echo "Verified SSE2 intrinsics inline cleanly under xwin+clang"
             "$HOME/.local/bin/mx" sdk install winappsdk --version "$WINAPPSDK_VER" --arch "$WINAPPSDK_ARCH" --accept-ms-license
+            python3 -c 'import sys, textwrap; exec(textwrap.dedent("""
+              import json, os, re, sys
+
+              rt_dir = sys.argv[1]
+              disk_map = {}
+              for root, _, files in os.walk(rt_dir):
+                  for name in files:
+                      full = os.path.join(root, name)
+                      rel = os.path.relpath(full, rt_dir).replace("\\\\", "/")
+                      disk_map[rel.lower()] = rel
+
+              wanted = set()
+              manifest = os.path.join(rt_dir, "AppxManifest.xml")
+              if os.path.isfile(manifest):
+                  txt = open(manifest, encoding="utf-8", errors="ignore").read()
+                  for m in re.finditer(r"Path=\\"([^\\"]+)\\"", txt):
+                      wanted.add(m.group(1).replace("\\\\", "/"))
+              meta = os.path.join(rt_dir, "winappsdk-meta.json")
+              if os.path.isfile(meta):
+                  data = json.load(open(meta, encoding="utf-8"))
+                  for entry in data.get("in_process_servers", []):
+                      p = entry.get("path", "") or entry.get("dll", "")
+                      if p:
+                          wanted.add(p.replace("\\\\", "/"))
+
+              renamed = []
+              for rel in sorted(wanted):
+                  dst = os.path.join(rt_dir, rel)
+                  if os.path.exists(dst):
+                      continue
+                  actual_rel = disk_map.get(rel.lower())
+                  if actual_rel:
+                      src = os.path.join(rt_dir, actual_rel)
+                      os.makedirs(os.path.dirname(dst), exist_ok=True)
+                      os.rename(src, dst)
+                      renamed.append(f"{actual_rel} -> {rel}")
+                      disk_map[rel.lower()] = rel
+
+              xaml_dll = os.path.join(rt_dir, "Microsoft.UI.Xaml.dll")
+              if not os.path.isfile(xaml_dll):
+                  sample = sorted([v for v in disk_map.values() if v.lower().endswith(".dll")])[:20]
+                  print(f"ERROR: Microsoft.UI.Xaml.dll missing in {rt_dir}; DLL sample: {sample}", file=sys.stderr)
+                  sys.exit(1)
+              print(f"Normalized winappsdk DLL casing in {rt_dir}: {len(renamed)} renamed -> {renamed}")
+            """))' "$HOME/.cache/mbt/sdk/winappsdk/$WINAPPSDK_VER/$WINAPPSDK_ARCH"
           fi
 
       - name: Build & pack cross targets (${{ needs.plan.outputs.cross_targets }})
