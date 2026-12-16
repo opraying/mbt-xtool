@@ -388,7 +388,10 @@ jobs:
               chmod +x "$HOME/.local/bin/xwin"
             fi
             if [ ! -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
-              "$HOME/.local/bin/xwin" --accept-license splat --output "$HOME/.cache/mbt/sdk/xwin"
+              XWIN_ARCH="x86_64"
+              if [ "$WINAPPSDK_ARCH" = "arm64" ]; then XWIN_ARCH="aarch64"; fi
+              "$HOME/.local/bin/xwin" --accept-license --arch "$XWIN_ARCH" --cache-dir "${RUNNER_TEMP}/xwin-cache" splat --output "$HOME/.cache/mbt/sdk/xwin"
+              rm -rf "${RUNNER_TEMP}/xwin-cache"
             fi
             "$HOME/.local/bin/mx" sdk install winappsdk --version "$WINAPPSDK_VER" --arch "$WINAPPSDK_ARCH" --accept-ms-license
           fi
@@ -441,6 +444,18 @@ jobs:
           fi
 
           MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
+          run_mx() {
+            local tgt="$1"; shift
+            if ! mx "$@"; then
+              local blog="${IN_PROJECT_DIR}/_build/xtool/${tgt}/build.log"
+              if [ -f "$blog" ]; then
+                echo "::group::Full build.log for ${tgt}"
+                cat "$blog"
+                echo "::endgroup::"
+              fi
+              return 1
+            fi
+          }
           mkdir -p release-staging
           shopt -s nullglob
           IFS=',' read -ra TARGET_LIST <<< "$CROSS_TARGETS"
@@ -452,7 +467,7 @@ jobs:
 
             case "$target" in
               web)
-                mx "${args[@]}"
+                run_mx "$target" "${args[@]}"
                 mkdir -p pages-site
                 cp -R dist-ci/web/. pages-site/
                 rm -f pages-site/build.log
@@ -465,10 +480,10 @@ jobs:
                   for raw_fmt in "${LINUX_FMT_LIST[@]}"; do
                     fmt="$(printf '%s' "$raw_fmt" | xargs)"
                     [ -n "$fmt" ] || continue
-                    mx "${args[@]}" -f "$fmt"
+                    run_mx "$target" "${args[@]}" -f "$fmt"
                   done
                 else
-                  mx "${args[@]}"
+                  run_mx "$target" "${args[@]}"
                 fi
                 for f in "dist-ci/${target}"/*.deb "dist-ci/${target}"/*.rpm "dist-ci/${target}"/*.tar.gz "dist-ci/${target}"/*.AppImage "dist-ci/${target}"/*.asc; do
                   cp -f "$f" release-staging/
@@ -480,10 +495,10 @@ jobs:
                   for raw_fmt in "${WIN_FMT_LIST[@]}"; do
                     fmt="$(printf '%s' "$raw_fmt" | xargs)"
                     [ -n "$fmt" ] || continue
-                    mx "${args[@]}" -f "$fmt"
+                    run_mx "$target" "${args[@]}" -f "$fmt"
                   done
                 else
-                  mx "${args[@]}"
+                  run_mx "$target" "${args[@]}"
                 fi
                 for f in "dist-ci/${target}"/*.zip "dist-ci/${target}"/*.msix; do
                   cp -f "$f" release-staging/
@@ -495,10 +510,10 @@ jobs:
                   for raw_fmt in "${AND_FMT_LIST[@]}"; do
                     fmt="$(printf '%s' "$raw_fmt" | xargs)"
                     [ -n "$fmt" ] || continue
-                    mx "${args[@]}" -f "$fmt"
+                    run_mx "$target" "${args[@]}" -f "$fmt"
                   done
                 else
-                  mx "${args[@]}"
+                  run_mx "$target" "${args[@]}"
                 fi
                 for f in "dist-ci/${target}"/*.apk "dist-ci/${target}"/*.aab; do
                   cp -f "$f" release-staging/
