@@ -404,14 +404,14 @@ jobs:
                 '  if [ "$prev_isystem" = 1 ]; then' \
                 '    prev_isystem=0' \
                 '    case "$a" in' \
-                '      */xwin/*|*/xwin) args+=("-imsvc" "$a") ;;' \
+                '      */xwin/*|*/xwin) args+=("-idirafter" "$a") ;;' \
                 '      *) args+=("-isystem" "$a") ;;' \
                 '    esac' \
                 '    continue' \
                 '  fi' \
                 '  case "$a" in' \
                 '    -isystem) prev_isystem=1 ;;' \
-                '    -isystem*/xwin/*|-isystem*/xwin) args+=("-imsvc${a#-isystem}") ;;' \
+                '    -isystem*/xwin/*|-isystem*/xwin) args+=("-idirafter" "${a#-isystem}") ;;' \
                 '    -l*/*|-l*\\*) args+=("$a") ;;' \
                 '    -l*) args+=("${a,,}") ;;' \
                 '    -*|*/*|*\\*) args+=("$a") ;;' \
