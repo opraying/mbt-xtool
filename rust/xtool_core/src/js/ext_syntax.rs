@@ -106,7 +106,8 @@ impl Plugin for ExtSyntaxPlugin {
         _ctx: SharedTransformPluginContext,
         args: &HookTransformArgs<'_>,
     ) -> HookTransformReturn {
-        let path = strip_query(args.id);
+        let norm_path = strip_query(args.id).replace('\\', "/");
+        let path = norm_path.as_str();
         if !is_project_file(path)
             || !matches!(
                 args.module_type,

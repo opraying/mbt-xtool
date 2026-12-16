@@ -195,11 +195,13 @@ pub fn resolve_type(ext: &str, requested: Option<&str>) -> Result<&'static str, 
 }
 
 pub fn logical_id(app_dir: &str, file: &str) -> Option<String> {
-    let root = app_dir.trim_end_matches('/');
+    let app_norm = app_dir.replace('\\', "/");
+    let file_norm = file.replace('\\', "/");
+    let root = app_norm.trim_end_matches('/');
     let rest = if root.is_empty() {
-        file.strip_prefix('/')?
+        file_norm.strip_prefix('/')?
     } else {
-        file.strip_prefix(root)?.strip_prefix('/')?
+        file_norm.strip_prefix(root)?.strip_prefix('/')?
     };
     if !is_logical_id(rest) {
         return None;
@@ -233,10 +235,12 @@ pub fn is_logical_id(id: &str) -> bool {
 }
 
 fn owning_app_dir(store: &SharedFs, importer: &str, root: &str) -> String {
-    let root = root.trim_end_matches('/');
-    let mut dir = importer.rsplit_once('/').map_or("/", |(dir, _)| dir);
+    let root_norm = root.replace('\\', "/");
+    let root = root_norm.trim_end_matches('/');
+    let importer_norm = importer.replace('\\', "/");
+    let mut dir = importer_norm.rsplit_once('/').map_or("/", |(dir, _)| dir);
     loop {
-        for marker_name in ["mx.toml", "alchemy.run.ts"] {
+        for marker_name in ["mx.jsonc", "mx.toml", "alchemy.run.ts"] {
             let marker = format!("{dir}/{marker_name}");
             if store.kind(Path::new(&marker)) == Some(Kind::File) {
                 return dir.to_owned();
@@ -438,7 +442,7 @@ impl Plugin for AssetPlugin {
         if self.store.kind(&file) != Some(Kind::File) {
             return Ok(None);
         }
-        let file = file.to_string_lossy().into_owned();
+        let file = file.to_string_lossy().replace('\\', "/");
         let declared = self
             .assets
             .types

@@ -43,11 +43,29 @@ fn tokio_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
         .get_or_init(|| {
             tokio::runtime::Builder::new_multi_thread()
                 .thread_name("mx-js-bundler")
+                .thread_stack_size(8 * 1024 * 1024)
                 .build()
                 .map_err(|err| format!("js bundle: failed to create tokio runtime: {err}"))
         })
         .as_ref()
         .map_err(Clone::clone)
+}
+
+#[cfg(windows)]
+fn strip_win_verbatim(path: PathBuf) -> PathBuf {
+    let s = path.to_string_lossy();
+    if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+        PathBuf::from(format!(r"\\{rest}"))
+    } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+        PathBuf::from(rest)
+    } else {
+        path
+    }
+}
+
+#[cfg(not(windows))]
+fn strip_win_verbatim(path: PathBuf) -> PathBuf {
+    path
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -395,9 +413,9 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
         } else {
             abs_cwd.join(raw_entry)
         };
-        let abs_entry = std::fs::canonicalize(&abs_entry).unwrap_or(abs_entry);
+        let abs_entry = strip_win_verbatim(std::fs::canonicalize(&abs_entry).unwrap_or(abs_entry));
         let cwd = if raw_cwd.is_some() {
-            std::fs::canonicalize(&abs_cwd).unwrap_or(abs_cwd)
+            strip_win_verbatim(std::fs::canonicalize(&abs_cwd).unwrap_or(abs_cwd))
         } else {
             abs_entry
                 .parent()
