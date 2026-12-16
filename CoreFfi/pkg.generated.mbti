@@ -60,7 +60,7 @@ pub fn generate_ed25519_pem_pair() -> (String, String) raise CoreError
 
 pub fn generate_p256_pem_pair() -> (String, String) raise CoreError
 
-pub fn gzip_compress(Bytes) -> Bytes raise CoreError
+pub fn gzip_compress(Bytes) -> Bytes
 
 pub fn http_request(String) -> HttpResponse raise CoreError
 
@@ -87,6 +87,8 @@ pub fn md5_hex(Bytes) -> String raise CoreError
 pub fn monotonic_ms() -> Int64
 
 pub fn msix_pack(String) -> String raise CoreError
+
+pub fn normalize_xwin_sysroot(String) -> Unit
 
 pub fn pe_embed_manifest(String) -> String raise CoreError
 

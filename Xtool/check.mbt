@@ -761,143 +761,112 @@ pub fn XtoolContext::check(
             continue
           }
           let apk_path = join_path(tid_dir, f)
-          let tmp_dir = make_unique_inspect_tmp("mx-check-apk")
-          let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
-          let extracted = match
-            (Ok(@CoreFfi.fs_extract_zip(apk_path, tmp_dir)) catch {
-              e => Err(e)
-            }) {
-            Ok(_) => true
-            Err(e) => {
+          match
+            (Ok(read_apk_manifest_and_arsc(apk_path)) catch { e => Err(e) }) {
+            Err(e) =>
               findings.push({
                 severity: "error",
                 category: "android",
                 message: "Failed to unpack APK '\{apk_path}' for AXML audit: \{e}",
                 hint: "Re-run `mx pack -t \{tid}`",
               })
-              false
-            }
-          }
-          if extracted {
-            let bin_manifest = join_path(tmp_dir, "AndroidManifest.xml")
-            let arsc_path = join_path(tmp_dir, "resources.arsc")
-            let axml_bytes = @CoreFfi.fs_read_bytes(bin_manifest) catch {
-              _ => b""
-            }
-            let arsc_bytes : Bytes? = if (@CoreFfi.fs_is_file(arsc_path) catch {
-                _ => false
-              }) {
-              Some(@CoreFfi.fs_read_bytes(arsc_path)) catch {
-                _ => None
-              }
-            } else {
-              None
-            }
-            if axml_bytes.is_empty() {
-              findings.push({
-                severity: "error",
-                category: "android",
-                message: "APK '\{apk_path}' is missing compiled AndroidManifest.xml",
-                hint: "Re-run `mx pack -t \{tid}`",
-              })
-            } else {
-              match
-                (Ok(@Axml.inspect_android_manifest(axml_bytes, arsc_bytes~)) catch {
-                  e => Err(e)
-                }) {
-                Ok(sum) => {
-                  let expected_pkg = if self.manifest.android.application_id
-                    .trim()
-                    .is_empty() {
-                    sanitize_android_id(self.manifest.app.id)
-                  } else {
-                    self.manifest.android.application_id.trim().to_owned()
-                  }
-                  if !sum.package_id.is_empty() &&
-                    sum.package_id != expected_pkg {
-                    findings.push({
-                      severity: "error",
-                      category: "android",
-                      message: "APK '\{f}' AXML package '\{sum.package_id}' does not match expected '\{expected_pkg}'",
-                      hint: "Check [android].application_id in mx.toml",
-                    })
-                  }
-                  if !sum.has_main_launcher {
-                    findings.push({
-                      severity: "error",
-                      category: "android",
-                      message: "APK '\{f}' AXML has no MAIN+LAUNCHER activity (app will not appear in Android launcher)",
-                      hint: "Ensure an <activity> declares android.intent.action.MAIN + android.intent.category.LAUNCHER",
-                    })
-                  }
-                  let missing_perms : Array[String] = []
-                  for req in caps.android_permissions {
-                    if !sum.permissions.contains(req) {
-                      missing_perms.push(req)
-                    }
-                  }
-                  if !missing_perms.is_empty() {
-                    let miss_str = missing_perms.join(", ")
-                    findings.push({
-                      severity: "warn",
-                      category: "android",
-                      message: "APK '\{f}' AXML is missing declared permissions: \{miss_str}",
-                      hint: "Re-run `mx pack -t \{tid}` or add them to your custom AndroidManifest.xml",
-                    })
-                  }
-                  let min_s = match sum.min_sdk {
-                    Some(v) => "\{v}"
-                    None => "?"
-                  }
-                  let tgt_s = match sum.target_sdk {
-                    Some(v) => "\{v}"
-                    None => "?"
-                  }
-                  findings.push({
-                    severity: "ok",
-                    category: "android",
-                    message: "APK '\{f}' binary AndroidManifest.xml (AXML) verified (pkg=\{sum.package_id}, minSdk=\{min_s}, targetSdk=\{tgt_s}, perms=\{sum.permissions.length()}, launcher=\{sum.has_main_launcher})",
-                    hint: "",
-                  })
-                  if tid == "android-universal" {
-                    let has_arm64 = @CoreFfi.fs_is_dir(
-                      join_path(tmp_dir, "lib/arm64-v8a"),
-                    ) catch {
-                      _ => false
-                    }
-                    let has_x64 = @CoreFfi.fs_is_dir(
-                      join_path(tmp_dir, "lib/x86_64"),
-                    ) catch {
-                      _ => false
-                    }
-                    if has_arm64 && has_x64 {
-                      findings.push({
-                        severity: "ok",
-                        category: "android",
-                        message: "Universal APK '\{f}' contains both arm64-v8a and x86_64 native slices",
-                        hint: "",
-                      })
+            Ok((axml_bytes, arsc_bytes, abis)) =>
+              if axml_bytes.is_empty() {
+                findings.push({
+                  severity: "error",
+                  category: "android",
+                  message: "APK '\{apk_path}' is missing compiled AndroidManifest.xml",
+                  hint: "Re-run `mx pack -t \{tid}`",
+                })
+              } else {
+                match
+                  (Ok(@Axml.inspect_android_manifest(axml_bytes, arsc_bytes~)) catch {
+                    e => Err(e)
+                  }) {
+                  Ok(sum) => {
+                    let expected_pkg = if self.manifest.android.application_id
+                      .trim()
+                      .is_empty() {
+                      sanitize_android_id(self.manifest.app.id)
                     } else {
+                      self.manifest.android.application_id.trim().to_owned()
+                    }
+                    if !sum.package_id.is_empty() &&
+                      sum.package_id != expected_pkg {
                       findings.push({
                         severity: "error",
                         category: "android",
-                        message: "Universal APK '\{f}' is missing expected ABI slices (arm64-v8a=\{has_arm64}, x86_64=\{has_x64})",
-                        hint: "Re-run `mx pack -t android-universal -f apk`",
+                        message: "APK '\{f}' AXML package '\{sum.package_id}' does not match expected '\{expected_pkg}'",
+                        hint: "Check [android].application_id in mx.toml",
                       })
                     }
+                    if !sum.has_main_launcher {
+                      findings.push({
+                        severity: "error",
+                        category: "android",
+                        message: "APK '\{f}' AXML has no MAIN+LAUNCHER activity (app will not appear in Android launcher)",
+                        hint: "Ensure an <activity> declares android.intent.action.MAIN + android.intent.category.LAUNCHER",
+                      })
+                    }
+                    let missing_perms : Array[String] = []
+                    for req in caps.android_permissions {
+                      if !sum.permissions.contains(req) {
+                        missing_perms.push(req)
+                      }
+                    }
+                    if !missing_perms.is_empty() {
+                      let miss_str = missing_perms.join(", ")
+                      findings.push({
+                        severity: "warn",
+                        category: "android",
+                        message: "APK '\{f}' AXML is missing declared permissions: \{miss_str}",
+                        hint: "Re-run `mx pack -t \{tid}` or add them to your custom AndroidManifest.xml",
+                      })
+                    }
+                    let min_s = match sum.min_sdk {
+                      Some(v) => "\{v}"
+                      None => "?"
+                    }
+                    let tgt_s = match sum.target_sdk {
+                      Some(v) => "\{v}"
+                      None => "?"
+                    }
+                    findings.push({
+                      severity: "ok",
+                      category: "android",
+                      message: "APK '\{f}' binary AndroidManifest.xml (AXML) verified (pkg=\{sum.package_id}, minSdk=\{min_s}, targetSdk=\{tgt_s}, perms=\{sum.permissions.length()}, launcher=\{sum.has_main_launcher})",
+                      hint: "",
+                    })
+                    if tid == "android-universal" {
+                      let has_arm64 = abis.contains("arm64-v8a")
+                      let has_x64 = abis.contains("x86_64")
+                      if has_arm64 && has_x64 {
+                        findings.push({
+                          severity: "ok",
+                          category: "android",
+                          message: "Universal APK '\{f}' contains both arm64-v8a and x86_64 native slices",
+                          hint: "",
+                        })
+                      } else {
+                        findings.push({
+                          severity: "error",
+                          category: "android",
+                          message: "Universal APK '\{f}' is missing expected ABI slices (arm64-v8a=\{has_arm64}, x86_64=\{has_x64})",
+                          hint: "Re-run `mx pack -t android-universal -f apk`",
+                        })
+                      }
+                    }
                   }
+                  Err(e) =>
+                    findings.push({
+                      severity: "error",
+                      category: "android",
+                      message: "Failed to decode binary AndroidManifest.xml in '\{apk_path}': \{e}",
+                      hint: "Inspect aapt2 packaging step",
+                    })
                 }
-                Err(e) =>
-                  findings.push({
-                    severity: "error",
-                    category: "android",
-                    message: "Failed to decode binary AndroidManifest.xml in '\{apk_path}': \{e}",
-                    hint: "Inspect aapt2 packaging step",
-                  })
               }
-            }
           }
-          let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
         }
       }
     }

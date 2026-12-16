@@ -246,3 +246,37 @@ test "sign_windows custom sign_command safely handles spaces and shell metachara
 
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+test "AppleSignSpec::new falls back to MX_APPLE_P12 and MX_APPLE_P12_PASSWORD" {
+  let prev_p12 = @env.get_env_var("MX_APPLE_P12")
+  let prev_pass = @env.get_env_var("MX_APPLE_P12_PASSWORD")
+  @env.set_env_var("MX_APPLE_P12", "/tmp/test-cert.p12")
+  @env.set_env_var("MX_APPLE_P12_PASSWORD", "secret-pw")
+  let spec = @Sign.AppleSignSpec::new("Demo.app", identity="Developer ID")
+  assert_eq(spec.p12_path, Some("/tmp/test-cert.p12"))
+  assert_eq(spec.p12_password, Some("secret-pw"))
+  let adhoc_spec = @Sign.AppleSignSpec::new("Demo.app", identity="adhoc")
+  assert_eq(adhoc_spec.p12_path, None)
+  let empty_pass_spec = @Sign.AppleSignSpec::new(
+    "Demo.app",
+    identity="Developer ID",
+    p12_path=Some("cert.p12"),
+    p12_password=Some(""),
+  )
+  assert_eq(empty_pass_spec.p12_password, Some(""))
+  let pem_spec = @Sign.AppleSignSpec::new(
+    "Demo.app",
+    cert_pem_path=Some("cert.pem"),
+    key_pem_path=Some("key.pem"),
+  )
+  assert_eq(pem_spec.p12_path, None)
+  match prev_p12 {
+    Some(v) => @env.set_env_var("MX_APPLE_P12", v)
+    None => @env.unset_env_var("MX_APPLE_P12")
+  }
+  match prev_pass {
+    Some(v) => @env.set_env_var("MX_APPLE_P12_PASSWORD", v)
+    None => @env.unset_env_var("MX_APPLE_P12_PASSWORD")
+  }
+}

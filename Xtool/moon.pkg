@@ -1,7 +1,11 @@
 import {
+  "moonbitlang/core/archive/zip",
   "moonbitlang/core/async",
   "moonbitlang/core/async/fs",
   "moonbitlang/core/async/process",
+  "moonbitlang/core/buffer",
+  "moonbitlang/core/compress/gzip",
+  "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/env",
   "moonbitlang/core/json",
   "opraying/xtool/Axml",
@@ -23,14 +27,17 @@ import {
 
 import {
   "moonbitlang/core/async",
+  "moonbitlang/core/encoding/utf8",
 } for "test"
 
 supported_targets = "native"
 
 options(
   "allow-experimental-packages": [
+    "moonbitlang/core/archive/zip",
     "moonbitlang/core/async",
     "moonbitlang/core/async/fs",
     "moonbitlang/core/async/process",
+    "moonbitlang/core/compress/gzip",
   ],
 )

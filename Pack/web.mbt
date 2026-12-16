@@ -539,7 +539,10 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
   let mut css_links = preload_links
   let css_names : Array[Json] = []
   if bundled_css is Some(b_css) && !b_css.trim().is_empty() {
-    let staged_bundle_css = join_path(spec.out_dir, ".\{slug}.bundle.staged.css")
+    let staged_bundle_css = join_path(
+      spec.out_dir,
+      ".\{slug}.bundle.staged.css",
+    )
     @CoreFfi.fs_write_text(staged_bundle_css, b_css, mode=420) catch {
       err => raise PackError("write bundled CSS: \{err}")
     }

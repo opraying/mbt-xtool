@@ -44,6 +44,10 @@ test "md5_hex, sha1_bytes, sha1_base64, and gzip_compress" {
   assert_true(gz1.length() > 10)
   assert_eq(gz1[0], b'\x1f')
   assert_eq(gz1[1], b'\x8b')
+  assert_eq(gz1[4], b'\x00')
+  assert_eq(gz1[5], b'\x00')
+  assert_eq(gz1[6], b'\x00')
+  assert_eq(gz1[7], b'\x00')
 }
 
 ///|

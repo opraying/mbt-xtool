@@ -36,7 +36,6 @@ extern "C" fn c_xtool_stderr_is_tty() -> Int32 = "mbt_xtool_stderr_is_tty"
 extern "C" fn c_xtool_stdout_is_tty() -> Int32 = "mbt_xtool_stdout_is_tty"
 
 ///|
-extern "C" fn c_xtool_monotonic_ms() -> Int64 = "mbt_xtool_monotonic_ms"
 
 ///|
 #borrow(buf)
@@ -82,7 +81,7 @@ pub fn stdout_is_tty() -> Bool {
 ///|
 /// Returns monotonic clock timestamp in milliseconds for elapsed step timing.
 pub fn monotonic_ms() -> Int64 {
-  c_xtool_monotonic_ms()
+  @async.now()
 }
 
 ///|

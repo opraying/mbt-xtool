@@ -1,17 +1,41 @@
 # `mx` GitHub Actions & Reusable Release Workflows
 
-`opraying/mbt-xtool` provides three composable GitHub Actions primitives for MoonBit apps with `mx.toml`:
+`opraying/mbt-xtool` provides three composable GitHub Actions primitives for MoonBit apps configured with `mx.toml`:
 
-1. **`opraying/mbt-xtool/setup`** — Composite action that installs MoonBit, `mx` (precompiled binary verified via `SHA256SUMS`), optional `zig`, and optional `mx sdk install` caches.
-2. **`opraying/mbt-xtool/changeset`** — Zero-dependency Changesets-style version & `CHANGELOG.md` manager for `mx.toml` + `moon.mod` apps (without requiring Node packages or conflicting with `mbt-workspace` core release trains).
-3. **`opraying/mbt-xtool/.github/workflows/release-app.yml`** — Reusable workflow that builds `web` + multi-OS native bundles via `mx pack`, deploys the `web` preview to **GitHub Pages**, and publishes all platform artifacts + `SHA256SUMS` to **GitHub Releases**.
+1. **`opraying/mbt-xtool/setup`** — Composite action that installs MoonBit, `mx` (SHA-256 verified binary release), optional Zig, and optional `mx sdk install` caches.
+2. **`opraying/mbt-xtool/changeset`** — Zero-dependency Changesets-style version & `CHANGELOG.md` manager for `mx.toml` + `moon.mod` apps (does not require Node/npm or conflict with `mbt-workspace` core release trains).
+3. **`opraying/mbt-xtool/.github/workflows/release-app.yml`** — Reusable workflow that builds `web` + multi-OS native bundles via `mx pack`, deploys the `web` preview to **GitHub Pages**, validates outputs with `mx inspect --json`, and publishes artifacts + `SHA256SUMS-<tag>.txt` to **GitHub Releases**.
 
 ---
 
-## 1. Quick Start: Changesets-Driven App Release (Recommended for `boom/*` & Downstream Apps)
+## 1. Architecture Overview (2-Runner Pipeline & `mx.toml` as SSOT)
+
+`release-app.yml` runs four coordinated jobs:
+
+```text
+plan (ubuntu-24.04)
+  ├── pack-cross (ubuntu-24.04)  ──► web, linux-*, windows-*, android-*
+  │     └── deploy-pages (if deploy_pages && web enabled)
+  └── pack-apple (macos-15)      ──► macos-*, ios-*
+        └── release (merges artifacts + SHA256SUMS-<tag>.txt + Pages link)
+```
+
+- **`mx.toml` as Single Source of Truth**:
+  - `targets: auto` inspects `[entry]` in `mx.toml` and selects `web`, `macos-arm64`, `linux-x86_64`, `windows-<arch>`, `android-arm64` (or `android-universal` when `[android].abis` has >= 2 entries), and `ios-arm64` / `ios-sim-arm64` (when `[entry].ios` is set). Specify explicit `targets:` for `macos-x86_64`, `macos-universal`, `linux-arm64`, etc.
+  - Leaving `*_format` empty defers directly to `formats = [...]` in `mx.toml`.
+  - Incremental target re-runs (e.g., dispatching `targets: windows-x86_64`) merge updated hashes into the existing `SHA256SUMS-<tag>.txt` and preserve previously uploaded assets and Pages URLs.
+- **Post-pack quality gate & Apple notarization**:
+  - Packed cross-platform artifacts (and Apple `.app` bundles before `.app.zip` archiving) run through `mx inspect --json` (checking PE `RT_MANIFEST` WinRT DLL completeness, bundle metadata, etc.). Unsigned open-source `.aab` warnings are downgraded to `::warning::` when `MX_ANDROID_KEYSTORE` is unset, while structural errors fail the job immediately.
+  - When `MX_NOTARY_KEY`, `MX_NOTARY_KEY_ID`, and `MX_NOTARY_ISSUER` are set, `pack-apple` automatically invokes `mx sign <artifact> --notarize` on produced macOS `.dmg`, `.pkg`, and `.app` bundles (before `.app.zip` archiving so the stapled ticket stays inside); when `MX_APPLE_INSTALLER_SIGN_IDENTITY` + `MX_APPLE_P12` are set, an ephemeral macOS keychain is created and deleted on exit.
+
+---
+
+## 2. Quick Start
+
+### A. Changesets-Driven App Release (Recommended for Downstream Apps)
 
 1. Add `.changeset/config.json` and `.changeset/README.md` in your app repository.
-2. When making a user-facing change, add a markdown file like `.changeset/add-theme-export.md`:
+2. When making a user-facing change, add a markdown file such as `.changeset/add-theme-export.md`:
 
 ```markdown
 ---
@@ -21,7 +45,7 @@ bump: minor
 Add OKLCH token export preview in Web and macOS studio.
 ```
 
-3. Add `.github/workflows/release.yml` in your app repository:
+3. Add `.github/workflows/release.yml`:
 
 ```yaml
 name: release
@@ -80,18 +104,11 @@ jobs:
     secrets: inherit
 ```
 
-**Defaults (`mx.toml` as SSOT)**:
-- `targets: auto` infers targets from `[entry]` in `mx.toml` (`web`, `macos-arm64`, `linux-x86_64`, `windows-<arch>`, `android-arm64` / `android-universal`).
-- Empty `macos_format` / `linux_format` / `windows_format` / `android_format` defer directly to `formats = [...]` in `mx.toml`.
-- Re-running with a subset of `targets` (e.g. `targets: windows-x86_64`) incrementally merges `SHA256SUMS-<tag>.txt` and preserves previously uploaded platform artifacts and the GitHub Pages preview link.
-
 **Flow**:
-- Merging feature PRs with `.changeset/*.md` opens/updates a **`Version Packages` Release PR** (`mx.toml`, `moon.mod`, `CHANGELOG.md`).
-- Merging that Release PR into `main` sees `0` pending changesets and no `v<version>` tag yet → automatically builds `web` + native targets, deploys **GitHub Pages**, and publishes the **GitHub Release** with a live preview link.
+- Merging feature PRs with `.changeset/*.md` opens or updates a **`chore: release vX.Y.Z`** Release PR (`mx.toml`, `moon.mod`, `CHANGELOG.md`).
+- Merging that Release PR into `main` leaves `0` pending changesets without a `v<version>` tag yet -> builds `web` + native targets, deploys **GitHub Pages**, and publishes the **GitHub Release**.
 
----
-
-## 2. Tag-Driven Example App Release (Good for `mbt-*/examples/*`)
+### B. Tag-Driven Example App Release (Monorepo / `examples/*`)
 
 ```yaml
 name: example-release
@@ -118,8 +135,79 @@ jobs:
 
 ---
 
-## 3. Repository Settings Required
+## 3. Workflow Inputs Reference (`release-app.yml`)
 
-- **GitHub Pages**: `Settings → Pages → Build and deployment → Source: GitHub Actions`.
-- **Release PRs**: `Settings → Actions → General → Workflow permissions → Allow GitHub Actions to create and approve pull requests` (required by `peter-evans/create-pull-request`).
-- **Registry Dependencies**: CI runs with `MOON_WORK=off`, so dependencies declared in `moon.mod` must be resolvable from the configured MoonBit registry (default `mooncakes.io`, or pass `moon_registry_url` to write `~/.moon/config.json` + run `moon update`).
+| Input | Type | Default | Description |
+| :--- | :--- | :--- | :--- |
+| `tag` | `string` | `""` | Release tag (defaults to `v<mx.toml version>` or `github.ref_name` on tag push) |
+| `ref` | `string` | `""` | Git ref or SHA to checkout (defaults to triggering SHA) |
+| `project_dir` | `string` | `"."` | Directory containing `mx.toml` (relative to repo root) |
+| `manifest` | `string` | `""` | Explicit path to `mx.toml` (overrides `project_dir/mx.toml`) |
+| `variant` | `string` | `""` | Optional `[variant.<name>]` overlay in `mx.toml` |
+| `targets` | `string` | `"auto"` | Comma-separated targets or `auto` (`web`, `macos-*`, `linux-*`, `windows-*`, `android-*`, `ios-*`) |
+| `macos_format` | `string` | `""` | Optional macOS format override (`dmg`, `pkg`, `app`; empty uses `mx.toml`) |
+| `linux_format` | `string` | `""` | Optional Linux format override (`deb`, `rpm`, `tar.gz`, `appimage`; empty uses `mx.toml`) |
+| `windows_format` | `string` | `""` | Optional Windows format override (`zip`, `msix`; empty uses `mx.toml`) |
+| `android_format` | `string` | `""` | Optional Android format override (`apk`, `aab`; empty uses `mx.toml`) |
+| `mx_version` | `string` | `"latest"` | `mx` release tag from `opraying/mbt-xtool` (note: production `MX_APPLE_P12` fallback & PE/ZIP `mx inspect` require `mx >= v0.6.5` / `latest`) |
+| `deploy_pages` | `boolean` | `true` | Deploy `web` output to GitHub Pages when `web` is enabled |
+| `create_release` | `boolean` | `true` | Publish GitHub Release with packed artifacts and `SHA256SUMS-<tag>.txt` |
+| `prerelease` | `boolean` | `false` | Mark GitHub Release as prerelease |
+| `draft` | `boolean` | `false` | Create GitHub Release as draft |
+| `release_notes` | `string` | `""` | Explicit release notes markdown (overrides `CHANGELOG.md` extraction) |
+| `changelog_file` | `string` | `"CHANGELOG.md"` | Changelog file path (relative to `project_dir` or repo root) |
+| `accept_ms_license` | `boolean` | `false` | Required `true` to install Microsoft `xwin` + WinAppSDK for Windows WinUI 3 targets |
+| `zig_version` | `string` | `"0.14.1"` | Zig toolchain version used on Ubuntu cross-build runners |
+| `moon_registry_url` | `string` | `""` | Optional custom MoonBit registry URL (`~/.moon/config.json` + `moon update`) |
+
+---
+
+## 4. Public Demos vs. Production Signing (Secrets Reference)
+
+`release-app.yml` supports **zero-secret public demos** out of the box (adhoc macOS/iOS simulator or unsigned `.apk`/`.zip`/`.deb`/`.tar.gz`) **and** **signed production releases** when GitHub Secrets are configured.
+
+For file-based secrets (`MX_APPLE_P12`, `MX_APPLE_MOBILEPROVISION`, `MX_NOTARY_KEY`, `MX_ANDROID_KEYSTORE`, `MX_WINDOWS_CERT_PATH`), CI automatically detects whether the secret is:
+1. A **Base64-encoded binary payload** (decoded strictly with `validate=True` inside Python via `os.environ`, never passed on argv),
+2. A **PEM / ASCII-armored block** (`-----BEGIN ...`, after whitespace trimming), or
+3. An existing **file path**.
+
+Decoded files and imported GPG keyrings (`GNUPGHOME`) live inside a private `chmod 700` temp directory (`chmod 600` per file) and are automatically deleted on exit via `trap`.
+
+| Secret | Platform | Accepted Value |
+| :--- | :--- | :--- |
+| `MX_APPLE_SIGN_IDENTITY` | macOS / iOS | Signing identity name (or leave empty / `"adhoc"` for public demos) |
+| `MX_APPLE_P12` | macOS / iOS | Base64 `.p12` certificate bundle (or path) |
+| `MX_APPLE_P12_PASSWORD` | macOS / iOS | Password protecting `MX_APPLE_P12` |
+| `MX_APPLE_INSTALLER_SIGN_IDENTITY` | macOS `.pkg` | Installer signing identity (optional) |
+| `MX_APPLE_MOBILEPROVISION` | iOS `.ipa` | Base64 `.mobileprovision` provisioning profile (or path) |
+| `MX_NOTARY_KEY` | macOS | Base64 or PEM `.p8` App Store Connect API key (`AuthKey_<id>.p8`) |
+| `MX_NOTARY_KEY_ID` | macOS | App Store Connect Key ID (also needed for `notary` filename) |
+| `MX_NOTARY_ISSUER` | macOS | App Store Connect Issuer UUID |
+| `MX_ANDROID_KEYSTORE` | Android | Base64 `.jks` / `.keystore` file (or path) |
+| `MX_ANDROID_KEYSTORE_PASS` | Android | Keystore password |
+| `MX_ANDROID_KEY_ALIAS` | Android | Key alias inside the keystore |
+| `MX_ANDROID_KEY_PASS` | Android | Key password (defaults to keystore password if omitted) |
+| `MX_WINDOWS_CERT_PATH` | Windows | Base64 `.pfx` code-signing certificate (or path) |
+| `MX_WINDOWS_CERT_PASSWORD` | Windows | Password for `.pfx` |
+| `MX_WINDOWS_SIGN_COMMAND` | Windows | Custom HSM signing command template (`%1` = artifact path) |
+| `MX_GPG_KEY` | Linux | Key ID/fingerprint, or ASCII-armored private GPG key (imported into ephemeral `GNUPGHOME`) |
+
+### Encoding File Secrets for GitHub
+
+```bash
+# macOS (avoid line wrapping):
+base64 -i release-cert.p12 | tr -d '\n' | pbcopy
+base64 -i release.keystore  | tr -d '\n' | pbcopy
+
+# Linux (GNU coreutils):
+base64 -w 0 release-cert.p12
+```
+
+---
+
+## 5. Repository Settings & Troubleshooting
+
+- **GitHub Pages**: `Settings -> Pages -> Build and deployment -> Source: GitHub Actions`.
+- **Release PRs**: `Settings -> Actions -> General -> Workflow permissions -> Allow GitHub Actions to create and approve pull requests` (required by `peter-evans/create-pull-request`).
+- **Windows WinUI 3 (`xwin` + WinAppSDK)**: Ensure `accept_ms_license: true` is passed to `release-app.yml` when `[windows]` is enabled in `mx.toml`.
+- **Registry Dependencies**: CI runs with `MOON_WORK=off`, so dependencies declared in `moon.mod` must be resolvable from the configured MoonBit registry (default `mooncakes.io`, or set `moon_registry_url`).

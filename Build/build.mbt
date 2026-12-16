@@ -506,14 +506,16 @@ pub fn build_shim_manifest(
             "-D_MT",
             "-Xclang",
             "--dependent-lib=libcmt",
-            "-isystem",
+            "-idirafter",
             join_path(sdk_or_ndk_path, "crt/include"),
-            "-isystem",
+            "-idirafter",
             join_path(sdk_or_ndk_path, "sdk/include/ucrt"),
-            "-isystem",
+            "-idirafter",
             join_path(sdk_or_ndk_path, "sdk/include/um"),
-            "-isystem",
+            "-idirafter",
             join_path(sdk_or_ndk_path, "sdk/include/shared"),
+            "-idirafter",
+            join_path(sdk_or_ndk_path, "sdk/include/winrt"),
           ],
           compile_flags: {
             let cf : Array[String] = ["-ffunction-sections", "-fdata-sections"]
@@ -821,23 +823,27 @@ let ios_shim_sys_vnode_h : String =
   #|
 
 ///|
-fn atomic_write_text_if_changed(path : String, body : String) -> Bool {
-  let cur = @CoreFfi.fs_read_text(path) catch { _ => "" }
-  if cur == body {
-    return true
+async fn atomic_write_text_if_changed(path : String, body : String) -> Bool {
+  let exists = @fs.exists(path) catch { _ => false }
+  if exists {
+    let cur = @fs.read_text(path) catch { _ => "" }
+    if cur == body {
+      return true
+    }
   }
   let tmp = "\{path}.tmp.\{@CoreFfi.unique_token()}"
-  let ok = try {
-    @CoreFfi.fs_write_text(tmp, body, mode=420)
-    @CoreFfi.fs_rename(tmp, path)
+  try {
+    @fs.write_text(tmp, body, create_mode=CreateOrTruncate, permission=420)
+    @fs.rename(tmp, path, replace=true)
     true
   } catch {
     _ => {
-      let _ = @CoreFfi.fs_remove_all(tmp) catch { _ => () }
+      @fs.remove(tmp, allow_missing=true) catch {
+        _ => ()
+      }
       false
     }
   }
-  ok
 }
 
 ///|
@@ -980,7 +986,7 @@ async fn ensure_android_exports_map() -> String {
 
 ///|
 fn archive_stem_name(path : String) -> String {
-  let norm = path.replace(old="\\", new="/")
+  let norm = path.replace_all(old="\\", new="/")
   let base = match norm.rev_find("/") {
     Some(i) => norm.clamped_view(start=i + 1, end=norm.length()).to_owned()
     None => norm
@@ -1113,7 +1119,7 @@ async fn find_built_artifact_with_ext(
         "/\{mod_name}/\{preferred_file}"
       }
       for cand in candidates {
-        let norm = cand.replace(old="\\", new="/")
+        let norm = cand.replace_all(old="\\", new="/")
         if norm.has_suffix(mod_suffix) {
           return cand
         }
@@ -1122,14 +1128,14 @@ async fn find_built_artifact_with_ext(
     if clean_entry != "." && clean_entry.length() > 0 {
       let pkg_suffix = "/\{clean_entry}/\{preferred_file}"
       for cand in candidates {
-        let norm = cand.replace(old="\\", new="/")
+        let norm = cand.replace_all(old="\\", new="/")
         if norm.has_suffix(pkg_suffix) {
           return cand
         }
       }
     }
     for cand in candidates {
-      let norm = cand.replace(old="\\", new="/")
+      let norm = cand.replace_all(old="\\", new="/")
       if norm.has_suffix("/" + preferred_file) || norm == preferred_file {
         return cand
       }
@@ -1150,21 +1156,47 @@ async fn find_built_artifact(
   release : Bool,
   entry_pkg : String,
   allow_archive~ : Bool = false,
+  prefer_windows~ : Bool = false,
 ) -> String {
   let profile = if release { "release" } else { "debug" }
-  let build_root = join_path(target_dir, "\{backend}/\{profile}/build")
-  let exists = @fs.exists(build_root) catch { _ => false }
-  if !exists {
-    return ""
+  let backends = if backend == "native" {
+    if prefer_windows {
+      ["native-windows", "native"]
+    } else {
+      ["native"]
+    }
+  } else {
+    [backend]
   }
   let ext = if backend == "js" { ".js" } else { ".exe" }
-  let found = find_built_artifact_with_ext(
-    project_dir, build_root, ext, entry_pkg,
-  )
-  if !found.is_empty() || !allow_archive || backend != "native" {
-    return found
+  for b in backends {
+    let build_root = join_path(target_dir, "\{b}/\{profile}/build")
+    let exists = @fs.exists(build_root) catch { _ => false }
+    if !exists {
+      continue
+    }
+    let found = find_built_artifact_with_ext(
+      project_dir, build_root, ext, entry_pkg,
+    )
+    if !found.is_empty() {
+      return found
+    }
   }
-  find_built_artifact_with_ext(project_dir, build_root, ".a", entry_pkg)
+  if allow_archive && backend == "native" {
+    for b in backends {
+      let build_root = join_path(target_dir, "\{b}/\{profile}/build")
+      if !(@fs.exists(build_root) catch { _ => false }) {
+        continue
+      }
+      let archive = find_built_artifact_with_ext(
+        project_dir, build_root, ".a", entry_pkg,
+      )
+      if !archive.is_empty() {
+        return archive
+      }
+    }
+  }
+  ""
 }
 
 ///|
@@ -1230,7 +1262,8 @@ pub async fn execute_build(
       } else {
         join_path(plan.project_dir, plan.entry_pkg)
       }
-      if @CoreFfi.fs_is_file(direct_path) {
+      if (@fs.exists(direct_path) catch { _ => false }) &&
+        ((@fs.kind(direct_path) catch { _ => Unknown }) is Regular) {
         return {
           ok: true,
           target: plan.target,
@@ -1426,6 +1459,9 @@ pub async fn execute_build(
       let xwin_dir = discover_xwin_dir()
       match xwin_dir {
         Some(xwin) => {
+          if !(@async.platform is Windows) {
+            @CoreFfi.normalize_xwin_sysroot(xwin)
+          }
           guard discover_llvm_bin("clang") is Some(clang) else {
             return failed_result(
               plan.target,
@@ -1438,49 +1474,57 @@ pub async fn execute_build(
           (clang, llvm_ar, xwin, "")
         }
         None =>
-          match discover_zig() {
-            Some(zig) => (zig, zig, "", "")
-            None =>
-              if @async.platform is Windows {
-                let req_arch = @Shim.target_arch(plan.target)
-                let host_win_arch = match
-                  @env.get_env_var("VSCMD_ARG_TGT_ARCH") {
-                  Some(v) if !v.trim().is_empty() => {
-                    let low = v.trim().to_lower()
-                    if low == "arm64" || low == "aarch64" {
-                      "arm64"
-                    } else {
-                      "x86_64"
-                    }
-                  }
-                  _ => detect_host_arch()
+          if @async.platform is Windows {
+            let req_arch = @Shim.target_arch(plan.target)
+            let host_win_arch = match @env.get_env_var("VSCMD_ARG_TGT_ARCH") {
+              Some(v) if !v.trim().is_empty() => {
+                let low = v.trim().to_lower()
+                if low == "arm64" || low == "aarch64" {
+                  "arm64"
+                } else {
+                  "x86_64"
                 }
-                if host_win_arch != req_arch {
+              }
+              _ => detect_host_arch()
+            }
+            if host_win_arch == req_arch {
+              match discover_host_windows_cc() {
+                Some((cc, ar)) => (cc, ar, "", "")
+                None =>
+                  match discover_zig() {
+                    Some(zig) => (zig, zig, "", "")
+                    None =>
+                      return failed_result(
+                        plan.target,
+                        target_dir,
+                        2,
+                        "failed to discover host C compiler (cl/clang/gcc) or zig on Windows",
+                      )
+                  }
+              }
+            } else {
+              match discover_zig() {
+                Some(zig) => (zig, zig, "", "")
+                None =>
                   return failed_result(
                     plan.target,
                     target_dir,
                     2,
                     "cross-arch Windows build '\{triple_id}' on '\{host_win_arch}' toolchain requires zig or xwin+clang",
                   )
-                }
-                match discover_host_windows_cc() {
-                  Some((cc, ar)) => (cc, ar, "", "")
-                  None =>
-                    return failed_result(
-                      plan.target,
-                      target_dir,
-                      2,
-                      "failed to discover zig or host C compiler (clang/gcc/cl) on Windows",
-                    )
-                }
-              } else {
+              }
+            }
+          } else {
+            match discover_zig() {
+              Some(zig) => (zig, zig, "", "")
+              None =>
                 return failed_result(
                   plan.target,
                   target_dir,
                   2,
                   "failed to discover zig or xwin sysroot for Windows cross-compilation",
                 )
-              }
+            }
           }
       }
     }
@@ -1522,7 +1566,7 @@ pub async fn execute_build(
     )
     let manifest_path = join_path(runs_dir, "\{triple_id}-\{manifest_key}.json")
     let manifest_json = @Shim.shim_manifest_to_json(manifest)
-    let prev_json = @CoreFfi.fs_read_text(manifest_path) catch { _ => "" }
+    let prev_json = @fs.read_text(manifest_path) catch { _ => "" }
     if prev_json != manifest_json {
       @fs.write_text(manifest_path, manifest_json, create_mode=CreateOrTruncate) catch {
         err =>
@@ -1601,6 +1645,7 @@ pub async fn execute_build(
   let elapsed_ms = @CoreFfi.monotonic_ms() - t0
 
   let is_android = plan.target is (AndroidArm64 | AndroidX86_64)
+  let is_windows = plan.target is (WindowsX86_64 | WindowsArm64)
   let mut artifact_path = if res.exit_code == 0 {
     find_built_artifact(
       plan.project_dir,
@@ -1609,6 +1654,7 @@ pub async fn execute_build(
       plan.release,
       plan.entry_pkg,
       allow_archive=is_android,
+      prefer_windows=is_windows,
     )
   } else {
     ""

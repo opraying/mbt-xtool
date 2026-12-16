@@ -282,6 +282,51 @@ test "windows-gnu runtime_c_flags, stacktrace strip, bare .lib rewrite, and stub
 }
 
 ///|
+test "windows-msvc clang link rewrites bare .lib to -Wl,<lower>.lib and lowercases -l flags" {
+  let manifest : @Shim.ShimManifest = {
+    target_id: "windows-x86_64",
+    dumpmachine: "x86_64-pc-windows-msvc",
+    cc_bin: "/usr/bin/clang-19",
+    ar_bin: "/usr/bin/llvm-ar-19",
+    cc_prefix_args: [],
+    common_flags: [
+      "--target=x86_64-pc-windows-msvc", "-idirafter", "/xwin/crt/include",
+    ],
+    compile_flags: ["-ffunction-sections", "-fdata-sections"],
+    runtime_c_flags: [],
+    link_flags: ["-fuse-ld=lld", "-Wl,/libpath:/xwin/sdk/lib/um/x86_64"],
+    strip_flags: ["-lm", "-lpthread", "-ldl", "-rdynamic", "libbacktrace.a"],
+    strip_flag_pairs: ["-arch"],
+    stub_libs: [],
+    ccache_bin: "",
+    compat_env_c_flags: [],
+    log_file: "",
+  }
+  let (_, argv_link, _) = @Shim.build_cc_argv(manifest, [
+    "-lm", "-o", "app.exe", "main.obj", "User32.lib", "SDL2.lib", "deps/helper.lib",
+    "-lBcrypt", "-lDbgHelp", "-lCustomLib",
+  ])
+  assert_eq(argv_link, [
+    "--target=x86_64-pc-windows-msvc", "-idirafter", "/xwin/crt/include", "-fuse-ld=lld",
+    "-Wl,/libpath:/xwin/sdk/lib/um/x86_64", "-o", "app.exe", "main.obj", "-Wl,user32.lib",
+    "SDL2.lib", "deps/helper.lib", "-lbcrypt", "-ldbghelp", "-lCustomLib",
+  ])
+
+  let clang_cl_manifest : @Shim.ShimManifest = {
+    ..manifest,
+    cc_bin: "/usr/bin/clang-cl",
+    link_flags: [],
+  }
+  let (_, clang_cl_argv, _) = @Shim.build_cc_argv(clang_cl_manifest, [
+    "-o", "app.exe", "main.obj", "User32.lib",
+  ])
+  assert_eq(clang_cl_argv, [
+    "--target=x86_64-pc-windows-msvc", "-idirafter", "/xwin/crt/include", "-o", "app.exe",
+    "main.obj", "User32.lib",
+  ])
+}
+
+///|
 async test "run_shim_if_invoked returns None for non-shim argv0" {
   let res = @Shim.run_shim_if_invoked(["mbt-xtool", "doctor"])
   assert_eq(res, None)

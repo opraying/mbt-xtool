@@ -55,7 +55,6 @@ extern uint8_t *xtool_crypto_es256_sign(const uint8_t *spec_ptr, size_t spec_len
 extern uint8_t *xtool_crypto_es256_verify(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_md5_hex(const uint8_t *data_ptr, size_t data_len, size_t *out_len);
 extern uint8_t *xtool_sha1_bytes(const uint8_t *data_ptr, size_t data_len, size_t *out_len);
-extern uint8_t *xtool_gzip_compress(const uint8_t *data_ptr, size_t data_len, size_t *out_len);
 extern uint8_t *xtool_udp_send_to(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_udp_discover_recv(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_http_request(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
@@ -354,13 +353,6 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_sha1_bytes(
     int32_t off,
     int32_t len) {
   return call_rust_bytes_fn(xtool_sha1_bytes, buf, off, len);
-}
-
-MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_gzip_compress(
-    moonbit_bytes_t buf,
-    int32_t off,
-    int32_t len) {
-  return call_rust_bytes_fn(xtool_gzip_compress, buf, off, len);
 }
 
 MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_udp_send_to(

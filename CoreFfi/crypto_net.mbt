@@ -53,12 +53,6 @@ extern "C" fn c_xtool_sha1_bytes(
 ) -> Bytes = "mbt_xtool_sha1_bytes"
 
 ///|
-#borrow(buf)
-extern "C" fn c_xtool_gzip_compress(
-  buf : Bytes,
-  off : Int32,
-  len : Int32,
-) -> Bytes = "mbt_xtool_gzip_compress"
 
 ///|
 #borrow(buf)
@@ -85,95 +79,15 @@ extern "C" fn c_xtool_http_request(
 ) -> Bytes = "mbt_xtool_http_request"
 
 ///|
-let b64_alphabet : Bytes = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
-
-///|
 fn b64_encode(data : Bytes) -> String {
-  let n = data.length()
-  if n == 0 {
-    return ""
-  }
-  let out = StringBuilder(capacity=(n + 2) / 3 * 4)
-  let mut i = 0
-  while i < n {
-    let b0 = data[i].to_int()
-    let b1 = if i + 1 < n { data[i + 1].to_int() } else { 0 }
-    let b2 = if i + 2 < n { data[i + 2].to_int() } else { 0 }
-    let triple = (b0 << 16) | (b1 << 8) | b2
-    out.write_char(
-      b64_alphabet[(triple >> 18) & 0x3f].to_int().unsafe_to_char(),
-    )
-    out.write_char(
-      b64_alphabet[(triple >> 12) & 0x3f].to_int().unsafe_to_char(),
-    )
-    if i + 1 < n {
-      out.write_char(
-        b64_alphabet[(triple >> 6) & 0x3f].to_int().unsafe_to_char(),
-      )
-    } else {
-      out.write_char('=')
-    }
-    if i + 2 < n {
-      out.write_char(b64_alphabet[triple & 0x3f].to_int().unsafe_to_char())
-    } else {
-      out.write_char('=')
-    }
-    i += 3
-  }
-  out.to_string()
-}
-
-///|
-fn b64_val(ch : Int32) -> Int32 {
-  if ch >= 65 && ch <= 90 {
-    ch - 65
-  } else if ch >= 97 && ch <= 122 {
-    ch - 97 + 26
-  } else if ch >= 48 && ch <= 57 {
-    ch - 48 + 52
-  } else if ch == 43 {
-    62
-  } else if ch == 47 {
-    63
-  } else {
-    -1
-  }
+  @base64.encode(data[:])
 }
 
 ///|
 fn b64_decode(raw : String) -> Bytes raise CoreError {
-  let bytes = @utf8.encode(raw)
-  let out : Array[Byte] = []
-  let mut acc = 0
-  let mut bits = 0
-  let mut pad = 0
-  for i in 0..<bytes.length() {
-    let b = bytes[i].to_int()
-    if b == 32 || b == 10 || b == 13 || b == 9 {
-      continue
-    }
-    if b == 61 {
-      pad += 1
-      continue
-    }
-    if pad > 0 {
-      raise CoreError("invalid base64 padding")
-    }
-    let v = b64_val(b)
-    if v < 0 {
-      raise CoreError("invalid base64 character")
-    }
-    acc = (acc << 6) | v
-    bits += 6
-    if bits >= 8 {
-      bits -= 8
-      out.push(((acc >> bits) & 0xff).to_byte())
-    }
+  @base64.decode(raw[:], ignore_whitespace=true) catch {
+    @base64.Malformed(msg) => raise CoreError("invalid base64: \{msg}")
   }
-  if pad > 2 {
-    raise CoreError("invalid base64 padding count")
-  }
-  Bytes::from_array(out[:])
 }
 
 ///|
@@ -325,9 +239,9 @@ pub fn sha1_base64(data : Bytes) -> String raise CoreError {
 }
 
 ///|
-/// Deterministically gzip-compresses `data` (mtime=0).
-pub fn gzip_compress(data : Bytes) -> Bytes raise CoreError {
-  call_bin_ffi(c_xtool_gzip_compress, data, "xtool_gzip_compress")
+/// Deterministically gzip-compresses `data` using stdlib `compress/gzip`.
+pub fn gzip_compress(data : Bytes) -> Bytes {
+  @gzip.compress(data[:])
 }
 
 ///|

@@ -1001,7 +1001,7 @@ test "pack_windows_zip self-contained winappsdk trims AI DLLs and embeds RT_MANI
   @CoreFfi.fs_remove_all(base)
   let rt = "\{base}/rt"
   @CoreFfi.fs_mkdir_all("\{rt}/Microsoft.UI.Xaml/Themes")
-  let appx = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"><Identity Name=\"Microsoft.WindowsAppRuntime.1.8\" Publisher=\"CN=Microsoft Corporation\" Version=\"8000.994.2142.0\" ProcessorArchitecture=\"x64\" /><Extensions><Extension Category=\"windows.activatableClass.inProcessServer\"><InProcessServer><Path>Microsoft.ui.xaml.dll</Path><ActivatableClass ActivatableClassId=\"Microsoft.UI.Xaml.Application\" ThreadingModel=\"Both\" /></InProcessServer></Extension><Extension Category=\"windows.activatableClass.inProcessServer\"><InProcessServer><Path>onnxruntime.dll</Path><ActivatableClass ActivatableClassId=\"Microsoft.Windows.AI.Ort\" ThreadingModel=\"Both\" /></InProcessServer></Extension></Extensions></Package>"
+  let appx = "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<Package xmlns=\"http://schemas.microsoft.com/appx/manifest/foundation/windows10\"><Identity Name=\"Microsoft.WindowsAppRuntime.1.8\" Publisher=\"CN=Microsoft Corporation\" Version=\"8000.994.2142.0\" ProcessorArchitecture=\"x64\" /><Extensions><Extension Category=\"windows.activatableClass.inProcessServer\"><InProcessServer><Path>Microsoft.UI.Xaml.dll</Path><ActivatableClass ActivatableClassId=\"Microsoft.UI.Xaml.Application\" ThreadingModel=\"Both\" /></InProcessServer></Extension><Extension Category=\"windows.activatableClass.inProcessServer\"><InProcessServer><Path>onnxruntime.dll</Path><ActivatableClass ActivatableClassId=\"Microsoft.Windows.AI.Ort\" ThreadingModel=\"Both\" /></InProcessServer></Extension></Extensions></Package>"
   @CoreFfi.fs_write_text("\{rt}/AppxManifest.xml", appx)
   @CoreFfi.fs_write_bytes("\{rt}/Microsoft.WindowsAppRuntime.dll", b"MZ_RT")
   @CoreFfi.fs_write_bytes("\{rt}/Microsoft.ui.xaml.dll", b"MZ_XAML")
@@ -1400,10 +1400,7 @@ test "pack_web, pack_workerd, pack_node, pack_bun, and pack_hermes run Oxc + Rol
   assert_true(headers.contains("Cross-Origin-Opener-Policy: same-origin"))
 
   // 1b. Web with custom index.html template auto-rewriting script, local CSS, inline <style>, & JS CSS import
-  @CoreFfi.fs_write_text(
-    "\{base}/mod.css",
-    ".mod-box { color: #ffffff; }\n",
-  )
+  @CoreFfi.fs_write_text("\{base}/mod.css", ".mod-box { color: #ffffff; }\n")
   @CoreFfi.fs_write_text(
     "\{base}/entry_css.js",
     "import './mod.css';\nimport { greet } from './helper.js';\nexport default { fetch() { return greet('css'); } };\n",

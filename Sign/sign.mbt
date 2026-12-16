@@ -43,14 +43,25 @@ pub fn AppleSignSpec::new(
   hardened_runtime~ : Bool = false,
   timestamp_url~ : String? = None,
 ) -> AppleSignSpec {
-  let effective_p12_pass = match p12_password {
-    Some(v) if !v.is_empty() => Some(v)
+  let id_low = identity.trim().to_lower()
+  let wants_adhoc = id_low == "-" || id_low == "adhoc"
+  let effective_p12_path = match p12_path {
+    Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
     _ =>
-      if p12_path is Some(p) && !p.trim().is_empty() {
-        match @env.get_env_var("MX_APPLE_P12_PASSWORD") {
-          Some(v) if !v.is_empty() => Some(v)
+      if !wants_adhoc && cert_pem_path is None && key_pem_path is None {
+        match @env.get_env_var("MX_APPLE_P12") {
+          Some(v) if !v.trim().is_empty() => Some(v.trim().to_owned())
           _ => None
         }
+      } else {
+        None
+      }
+  }
+  let effective_p12_pass = match p12_password {
+    Some(v) => Some(v)
+    None =>
+      if effective_p12_path is Some(_) {
+        @env.get_env_var("MX_APPLE_P12_PASSWORD")
       } else {
         None
       }
@@ -58,7 +69,7 @@ pub fn AppleSignSpec::new(
   {
     path,
     identity,
-    p12_path,
+    p12_path: effective_p12_path,
     p12_password: effective_p12_pass,
     cert_pem_path,
     key_pem_path,

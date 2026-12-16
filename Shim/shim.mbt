@@ -43,12 +43,34 @@ fn is_runtime_c_path(arg : String) -> Bool {
 }
 
 ///|
+fn is_msvc_cl_path(cc_bin : String) -> Bool {
+  let low = cc_bin.to_lower()
+  low == "cl" ||
+  low == "cl.exe" ||
+  low.has_suffix("/cl.exe") ||
+  low.has_suffix("\\cl.exe") ||
+  low == "clang-cl" ||
+  low == "clang-cl.exe" ||
+  low.has_suffix("/clang-cl") ||
+  low.has_suffix("/clang-cl.exe") ||
+  low.has_suffix("\\clang-cl.exe")
+}
+
+///|
 fn is_windows_gnu_mode(manifest : ShimManifest) -> Bool {
   manifest.dumpmachine.to_lower().contains("windows-gnu") ||
   (
     manifest.target_id.has_prefix("windows-") &&
     str_in_list(manifest.cc_prefix_args, "cc")
   )
+}
+
+///|
+fn is_windows_msvc_clang_mode(manifest : ShimManifest) -> Bool {
+  manifest.target_id.has_prefix("windows-") &&
+  manifest.dumpmachine.to_lower().contains("windows-msvc") &&
+  !is_msvc_cl_path(manifest.cc_bin) &&
+  !str_in_list(manifest.cc_prefix_args, "cc")
 }
 
 ///|
@@ -60,6 +82,43 @@ fn rewrite_windows_gnu_lib_arg(arg : String) -> String {
     arg.to_lower().has_suffix(".lib") {
     let stem = arg.clamped_view(start=0, end=arg.length() - 4).to_owned()
     "-l" + stem.to_lower()
+  } else {
+    arg
+  }
+}
+
+///|
+let known_windows_sdk_libs : Array[String] = [
+  "advapi32", "bcrypt", "comctl32", "comdlg32", "crypt32", "d2d1", "d3d11", "dbghelp",
+  "dwmapi", "dwrite", "dxgi", "gdi32", "imm32", "iphlpapi", "kernel32", "mswsock",
+  "ncrypt", "netapi32", "ntdll", "ole32", "oleaut32", "powrprof", "psapi", "runtimeobject",
+  "secur32", "shcore", "shell32", "shlwapi", "user32", "userenv", "uxtheme", "version",
+  "windowsapp", "winhttp", "winmm", "ws2_32", "wtsapi32",
+]
+
+///|
+fn rewrite_windows_msvc_clang_link_arg(arg : String) -> String {
+  if arg.has_prefix("-l") && !arg.contains("/") && !arg.contains("\\") {
+    let stem = arg.clamped_view(start=2, end=arg.length()).to_lower().to_owned()
+    if str_in_list(known_windows_sdk_libs, stem) {
+      "-l" + stem
+    } else {
+      arg
+    }
+  } else if !arg.has_prefix("-") &&
+    !arg.contains("/") &&
+    !arg.contains("\\") &&
+    arg.length() > 4 &&
+    arg.to_lower().has_suffix(".lib") {
+    let stem = arg
+      .clamped_view(start=0, end=arg.length() - 4)
+      .to_lower()
+      .to_owned()
+    if str_in_list(known_windows_sdk_libs, stem) {
+      "-Wl," + stem + ".lib"
+    } else {
+      arg
+    }
   } else {
     arg
   }
@@ -125,6 +184,7 @@ pub fn build_cc_argv(
   }
 
   let windows_gnu = is_windows_gnu_mode(manifest)
+  let windows_msvc_clang = is_windows_msvc_clang_mode(manifest)
   let strip_runtime_stacktrace = is_compile_only &&
     is_runtime_c &&
     manifest.runtime_c_flags.length() > 0 &&
@@ -148,6 +208,8 @@ pub fn build_cc_argv(
     }
     let out_arg = if !is_compile_only && windows_gnu {
       rewrite_windows_gnu_lib_arg(arg)
+    } else if !is_compile_only && windows_msvc_clang {
+      rewrite_windows_msvc_clang_link_arg(arg)
     } else {
       arg
     }

@@ -1231,10 +1231,14 @@ pub fn install_windows_xwin(
     err => raise SdkError("xwin_install failed: \{err}")
   }
   let obj = parse_sdk_json_object(raw, "xwin_install")
-  match obj.get("out_dir") {
+  let resolved_dir = match obj.get("out_dir") {
     Some(String(s)) => s
     _ => target_dir
   }
+  if !(@async.platform is Windows) {
+    @CoreFfi.normalize_xwin_sysroot(resolved_dir)
+  }
+  resolved_dir
 }
 
 ///|

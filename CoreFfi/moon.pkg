@@ -1,4 +1,7 @@
 import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/compress/gzip",
+  "moonbitlang/core/encoding/base64",
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
 }
@@ -8,5 +11,9 @@ supported_targets = "native"
 pkgtype(kind: "library")
 
 options(
+  "allow-experimental-packages": [
+    "moonbitlang/core/async",
+    "moonbitlang/core/compress/gzip",
+  ],
   "native-stub": [ "ffi.c" ],
 )

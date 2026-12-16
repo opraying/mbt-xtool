@@ -247,7 +247,7 @@ fn should_drop_winappsdk_root_entry(name : String, profile : String) -> Bool {
 
 ///|
 fn winappsdk_top_segment(rel_path : String) -> String {
-  let normalized = rel_path.replace(old="\\", new="/")
+  let normalized = rel_path.replace_all(old="\\", new="/")
   match normalized.find("/") {
     Some(idx) => normalized[:idx].to_owned()
     None => normalized
@@ -336,6 +336,15 @@ fn filter_winappsdk_servers(
   profile : String,
   servers : Array[(String, Array[(String, String)])],
 ) -> Array[(String, Array[(String, String)])] {
+  let runtime_files = collect_winappsdk_runtime_files(rt_dir, profile) catch {
+    _ => []
+  }
+  let disk_map : Map[String, String] = Map([])
+  for pair in runtime_files {
+    let (_, rel_p) = pair
+    let norm = rel_p.replace_all(old="\\", new="/")
+    disk_map[norm.to_lower()] = rel_p
+  }
   let kept : Array[(String, Array[(String, String)])] = []
   for entry in servers {
     let (dll_path, classes) = entry
@@ -343,10 +352,19 @@ fn filter_winappsdk_servers(
     if should_drop_winappsdk_root_entry(top, profile) {
       continue
     }
-    let disk_path = join_path(rt_dir, dll_path.replace(old="\\", new="/"))
-    let exists = @CoreFfi.fs_is_file(disk_path) catch { _ => false }
-    if exists {
-      kept.push((dll_path, classes))
+    let norm = dll_path.replace_all(old="\\", new="/")
+    match disk_map.get(norm.to_lower()) {
+      Some(actual_rel) => {
+        let win_rel = actual_rel.replace_all(old="/", new="\\")
+        kept.push((win_rel, classes))
+      }
+      None => {
+        let disk_path = join_path(rt_dir, norm)
+        let exists = @CoreFfi.fs_is_file(disk_path) catch { _ => false }
+        if exists {
+          kept.push((dll_path, classes))
+        }
+      }
     }
   }
   kept

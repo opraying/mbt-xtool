@@ -1,8 +1,8 @@
 ///|
 /// Unified cross-platform artifact and configuration inspector (`mx inspect`).
-/// Inspects `.app` bundles, `.apk` archives (via pure-MoonBit AXML), XML and
-/// binary `bplist00` property lists, `.desktop` files, XML manifests, and
-/// native ELF / Mach-O binaries.
+/// Inspects `.app` bundles, `.apk`/`.aab`/`.msix`/`.zip`/`.deb`/`.tar.gz` packages,
+/// XML and binary `bplist00` property lists, `.desktop` files, XML manifests, and
+/// native ELF / Mach-O / PE executables.
 
 ///|
 /// Structured inspection summary returned by `inspect_artifact`.
@@ -60,20 +60,615 @@ fn trim_trailing_slash(p : String) -> String {
 }
 
 ///|
-fn make_unique_inspect_tmp(prefix : String) -> String {
-  let base = match @env.get_env_var("TMPDIR") {
-    Some(v) if !v.trim().is_empty() => v.trim().to_owned()
-    _ =>
-      match @env.get_env_var("TEMP") {
-        Some(v) if !v.trim().is_empty() => v.trim().to_owned()
-        _ =>
-          match @env.get_env_var("TMP") {
-            Some(v) if !v.trim().is_empty() => v.trim().to_owned()
-            _ => "/tmp"
-          }
-      }
+
+///|
+fn read_u16_le_inspect(data : Bytes, off : Int32) -> Int32 {
+  data[off].to_int() | (data[off + 1].to_int() << 8)
+}
+
+///|
+fn read_u32_le_inspect(data : Bytes, off : Int32) -> Int32 {
+  data[off].to_int() |
+  (data[off + 1].to_int() << 8) |
+  (data[off + 2].to_int() << 16) |
+  (data[off + 3].to_int() << 24)
+}
+
+///|
+fn is_pe_bytes(data : Bytes) -> Bool {
+  if data.length() < 0x80 || data[0] != b'M' || data[1] != b'Z' {
+    return false
   }
-  join_path(base, "\{prefix}-\{@CoreFfi.unique_token()}")
+  let lfanew = read_u32_le_inspect(data, 60)
+  lfanew >= 64 &&
+  lfanew <= data.length() - 24 &&
+  data[lfanew] == b'P' &&
+  data[lfanew + 1] == b'E' &&
+  data[lfanew + 2] == b'\x00' &&
+  data[lfanew + 3] == b'\x00'
+}
+
+///|
+fn extract_ascii_text(data : Bytes, start : Int32, end : Int32) -> String {
+  let sb = StringBuilder()
+  let lo = if start < 0 { 0 } else { start }
+  let hi = if end < data.length() { end } else { data.length() }
+  for i = lo; i < hi; i = i + 1 {
+    let b = data[i].to_int()
+    if (b >= 32 && b <= 126) || b == 10 || b == 13 || b == 9 {
+      sb.write_char(Int32::unsafe_to_char(b))
+    }
+  }
+  sb.to_string()
+}
+
+///|
+fn parse_manifest_file_names(xml_text : String) -> Array[String] {
+  let out : Array[String] = []
+  let marker = "<file name=\""
+  let mlen = marker.length()
+  let n = xml_text.length()
+  let mut i = 0
+  while i + mlen <= n {
+    if xml_text.clamped_view(start=i, end=i + mlen).to_owned() == marker {
+      let val_start = i + mlen
+      let mut j = val_start
+      while j < n && xml_text[j].to_int() != '"'.to_int() {
+        j += 1
+      }
+      if j > val_start && j < n {
+        out.push(xml_text.clamped_view(start=val_start, end=j).to_owned())
+      }
+      i = j + 1
+    } else {
+      i += 1
+    }
+  }
+  out
+}
+
+///|
+fn inspect_pe_bytes(path : String, raw : Bytes) -> InspectReport {
+  let n = raw.length()
+  let lfanew = read_u32_le_inspect(raw, 60)
+  if lfanew < 64 || lfanew > n - 24 {
+    return { path, kind: "pe", ok: false, fields: [], warnings: ["Invalid PE header offset"], }
+  }
+  let coff = lfanew + 4
+  let machine = read_u16_le_inspect(raw, coff)
+  let num_sec = read_u16_le_inspect(raw, coff + 2)
+  let opt_size = read_u16_le_inspect(raw, coff + 16)
+  let opt = coff + 20
+  let machine_name = match machine {
+    0x8664 => "x86_64"
+    0xaa64 => "arm64"
+    0x014c => "x86"
+    _ => "0x\{machine}"
+  }
+  let opt_magic = if opt_size >= 2 && opt <= n - 2 {
+    read_u16_le_inspect(raw, opt)
+  } else {
+    0
+  }
+  let subsys = if opt_size >= 70 && opt <= n - 70 {
+    read_u16_le_inspect(raw, opt + 68)
+  } else {
+    0
+  }
+  let subsys_name = match subsys {
+    2 => "WINDOWS_GUI"
+    3 => "WINDOWS_CUI"
+    _ => "subsystem(\{subsys})"
+  }
+  let rsrc_dd_rel = if opt_magic == 0x020b {
+    112 + 16
+  } else if opt_magic == 0x010b {
+    96 + 16
+  } else {
+    -1
+  }
+  let rsrc_rva = if rsrc_dd_rel >= 0 &&
+    opt_size >= rsrc_dd_rel + 8 &&
+    opt <= n - rsrc_dd_rel - 8 {
+    read_u32_le_inspect(raw, opt + rsrc_dd_rel)
+  } else {
+    0
+  }
+  let mut rsrc_ptr = 0
+  let mut rsrc_len = 0
+  if opt_size >= 0 && opt <= n - opt_size {
+    let sec_off = opt + opt_size
+    for s = 0; s < num_sec; s = s + 1 {
+      let so64 = sec_off.to_int64() + s.to_int64() * 40L
+      if so64 > n.to_int64() - 40L {
+        break
+      }
+      let so = so64.to_int()
+      let name = extract_ascii_text(raw, so, so + 8)
+      let vsize = read_u32_le_inspect(raw, so + 8)
+      let va = read_u32_le_inspect(raw, so + 12)
+      let rsz = read_u32_le_inspect(raw, so + 16)
+      let rptr = read_u32_le_inspect(raw, so + 20)
+      let rva_matches = rsrc_rva > 0 &&
+        va >= 0 &&
+        rsrc_rva >= va &&
+        (
+          rsrc_rva == va ||
+          (vsize > 0 && rsrc_rva.to_int64() - va.to_int64() < vsize.to_int64())
+        )
+      if rva_matches || name.has_prefix(".rsrc") {
+        let delta64 = if rva_matches { rsrc_rva.to_int64() - va.to_int64() } else { 0L }
+        let start64 = rptr.to_int64() + delta64
+        if rptr >= 0 && start64 >= 0L && start64 < n.to_int64() {
+          rsrc_ptr = start64.to_int()
+          let max_avail = n - rsrc_ptr
+          rsrc_len = if rsz > 0 && rsz < max_avail { rsz } else { max_avail }
+        }
+        break
+      }
+    }
+  }
+  let fields : Array[(String, String)] = [
+    ("machine", machine_name),
+    ("sections", "\{num_sec}"),
+    ("subsystem", subsys_name),
+  ]
+  let warnings : Array[String] = []
+  if rsrc_ptr > 0 && rsrc_len > 0 && rsrc_ptr <= n - rsrc_len {
+    let rsrc_txt = extract_ascii_text(raw, rsrc_ptr, rsrc_ptr + rsrc_len)
+    let has_manifest = rsrc_txt.contains("<assembly")
+    fields.push(("rt_manifest", if has_manifest { "present" } else { "none" }))
+    if has_manifest {
+      let file_names = parse_manifest_file_names(rsrc_txt)
+      fields.push(("winrt_manifest_files", "\{file_names.length()}"))
+      let mut has_rt = false
+      let mut has_xaml = false
+      for fname in file_names {
+        let low = fname.to_lower()
+        if low == "microsoft.windowsappruntime.dll" ||
+          low.has_suffix("\\microsoft.windowsappruntime.dll") {
+          has_rt = true
+        }
+        if low == "microsoft.ui.xaml.dll" ||
+          low.has_suffix("\\microsoft.ui.xaml.dll") {
+          has_xaml = true
+        }
+      }
+      if has_rt && !has_xaml {
+        warnings.push(
+          "Embedded WinRT RT_MANIFEST references Microsoft.WindowsAppRuntime.dll but omits Microsoft.UI.Xaml.dll (causes REGDB_E_CLASSNOTREG 0x80040154 on launch)",
+        )
+      }
+    }
+  } else {
+    fields.push(("rt_manifest", "none"))
+  }
+  { path, kind: "pe", ok: true, fields, warnings, }
+}
+
+///|
+fn zip_range_slice(
+  raw : Bytes,
+  range : @zip.ReadRange,
+) -> BytesView raise XtoolError {
+  let len = range.length()
+  let off_u = range.offset()
+  let total_u = raw.length().to_uint64()
+  if len < 0 || off_u > total_u || len.to_uint64() > total_u - off_u {
+    raise XtoolError("zip read range out of bounds")
+  }
+  let offset = off_u.to_int()
+  raw[offset:offset + len]
+}
+
+///|
+fn drive_zip_directory(
+  raw : Bytes,
+  kind : String,
+  path : String,
+) -> @zip.Directory raise XtoolError {
+  let reader = @zip.DirectoryReader(
+    raw.length().to_uint64(),
+    limits=@zip.DirectoryLimits(
+      max_directory_bytes=64UL * 1024UL * 1024UL,
+      max_entries=200000UL,
+    ),
+  )
+  for input = (b"" : BytesView) {
+    let step = reader.advance(input) catch {
+      err => raise XtoolError("read \{kind} directory '\{path}': \{err}")
+    }
+    match step {
+      NeedRead(range) => continue zip_range_slice(raw, range)
+      Done(dir) => break dir
+    }
+  }
+}
+
+///|
+fn read_zip_entry_bytes(
+  raw : Bytes,
+  directory : @zip.Directory,
+  idx : Int32,
+  entry_name : String,
+) -> Bytes raise XtoolError {
+  let reader = directory.open_entry(
+    idx,
+    limits=@zip.EntryReadLimits(max_output_bytes=256UL * 1024UL * 1024UL),
+  ) catch {
+    err => raise XtoolError("open zip entry '\{entry_name}': \{err}")
+  }
+  let buf = FixedArray::make(65536, b'\x00')
+  let out = buf.mut_view(start=0, end=65536)
+  let decoded = @buffer.Buffer()
+  for input = (b"" : BytesView) {
+    let step = reader.step(input, out) catch {
+      err => raise XtoolError("decompress zip entry '\{entry_name}': \{err}")
+    }
+    let produced = reader.last_produced()
+    if produced > 0 {
+      decoded.write_bytes(Bytes::from_array(out[:produced]))
+    }
+    match step {
+      NeedRead(range) => continue zip_range_slice(raw, range)
+      NeedMoreOutput => continue b""
+      Done => break decoded.to_bytes()
+    }
+  }
+}
+
+///|
+fn inspect_zip_archive(
+  path : String,
+  kind : String,
+) -> InspectReport raise XtoolError {
+  let raw = @CoreFfi.fs_read_bytes(path) catch {
+    err => raise XtoolError("read \{kind} '\{path}': \{err}")
+  }
+  let directory = drive_zip_directory(raw, kind, path)
+  let entries = directory.entries()
+  let mut file_count = 0
+  let mut has_winrt_dll = false
+  let mut has_resources_pri = false
+  let mut has_appx_manifest = false
+  let mut app_exe_idx = -1
+  let mut app_exe_rel = ""
+  for idx = 0; idx < entries.length(); idx = idx + 1 {
+    let entry = entries[idx]
+    let rel = entry.name().replace_all(old="\\", new="/")
+    if entry.is_directory() || rel.has_suffix("/") || rel.is_empty() {
+      continue
+    }
+    file_count += 1
+    let low = rel.to_lower()
+    if low == "microsoft.windowsappruntime.dll" ||
+      low.has_suffix("/microsoft.windowsappruntime.dll") {
+      has_winrt_dll = true
+    }
+    if low == "resources.pri" || low.has_suffix("/resources.pri") {
+      has_resources_pri = true
+    }
+    if low == "appxmanifest.xml" {
+      has_appx_manifest = true
+    }
+    let base = match low.rev_find("/") {
+      Some(i) => low.clamped_view(start=i + 1, end=low.length()).to_owned()
+      None => low
+    }
+    if base.has_suffix(".exe") &&
+      base != "deploymentagent.exe" &&
+      base != "restartagent.exe" &&
+      app_exe_idx < 0 {
+      app_exe_idx = idx
+      app_exe_rel = rel
+    }
+  }
+  let fields : Array[(String, String)] = [("file_count", "\{file_count}")]
+  let warnings : Array[String] = []
+  if !app_exe_rel.is_empty() {
+    fields.push(("executable", app_exe_rel))
+  }
+  if has_appx_manifest {
+    fields.push(("appx_manifest", "present"))
+  }
+  if has_winrt_dll {
+    fields.push(("winappsdk_runtime", "self-contained"))
+    fields.push(
+      ("resources_pri", if has_resources_pri { "present" } else { "missing" }),
+    )
+    if !has_resources_pri {
+      warnings.push(
+        "WinAppSDK self-contained archive has Microsoft.WindowsAppRuntime.dll without resources.pri",
+      )
+    }
+  }
+  if app_exe_idx >= 0 {
+    let exe_bytes = read_zip_entry_bytes(raw, directory, app_exe_idx, app_exe_rel)
+    if is_pe_bytes(exe_bytes) {
+      let pe = inspect_pe_bytes(app_exe_rel, exe_bytes)
+      for kv in pe.fields {
+        fields.push(("pe_\{kv.0}", kv.1))
+      }
+      for w in pe.warnings {
+        warnings.push(w)
+      }
+    }
+  }
+  { path, kind, ok: file_count > 0, fields, warnings, }
+}
+
+///|
+fn parse_ar_decimal(data : Bytes, start : Int32, end : Int32) -> Int64 {
+  let s = extract_ascii_text(data, start, end).trim().to_owned()
+  if s.is_empty() {
+    return -1L
+  }
+  let mut acc = 0L
+  for i = 0; i < s.length(); i = i + 1 {
+    let ch = s[i].to_int()
+    if ch < '0'.to_int() || ch > '9'.to_int() {
+      return -1L
+    }
+    if acc > 1000000000000L {
+      return -1L
+    }
+    acc = acc * 10L + (ch - '0'.to_int()).to_int64()
+  }
+  acc
+}
+
+///|
+fn inspect_deb_archive(
+  path : String,
+  raw : Bytes,
+) -> InspectReport raise XtoolError {
+  if raw.length() < 8 || extract_ascii_text(raw, 0, 7) != "!<arch>" {
+    raise XtoolError("Invalid .deb ar archive header: '\{path}'")
+  }
+  let members : Array[String] = []
+  let total = raw.length().to_int64()
+  let mut off = 8L
+  while off <= total - 60L {
+    let off_i = off.to_int()
+    let raw_name = extract_ascii_text(raw, off_i, off_i + 16).trim().to_owned()
+    let name = if raw_name.has_suffix("/") && raw_name.length() > 1 {
+      raw_name.clamped_view(start=0, end=raw_name.length() - 1).to_owned()
+    } else {
+      raw_name
+    }
+    let size = parse_ar_decimal(raw, off_i + 48, off_i + 58)
+    if size < 0L {
+      break
+    }
+    if !name.is_empty() {
+      members.push(name)
+    }
+    let padded = size + size % 2L
+    if padded < 0L || padded > total - off - 60L {
+      break
+    }
+    let next_off = off + 60L + padded
+    if next_off <= off {
+      break
+    }
+    off = next_off
+  }
+  let has_deb_bin = members.iter().any(fn(m) { m == "debian-binary" })
+  let has_control = members.iter().any(fn(m) { m.has_prefix("control.tar") })
+  let has_data = members.iter().any(fn(m) { m.has_prefix("data.tar") })
+  let warnings : Array[String] = []
+  if !has_deb_bin || !has_control || !has_data {
+    warnings.push(
+      "Incomplete .deb structure (expected debian-binary, control.tar.*, data.tar.*)",
+    )
+  }
+  let fields : Array[(String, String)] = [
+    ("ar_members", members.join(", ")),
+    ("debian_binary", if has_deb_bin { "present" } else { "missing" }),
+    ("control_archive", if has_control { "present" } else { "missing" }),
+    ("data_archive", if has_data { "present" } else { "missing" }),
+  ]
+  {
+    path,
+    kind: "deb",
+    ok: has_deb_bin && has_control && has_data,
+    fields,
+    warnings,
+  }
+}
+
+///|
+fn tar_is_zero_block(data : Bytes, off : Int32) -> Bool {
+  for i = 0; i < 512; i = i + 1 {
+    if data[off + i] != b'\x00' {
+      return false
+    }
+  }
+  true
+}
+
+///|
+fn tar_read_cstr(data : Bytes, start : Int32, len : Int32) -> String {
+  if start < 0 || len <= 0 || start >= data.length() {
+    return ""
+  }
+  let avail = data.length() - start
+  let hi = start + (if len < avail { len } else { avail })
+  let mut end = start
+  while end < hi && data[end] != b'\x00' {
+    end = end + 1
+  }
+  if end <= start {
+    ""
+  } else {
+    @utf8.decode_lossy(data[start:end])
+  }
+}
+
+///|
+fn tar_parse_octal(data : Bytes, start : Int32, len : Int32) -> Int64 {
+  let hi = if start + len < data.length() { start + len } else { data.length() }
+  let mut i = start
+  while i < hi && (data[i] == b' ' || data[i] == b'\x00') {
+    i = i + 1
+  }
+  let mut acc = 0L
+  while i < hi {
+    let b = data[i].to_int()
+    if b == 0 || b == ' '.to_int() {
+      break
+    }
+    if b < '0'.to_int() || b > '7'.to_int() {
+      return -1L
+    }
+    acc = (acc << 3) | (b - '0'.to_int()).to_int64()
+    i = i + 1
+  }
+  acc
+}
+
+///|
+fn parse_pax_path(data : Bytes, start : Int32, size : Int32) -> String {
+  if start < 0 || size <= 0 || start > data.length() - size {
+    return ""
+  }
+  let limit = start + size
+  let mut pos = start
+  let mut path_val = ""
+  while pos < limit {
+    let mut sp = pos
+    let mut rec_len = 0
+    while sp < limit && data[sp] >= b'0' && data[sp] <= b'9' {
+      rec_len = rec_len * 10 + (data[sp].to_int() - '0'.to_int())
+      sp = sp + 1
+      if rec_len > limit - pos {
+        break
+      }
+    }
+    if sp == pos || sp >= limit || data[sp] != b' ' || rec_len <= sp - pos + 1 {
+      break
+    }
+    let rec_end = pos + rec_len
+    if rec_end > limit {
+      break
+    }
+    let kv_start = sp + 1
+    let kv_end = if data[rec_end - 1] == b'\n' { rec_end - 1 } else { rec_end }
+    if kv_end > kv_start {
+      let kv = @utf8.decode_lossy(data[kv_start:kv_end])
+      if kv.has_prefix("path=") {
+        path_val = kv.clamped_view(start=5, end=kv.length()).to_owned()
+      }
+    }
+    pos = rec_end
+  }
+  path_val
+}
+
+///|
+fn inspect_targz_archive(path : String) -> InspectReport raise XtoolError {
+  let raw = @CoreFfi.fs_read_bytes(path) catch {
+    err => raise XtoolError("read archive '\{path}': \{err}")
+  }
+  let tar_bytes = @gzip.decompress(raw[:], max_output_bytes=512 * 1024 * 1024) catch {
+    err => raise XtoolError("decompress archive '\{path}': \{err}")
+  }
+  let entries : Array[String] = []
+  let bins : Array[String] = []
+  let mut has_desktop = false
+  let mut has_web_index = false
+  let mut pending_long_name = ""
+  let mut pending_pax_path = ""
+  let total = tar_bytes.length().to_int64()
+  let mut off = 0L
+  while off <= total - 512L {
+    let off_i = off.to_int()
+    if tar_is_zero_block(tar_bytes, off_i) {
+      break
+    }
+    let size64 = tar_parse_octal(tar_bytes, off_i + 124, 12)
+    if size64 < 0L {
+      break
+    }
+    let typeflag = tar_bytes[off_i + 156]
+    let payload_off = off + 512L
+    let padded = ((size64 + 511L) / 512L) * 512L
+    if padded < 0L || padded > total - payload_off {
+      // Truncated tar payload or huge header; advance safely out of loop.
+      let next_off = payload_off + padded
+      if next_off <= off || typeflag == b'L' || typeflag == b'x' {
+        break
+      }
+      off = total
+      continue
+    }
+    let next_off = payload_off + padded
+    if next_off <= off {
+      break
+    }
+    if typeflag == b'L' {
+      if size64 > 0L && size64 <= 16L * 1024L * 1024L && size64 <= total - payload_off {
+        pending_long_name = tar_read_cstr(tar_bytes, payload_off.to_int(), size64.to_int())
+      }
+      off = next_off
+      continue
+    }
+    if typeflag == b'x' {
+      if size64 > 0L && size64 <= 16L * 1024L * 1024L && size64 <= total - payload_off {
+        let p = parse_pax_path(tar_bytes, payload_off.to_int(), size64.to_int())
+        if !p.is_empty() {
+          pending_pax_path = p
+        }
+      }
+      off = next_off
+      continue
+    }
+    if typeflag == b'g' {
+      off = next_off
+      continue
+    }
+    let line = if !pending_pax_path.is_empty() {
+      let s = pending_pax_path
+      pending_pax_path = ""
+      pending_long_name = ""
+      s
+    } else if !pending_long_name.is_empty() {
+      let s = pending_long_name
+      pending_long_name = ""
+      s
+    } else {
+      let name = tar_read_cstr(tar_bytes, off_i, 100)
+      let prefix = tar_read_cstr(tar_bytes, off_i + 345, 155)
+      if !prefix.is_empty() && !name.is_empty() {
+        "\{prefix}/\{name}"
+      } else {
+        name
+      }
+    }
+    if !line.is_empty() {
+      entries.push(line)
+      if line.has_suffix(".desktop") {
+        has_desktop = true
+      }
+      if line == "index.html" || line == "./index.html" {
+        has_web_index = true
+      }
+      if !line.has_suffix("/") &&
+        (line.contains("/bin/") || line.has_prefix("bin/")) {
+        bins.push(line)
+      }
+    }
+    off = next_off
+  }
+  let fields : Array[(String, String)] = [
+    ("entry_count", "\{entries.length()}"),
+    ("has_desktop", if has_desktop { "true" } else { "false" }),
+    ("has_web_index", if has_web_index { "true" } else { "false" }),
+  ]
+  if !bins.is_empty() {
+    fields.push(("binaries", bins.join(", ")))
+  }
+  { path, kind: "targz", ok: entries.length() > 0, fields, warnings: [], }
 }
 
 ///|
@@ -183,42 +778,59 @@ fn inspect_apple_bundle(path : String) -> InspectReport raise XtoolError {
 }
 
 ///|
-fn inspect_apk_file(path : String) -> InspectReport raise XtoolError {
-  let tmp_dir = make_unique_inspect_tmp("mx-inspect-apk")
-  let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
-  @CoreFfi.fs_extract_zip(path, tmp_dir) catch {
-    err => raise XtoolError("extract APK '\{path}': \{err}")
+fn read_apk_manifest_and_arsc(
+  path : String,
+) -> (Bytes, Bytes?, Array[String]) raise XtoolError {
+  let raw = @CoreFfi.fs_read_bytes(path) catch {
+    err => raise XtoolError("read APK '\{path}': \{err}")
   }
-  let manifest_path = join_path(tmp_dir, "AndroidManifest.xml")
-  let arsc_path = join_path(tmp_dir, "resources.arsc")
-  let axml_bytes = @CoreFfi.fs_read_bytes(manifest_path) catch {
-    err => {
-      let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
-      raise XtoolError("read AndroidManifest.xml from APK '\{path}': \{err}")
+  let directory = drive_zip_directory(raw, "apk", path)
+  let entries = directory.entries()
+  let mut manifest_idx = -1
+  let mut arsc_idx = -1
+  let abis : Array[String] = []
+  for idx = 0; idx < entries.length(); idx = idx + 1 {
+    let entry = entries[idx]
+    if entry.is_directory() {
+      continue
+    }
+    let rel = entry.name().replace_all(old="\\", new="/")
+    if rel == "AndroidManifest.xml" {
+      manifest_idx = idx
+    } else if rel == "resources.arsc" {
+      arsc_idx = idx
+    } else if rel.has_prefix("lib/") {
+      let rest = rel.clamped_view(start=4, end=rel.length()).to_owned()
+      if rest.find("/") is Some(slash) && slash > 0 {
+        let abi = rest.clamped_view(start=0, end=slash).to_owned()
+        if !abis.contains(abi) {
+          abis.push(abi)
+        }
+      }
     }
   }
-  let arsc_bytes : Bytes? = if (@CoreFfi.fs_is_file(arsc_path) catch {
-      _ => false
-    }) {
-    Some(@CoreFfi.fs_read_bytes(arsc_path)) catch {
+  abis.sort()
+  let axml_bytes = if manifest_idx >= 0 {
+    read_zip_entry_bytes(raw, directory, manifest_idx, "AndroidManifest.xml")
+  } else {
+    b""
+  }
+  let arsc_bytes : Bytes? = if arsc_idx >= 0 {
+    Some(read_zip_entry_bytes(raw, directory, arsc_idx, "resources.arsc")) catch {
       _ => None
     }
   } else {
     None
   }
-  let abis : Array[String] = []
-  let lib_dir = join_path(tmp_dir, "lib")
-  if (@CoreFfi.fs_is_dir(lib_dir) catch { _ => false }) {
-    let entries = @CoreFfi.fs_list_dir(lib_dir) catch { _ => [] }
-    entries.sort()
-    for e in entries {
-      if (@CoreFfi.fs_is_dir(join_path(lib_dir, e)) catch { _ => false }) {
-        abis.push(e)
-      }
-    }
-  }
-  let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
+  (axml_bytes, arsc_bytes, abis)
+}
 
+///|
+fn inspect_apk_file(path : String) -> InspectReport raise XtoolError {
+  let (axml_bytes, arsc_bytes, abis) = read_apk_manifest_and_arsc(path)
+  if axml_bytes.is_empty() {
+    raise XtoolError("read AndroidManifest.xml from APK '\{path}': missing entry")
+  }
   let sum = @Axml.inspect_android_manifest(axml_bytes, arsc_bytes~) catch {
     err => raise XtoolError("decode binary AndroidManifest.xml: \{err}")
   }
@@ -326,59 +938,58 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
   if lower.has_suffix(".apk") {
     return inspect_apk_file(clean)
   }
+  if lower.has_suffix(".zip") {
+    return inspect_zip_archive(clean, "zip")
+  }
+  if lower.has_suffix(".msix") {
+    return inspect_zip_archive(clean, "msix")
+  }
+  if lower.has_suffix(".tar.gz") || lower.has_suffix(".tgz") {
+    return inspect_targz_archive(clean)
+  }
   if lower.has_suffix(".aab") {
-    let tmp_dir = make_unique_inspect_tmp("mx-inspect-aab")
-    let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
-    @CoreFfi.fs_extract_zip(clean, tmp_dir) catch {
-      err => raise XtoolError("extract AAB '\{clean}': \{err}")
+    let raw = @CoreFfi.fs_read_bytes(clean) catch {
+      err => raise XtoolError("read AAB '\{clean}': \{err}")
     }
-    let has_cfg = @CoreFfi.fs_is_file(join_path(tmp_dir, "BundleConfig.pb")) catch {
-      _ => false
-    }
-    let has_native_pb = @CoreFfi.fs_is_file(
-      join_path(tmp_dir, "base/native.pb"),
-    ) catch {
-      _ => false
-    }
-    let has_manifest = @CoreFfi.fs_is_file(
-      join_path(tmp_dir, "base/manifest/AndroidManifest.xml"),
-    ) catch {
-      _ => false
-    }
-    let has_res_pb = @CoreFfi.fs_is_file(
-      join_path(tmp_dir, "base/resources.pb"),
-    ) catch {
-      _ => false
-    }
-    let has_dex = @CoreFfi.fs_is_file(
-      join_path(tmp_dir, "base/dex/classes.dex"),
-    ) catch {
-      _ => false
-    }
-    let abis : Array[String] = []
-    let lib_dir = join_path(tmp_dir, "base/lib")
-    if (@CoreFfi.fs_is_dir(lib_dir) catch { _ => false }) {
-      let entries = @CoreFfi.fs_list_dir(lib_dir) catch { _ => [] }
-      entries.sort()
-      for e in entries {
-        if (@CoreFfi.fs_is_dir(join_path(lib_dir, e)) catch { _ => false }) {
-          abis.push(e)
-        }
-      }
-    }
+    let directory = drive_zip_directory(raw, "aab", clean)
+    let mut has_cfg = false
+    let mut has_native_pb = false
+    let mut has_manifest = false
+    let mut has_res_pb = false
+    let mut has_dex = false
     let mut jar_signed = false
-    let meta_inf = join_path(tmp_dir, "META-INF")
-    if (@CoreFfi.fs_is_dir(meta_inf) catch { _ => false }) {
-      let entries = @CoreFfi.fs_list_dir(meta_inf) catch { _ => [] }
-      for e in entries {
-        let u = e.to_upper()
+    let abis : Array[String] = []
+    for entry in directory.entries() {
+      if entry.is_directory() {
+        continue
+      }
+      let rel = entry.name().replace_all(old="\\", new="/")
+      if rel == "BundleConfig.pb" {
+        has_cfg = true
+      } else if rel == "base/native.pb" {
+        has_native_pb = true
+      } else if rel == "base/manifest/AndroidManifest.xml" {
+        has_manifest = true
+      } else if rel == "base/resources.pb" {
+        has_res_pb = true
+      } else if rel == "base/dex/classes.dex" {
+        has_dex = true
+      } else if rel.has_prefix("base/lib/") {
+        let rest = rel.clamped_view(start=9, end=rel.length()).to_owned()
+        if rest.find("/") is Some(slash) && slash > 0 {
+          let abi = rest.clamped_view(start=0, end=slash).to_owned()
+          if !abis.contains(abi) {
+            abis.push(abi)
+          }
+        }
+      } else if rel.has_prefix("META-INF/") {
+        let u = rel.to_upper()
         if u.has_suffix(".RSA") || u.has_suffix(".EC") || u.has_suffix(".DSA") {
           jar_signed = true
-          break
         }
       }
     }
-    let _ = @CoreFfi.fs_remove_all(tmp_dir) catch { _ => () }
+    abis.sort()
     let warnings : Array[String] = []
     if !has_cfg {
       warnings.push("Missing BundleConfig.pb")
@@ -408,6 +1019,9 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
   }
   let raw = @CoreFfi.fs_read_bytes(clean) catch {
     err => raise XtoolError("read '\{clean}': \{err}")
+  }
+  if lower.has_suffix(".deb") {
+    return inspect_deb_archive(clean, raw)
   }
   if lower.has_suffix(".mobileprovision") ||
     lower.has_suffix(".provisionprofile") {
@@ -538,8 +1152,11 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
     }
     _ => ()
   }
+  if is_pe_bytes(raw) {
+    return inspect_pe_bytes(clean, raw)
+  }
   raise XtoolError(
-    "Unrecognized artifact format for '\{clean}' (supported: .app, .apk, .aab, .mobileprovision, .plist/.entitlements, .desktop, .xml/.manifest, AXML, ELF, Mach-O)",
+    "Unrecognized artifact format for '\{clean}' (supported: .app, .apk, .aab, .zip, .msix, .deb, .tar.gz, .mobileprovision, .plist/.entitlements, .desktop, .xml/.manifest, AXML, ELF, Mach-O, PE)",
   )
 }
 

@@ -357,3 +357,286 @@ async test "XtoolContext::check runs store compliance via [entry].default fallba
   )
   @CoreFfi.fs_remove_all(base)
 }
+
+///|
+fn xtool_write_u16_le(buf : FixedArray[Byte], off : Int32, v : Int32) -> Unit {
+  buf[off] = (v & 0xFF).to_byte()
+  buf[off + 1] = ((v >> 8) & 0xFF).to_byte()
+}
+
+///|
+fn xtool_write_u32_le(buf : FixedArray[Byte], off : Int32, v : UInt32) -> Unit {
+  buf[off] = (v & 0xFFU).reinterpret_as_int().to_byte()
+  buf[off + 1] = ((v >> 8) & 0xFFU).reinterpret_as_int().to_byte()
+  buf[off + 2] = ((v >> 16) & 0xFFU).reinterpret_as_int().to_byte()
+  buf[off + 3] = ((v >> 24) & 0xFFU).reinterpret_as_int().to_byte()
+}
+
+///|
+fn xtool_minimal_pe64_stub() -> Bytes {
+  let buf : FixedArray[Byte] = FixedArray::make(0x400, b'\x00')
+  buf[0] = b'M'
+  buf[1] = b'Z'
+  xtool_write_u32_le(buf, 60, 0x80U)
+  buf[0x80] = b'P'
+  buf[0x81] = b'E'
+  let coff = 0x84
+  xtool_write_u16_le(buf, coff, 0x8664)
+  xtool_write_u16_le(buf, coff + 2, 1)
+  xtool_write_u16_le(buf, coff + 16, 0xF0)
+  xtool_write_u16_le(buf, coff + 18, 0x0022)
+  let opt = coff + 20
+  xtool_write_u16_le(buf, opt, 0x020b)
+  xtool_write_u32_le(buf, opt + 16, 0x1000U)
+  xtool_write_u32_le(buf, opt + 32, 0x1000U)
+  xtool_write_u32_le(buf, opt + 36, 0x200U)
+  xtool_write_u32_le(buf, opt + 56, 0x2000U)
+  xtool_write_u32_le(buf, opt + 60, 0x200U)
+  xtool_write_u16_le(buf, opt + 68, 2)
+  xtool_write_u32_le(buf, opt + 108, 16U)
+  let sec0 = opt + 0xF0
+  buf[sec0] = b'.'
+  buf[sec0 + 1] = b't'
+  buf[sec0 + 2] = b'e'
+  buf[sec0 + 3] = b'x'
+  buf[sec0 + 4] = b't'
+  xtool_write_u32_le(buf, sec0 + 8, 0x200U)
+  xtool_write_u32_le(buf, sec0 + 12, 0x1000U)
+  xtool_write_u32_le(buf, sec0 + 16, 0x200U)
+  xtool_write_u32_le(buf, sec0 + 20, 0x200U)
+  xtool_write_u32_le(buf, sec0 + 36, 0x60000020U)
+  buf[0x200] = b'\xc3'
+  Bytes::from_array(buf)
+}
+
+///|
+test "inspect_artifact parses deb and targz archives" {
+  let base = "scratchpad/xtool_inspect_linux_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let bin = "\{base}/demo"
+  @CoreFfi.fs_write_text(bin, "#!/bin/sh\necho ok\n", mode=493)
+  let spec = @Pack.LinuxPackSpec::new(
+    package_name="demo-app",
+    app_name="Demo App",
+    binary_path=bin,
+    out_dir="\{base}/out",
+    version="0.1.0",
+    arch="x86_64",
+    desktop_id="com.opraying.demo",
+  )
+  let deb_out = @Pack.pack_linux_deb(spec)
+  let deb_rep = @Xtool.inspect_artifact(deb_out.artifact_path)
+  assert_eq(deb_rep.kind, "deb")
+  assert_true(deb_rep.ok)
+  assert_true(deb_rep.warnings.is_empty())
+  let deb_txt = deb_rep.to_text()
+  assert_true(deb_txt.contains("debian-binary"))
+  assert_true(deb_txt.contains("control.tar.gz"))
+  assert_true(deb_txt.contains("data.tar.gz"))
+
+  let tgz_out = @Pack.pack_linux_targz(spec)
+  let tgz_rep = @Xtool.inspect_artifact(tgz_out.artifact_path)
+  assert_eq(tgz_rep.kind, "targz")
+  assert_true(tgz_rep.ok)
+  let tgz_txt = tgz_rep.to_text()
+  assert_true(tgz_txt.contains("has_desktop: true"))
+  assert_true(tgz_txt.contains("bin/demo-app"))
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
+test "inspect_artifact inspects windows zip PE manifest and detects missing XAML DLL" {
+  let base = "scratchpad/xtool_inspect_win_zip_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+
+  let ok_exe = "\{base}/ok.exe"
+  @CoreFfi.fs_write_bytes(ok_exe, xtool_minimal_pe64_stub())
+  ignore(
+    @CoreFfi.pe_embed_manifest(
+      Json::object({
+        "exe_path": Json::string(ok_exe),
+        "manifest_xml": Json::string(
+          "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><file name=\"Microsoft.WindowsAppRuntime.dll\"/><file name=\"Microsoft.UI.Xaml.dll\"/></assembly>",
+        ),
+      }).stringify(),
+    ),
+  )
+  let rt_dll = "\{base}/Microsoft.WindowsAppRuntime.dll"
+  let pri = "\{base}/resources.pri"
+  @CoreFfi.fs_write_bytes(rt_dll, b"MZ")
+  @CoreFfi.fs_write_bytes(pri, b"PRI")
+  let ok_zip = "\{base}/ok.zip"
+  ignore(
+    @CoreFfi.zip_pack(
+      Json::object({
+        "out_path": Json::string(ok_zip),
+        "entries": Json::array([
+          Json::object({
+            "archive_path": Json::string("demo.exe"),
+            "src_path": Json::string(ok_exe),
+            "mode": Json::number(493.0),
+          }),
+          Json::object({
+            "archive_path": Json::string("Microsoft.WindowsAppRuntime.dll"),
+            "src_path": Json::string(rt_dll),
+          }),
+          Json::object({
+            "archive_path": Json::string("resources.pri"),
+            "src_path": Json::string(pri),
+          }),
+        ]),
+      }).stringify(),
+    ),
+  )
+  let ok_rep = @Xtool.inspect_artifact(ok_zip)
+  assert_eq(ok_rep.kind, "zip")
+  assert_true(ok_rep.ok)
+  assert_true(ok_rep.warnings.is_empty())
+  let ok_txt = ok_rep.to_text()
+  assert_true(ok_txt.contains("pe_machine: x86_64"))
+  assert_true(ok_txt.contains("pe_subsystem: WINDOWS_GUI"))
+  assert_true(ok_txt.contains("pe_winrt_manifest_files: 2"))
+
+  let bad_exe = "\{base}/bad.exe"
+  @CoreFfi.fs_write_bytes(bad_exe, xtool_minimal_pe64_stub())
+  ignore(
+    @CoreFfi.pe_embed_manifest(
+      Json::object({
+        "exe_path": Json::string(bad_exe),
+        "manifest_xml": Json::string(
+          "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?><assembly xmlns=\"urn:schemas-microsoft-com:asm.v1\" manifestVersion=\"1.0\"><file name=\"Microsoft.WindowsAppRuntime.dll\"/></assembly>",
+        ),
+      }).stringify(),
+    ),
+  )
+  let bad_zip = "\{base}/bad.zip"
+  ignore(
+    @CoreFfi.zip_pack(
+      Json::object({
+        "out_path": Json::string(bad_zip),
+        "entries": Json::array([
+          Json::object({
+            "archive_path": Json::string("demo.exe"),
+            "src_path": Json::string(bad_exe),
+            "mode": Json::number(493.0),
+          }),
+          Json::object({
+            "archive_path": Json::string("Microsoft.WindowsAppRuntime.dll"),
+            "src_path": Json::string(rt_dll),
+          }),
+          Json::object({
+            "archive_path": Json::string("resources.pri"),
+            "src_path": Json::string(pri),
+          }),
+        ]),
+      }).stringify(),
+    ),
+  )
+  let bad_rep = @Xtool.inspect_artifact(bad_zip)
+  assert_eq(bad_rep.kind, "zip")
+  assert_false(bad_rep.warnings.is_empty())
+  assert_true(bad_rep.warnings[0].contains("Microsoft.UI.Xaml.dll"))
+
+  // Regression: nested DeploymentAgent.exe inside subdirectory must be skipped in favor of real app .exe
+  let nested_zip = "\{base}/nested.zip"
+  let agent_exe = "\{base}/DeploymentAgent.exe"
+  @CoreFfi.fs_write_bytes(agent_exe, xtool_minimal_pe64_stub())
+  ignore(
+    @CoreFfi.zip_pack(
+      Json::object({
+        "out_path": Json::string(nested_zip),
+        "entries": Json::array([
+          Json::object({
+            "archive_path": Json::string("Studio/DeploymentAgent.exe"),
+            "src_path": Json::string(agent_exe),
+          }),
+          Json::object({
+            "archive_path": Json::string("Studio/Studio.exe"),
+            "src_path": Json::string(ok_exe),
+          }),
+          Json::object({
+            "archive_path": Json::string("Studio/Microsoft.WindowsAppRuntime.dll"),
+            "src_path": Json::string(rt_dll),
+          }),
+          Json::object({
+            "archive_path": Json::string("Studio/resources.pri"),
+            "src_path": Json::string(pri),
+          }),
+        ]),
+      }).stringify(),
+    ),
+  )
+  let nested_rep = @Xtool.inspect_artifact(nested_zip)
+  assert_true(nested_rep.ok)
+  assert_true(nested_rep.warnings.is_empty())
+  assert_true(nested_rep.to_text().contains("executable: Studio/Studio.exe"))
+
+  // Regression: PE with overflowing e_lfanew = 0x7ffffff0 must not panic
+  let overflow_pe_arr = FixedArray::make(256, b'\x00')
+  overflow_pe_arr[0] = b'M'
+  overflow_pe_arr[1] = b'Z'
+  overflow_pe_arr[60] = b'\xf0'
+  overflow_pe_arr[61] = b'\xff'
+  overflow_pe_arr[62] = b'\xff'
+  overflow_pe_arr[63] = b'\x7f'
+  let overflow_pe_path = "\{base}/bad-lfanew.exe"
+  @CoreFfi.fs_write_bytes(overflow_pe_path, Bytes::from_array(overflow_pe_arr[:]))
+  let overflow_err = try {
+    let _ = @Xtool.inspect_artifact(overflow_pe_path)
+    false
+  } catch {
+    @Xtool.XtoolError(_) => true
+  }
+  assert_true(overflow_err)
+
+  // Regression: Tar with PAX UTF-8 path + oversized octal block must not hang or garble UTF-8
+  let tar_raw = FixedArray::make(512 * 4, b'\x00')
+  let pax_rec_body = "path=app/bin/demo-中文\n"
+  let body_len = @utf8.encode(pax_rec_body[:]).length()
+  let mut pax_len = body_len + 3
+  if @utf8.encode("\{pax_len} \{pax_rec_body}"[:]).length() != pax_len {
+    pax_len = body_len + 4
+  }
+  let pax_full = @utf8.encode("\{pax_len} \{pax_rec_body}"[:])
+  for i = 0; i < 9; i = i + 1 {
+    tar_raw[i] = b"paxheader"[i]
+  }
+  // encode octal size of pax_full in tar header 124..135
+  let mut o_v = pax_full.length()
+  for k = 10; k >= 0; k = k - 1 {
+    tar_raw[124 + k] = (o_v % 8 + '0'.to_int()).to_byte()
+    o_v = o_v / 8
+  }
+  tar_raw[156] = b'x'
+  for i = 0; i < pax_full.length(); i = i + 1 {
+    tar_raw[512 + i] = pax_full[i]
+  }
+  // Entry header at block 2 (offset 1024)
+  for i = 0; i < 8; i = i + 1 {
+    tar_raw[1024 + i] = b"fallback"[i]
+  }
+  for k = 0; k < 11; k = k + 1 {
+    tar_raw[1024 + 124 + k] = b'0'
+  }
+  tar_raw[1024 + 156] = b'0'
+  // Oversized 77777777777 entry at block 3 (offset 1536) must break safely without loop
+  for i = 0; i < 4; i = i + 1 {
+    tar_raw[1536 + i] = b"huge"[i]
+  }
+  for k = 0; k < 11; k = k + 1 {
+    tar_raw[1536 + 124 + k] = b'7'
+  }
+  let tgz_path = "\{base}/pax-utf8.tar.gz"
+  @CoreFfi.fs_write_bytes(
+    tgz_path,
+    @CoreFfi.gzip_compress(Bytes::from_array(tar_raw[:])),
+  )
+  let tgz_rep = @Xtool.inspect_artifact(tgz_path)
+  assert_eq(tgz_rep.kind, "targz")
+  assert_true(tgz_rep.ok)
+  assert_true(tgz_rep.to_text().contains("binaries: app/bin/demo-中文"))
+
+  @CoreFfi.fs_remove_all(base)
+}

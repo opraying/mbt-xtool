@@ -14,14 +14,34 @@ curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/ins
 irm https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.ps1 | iex
 ```
 
+## Quick Start
+
+```bash
+# 1. Create a cross-platform MoonBit app with mx.toml
+mx new my-app --name "My App" --id com.example.myapp
+cd my-app
+
+# 2. Verify host toolchains & target readiness (10 native + 6 JS/Web targets)
+mx doctor
+
+# 3. Pre-flight check & build/pack (e.g. Web, macOS, Linux, Windows, Android)
+mx check
+mx pack -t web,linux-x86_64,windows-x86_64 --release
+
+# 4. In-memory artifact inspection (.zip/.msix/.deb/.tar.gz/.apk/.aab/.app/PE/Mach-O/ELF)
+mx inspect dist/windows-x86_64/*.zip --json
+```
+
+> Cross-compiling Windows targets from Linux/macOS? `mx sdk install windows --accept-ms-license` installs the MSVC CRT / Windows SDK (`xwin`) and automatically normalizes header/library casing (`Mswsock.h`, `Bcrypt.lib`, etc.), while `mx sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license` installs WinUI 3 runtime assets. `mx build` and `mx pack` also re-apply `xwin` sysroot normalization automatically.
+
 ## Commands
 
 ```bash
-# Inspect host toolchains, 16-target BUILD/PACK/RUN readiness matrix (10 native + 6 JS/Web), Keychain identities, and connected devices
+# Inspect host toolchains, BUILD/PACK/RUN readiness matrix (10 native triples + 6 JS/Web runtimes; 12 native targets incl. universal), Keychain identities, and connected devices
 mx doctor [--target <triple|js>] [--json]
 mx devices [--json]
 
-# Pre-flight & post-pack audit (incl. store channel compliance), plus universal artifact inspection
+# Pre-flight & post-pack audit (incl. store channel compliance), plus in-memory artifact inspection
 mx check [--manifest <mx.toml>] [--variant <name>] [--out <dist_dir>] [--target <triple>] [--json]
 mx inspect <path> [--to-xml <out> | --to-binary <out>] [--json]
 
@@ -68,9 +88,19 @@ Secrets are always preferred via environment variables or system keychains/store
 
 For the full **3 Hosts × 12 Native Targets** cross-compilation/packaging matrix, credentials specification, and verification ledger, see [`docs/SUPPORT_MATRIX.md`](docs/SUPPORT_MATRIX.md). For the embedded **Oxc + Rolldown** multi-runtime JS/Web pipeline (`web`, `workerd`, `node`, `bun`, `hermes`, `tsn`), MoonBit-JS AST passes, and `[js]` schema, see [`docs/JS_RUNTIMES.md`](docs/JS_RUNTIMES.md).
 
+## GitHub Actions & Automated Releases
+
+`opraying/mbt-xtool` ships composable GitHub Actions primitives for **GitHub Pages Web previews** and **multi-platform GitHub Release artifacts** using a 2-runner design (`ubuntu-24.04` cross-builds Web, Linux, Windows, and Android; `macos-15` builds macOS and iOS):
+
+- **`opraying/mbt-xtool/setup`** — Installs MoonBit, `mx` (SHA-256 verified), optional Zig, and cross-compile SDK caches.
+- **`opraying/mbt-xtool/changeset`** — Zero-Node Changesets-compatible version & `CHANGELOG.md` release PR automation for `mx.toml` + `moon.mod`.
+- **`opraying/mbt-xtool/.github/workflows/release-app.yml`** — Reusable workflow respecting `mx.toml` as SSOT, running post-pack `mx inspect --json` gates, supporting both zero-secret public demos and Base64/PEM production signing secrets.
+
+See [`docs/GITHUB_ACTIONS.md`](docs/GITHUB_ACTIONS.md) for quick-start workflows, full input/secret tables, and troubleshooting.
+
 ## Library Usage (`opraying/xtool/*`)
 
-Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly (`XtoolContext::load`, `build`, `pack`, `pack_macos_universal`, `check`, `inspect_artifact`, `generate_cap_scope`, `doctor`, `devices`, `sdks`, `sign_apple`, `notarize_apple`, `sign_windows`, `symbolize`) as well as the standalone config format packages `opraying/xtool/Xml` (W3C XML 1.0), `opraying/xtool/Plist` (XML + Apple binary `bplist00` + `.mobileprovision` CMS), `opraying/xtool/Axml` (Android binary `AndroidManifest.xml` & `resources.arsc`), and `opraying/xtool/Desktop`. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mx` via its `--json` CLI flags (diagnostics always write to `stderr`, keeping `stdout` clean for machine output).
+Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly (`XtoolContext::load`, `build`, `pack`, `pack_macos_universal`, `check`, `inspect_artifact`, `generate_cap_scope`, `doctor`, `devices`, `sdks`, `sign_apple`, `notarize_apple`, `sign_windows`, `symbolize`) as well as the standalone config format packages `opraying/xtool/Xml` (W3C XML 1.0), `opraying/xtool/Plist` (XML + Apple binary `bplist00` + `.mobileprovision` CMS), `opraying/xtool/Axml` (Android binary `AndroidManifest.xml` & `resources.arsc`), and `opraying/xtool/Desktop`. Note that `inspect_artifact` inspects `.zip`, `.msix`, `.tar.gz`, `.apk`, `.aab`, `.deb`, PE (`RT_MANIFEST`), ELF, and Mach-O archives in memory without temporary disk extraction. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mx` via its `--json` CLI flags (diagnostics always write to `stderr`, keeping `stdout` clean for machine output).
 
 ## Development
 
