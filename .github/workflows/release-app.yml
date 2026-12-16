@@ -398,9 +398,20 @@ jobs:
               sudo rm -f "/usr/local/bin/$dst"
               printf '%s\n' \
                 '#!/usr/bin/env bash' \
+                'prev_isystem=0' \
                 'args=()' \
                 'for a in "$@"; do' \
+                '  if [ "$prev_isystem" = 1 ]; then' \
+                '    prev_isystem=0' \
+                '    case "$a" in' \
+                '      */xwin/*|*/xwin) args+=("-imsvc" "$a") ;;' \
+                '      *) args+=("-isystem" "$a") ;;' \
+                '    esac' \
+                '    continue' \
+                '  fi' \
                 '  case "$a" in' \
+                '    -isystem) prev_isystem=1 ;;' \
+                '    -isystem*/xwin/*|-isystem*/xwin) args+=("-imsvc${a#-isystem}") ;;' \
                 '    -l*/*|-l*\\*) args+=("$a") ;;' \
                 '    -l*) args+=("${a,,}") ;;' \
                 '    -*|*/*|*\\*) args+=("$a") ;;' \
@@ -410,6 +421,7 @@ jobs:
                 '    *) args+=("$a") ;;' \
                 '  esac' \
                 'done' \
+                'if [ "$prev_isystem" = 1 ]; then args+=("-isystem"); fi' \
                 "exec \"$real_bin\" \"\${args[@]}\"" | sudo tee "/usr/local/bin/$dst" >/dev/null
               sudo chmod +x "/usr/local/bin/$dst"
             done
@@ -524,6 +536,18 @@ jobs:
                   sys.exit(1)
               print(f"Verified xwin headers in {um_dir}: {required}")
             """))' "$HOME/.cache/mbt/sdk/xwin"
+            printf '#include <emmintrin.h>\n__m128i f(void){ return _mm_set1_epi16(42); }\n' \
+              | /usr/local/bin/clang --target=x86_64-pc-windows-msvc -O2 \
+                  -isystem "$HOME/.cache/mbt/sdk/xwin/crt/include" \
+                  -isystem "$HOME/.cache/mbt/sdk/xwin/sdk/include/ucrt" \
+                  -c -x c - -o "${RUNNER_TEMP}/sse_check.obj"
+            if llvm-nm-19 --undefined-only "${RUNNER_TEMP}/sse_check.obj" | grep -q '_mm_set1_epi16'; then
+              echo "ERROR: _mm_set1_epi16 is still an undefined symbol in sse_check.obj" >&2
+              rm -f "${RUNNER_TEMP}/sse_check.obj"
+              exit 1
+            fi
+            rm -f "${RUNNER_TEMP}/sse_check.obj"
+            echo "Verified SSE2 intrinsics inline cleanly under xwin+clang"
             "$HOME/.local/bin/mx" sdk install winappsdk --version "$WINAPPSDK_VER" --arch "$WINAPPSDK_ARCH" --accept-ms-license
           fi
 
