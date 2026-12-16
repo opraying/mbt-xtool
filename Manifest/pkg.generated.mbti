@@ -217,6 +217,8 @@ pub(all) struct WebSection {
   dev_port : Int32
   html : String
   css : Array[String]
+  css_minify : Bool?
+  css_targets : Array[String]
 }
 
 #derive(Eq, @debug.Debug)

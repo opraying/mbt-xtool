@@ -14,7 +14,7 @@ pub fn known_subcommands() -> Array[String] {
   [
     "version", "doctor", "check", "inspect", "devices", "sdk", "new", "build", "pack",
     "inject", "dev", "sign", "notarize", "run", "symbolize", "cap-gen", "linux-stubs",
-    "plist", "axml", "holt",
+    "plist", "axml", "css", "holt",
   ]
 }
 
@@ -194,6 +194,7 @@ pub async fn dispatch(
           Some(("symbolize", sub)) => cmd_symbolize(sub, log)
           Some(("cap-gen", sub)) => cmd_cap_gen(sub, log)
           Some(("linux-stubs", sub)) => cmd_linux_stubs(sub, log)
+          Some(("css", sub)) => cmd_css(sub, log)
           _ => println(cmd.render_help().trim_end())
         }
         0

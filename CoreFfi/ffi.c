@@ -46,6 +46,7 @@ extern uint8_t *xtool_ios_devices(const uint8_t *spec_ptr, size_t spec_len, size
 extern uint8_t *xtool_js_capabilities(size_t *out_len);
 extern uint8_t *xtool_js_optimize(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_js_bundle(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
+extern uint8_t *xtool_css_process(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_crypto_ed25519_keygen(size_t *out_len);
 extern uint8_t *xtool_crypto_ed25519_sign(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
 extern uint8_t *xtool_crypto_ed25519_verify(const uint8_t *spec_ptr, size_t spec_len, size_t *out_len);
@@ -292,6 +293,13 @@ MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_js_bundle(
     int32_t off,
     int32_t len) {
   return call_rust_bytes_fn(xtool_js_bundle, buf, off, len);
+}
+
+MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_css_process(
+    moonbit_bytes_t buf,
+    int32_t off,
+    int32_t len) {
+  return call_rust_bytes_fn(xtool_css_process, buf, off, len);
 }
 
 MOONBIT_FFI_EXPORT moonbit_bytes_t mbt_xtool_crypto_ed25519_keygen(void) {

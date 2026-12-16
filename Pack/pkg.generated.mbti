@@ -116,6 +116,8 @@ pub fn run_js_pipeline(String, String, String, String?, String, JsBuildOptions) 
 
 pub fn run_js_pipeline_full(String, String, String, String?, String, JsBuildOptions) -> (@CoreFfi.JsOptimizeStats, Array[@CoreFfi.JsBundleChunk]) raise PackError
 
+pub fn run_js_pipeline_web(String, String, String, String?, String, JsBuildOptions, css_minify? : Bool?, css_targets? : Array[String]) -> (@CoreFfi.JsOptimizeStats, Array[@CoreFfi.JsBundleChunk], String?) raise PackError
+
 pub fn sign_macos_bundle(String, bundle_id~ : String, codesign_identity? : String?, entitlements_plist? : String?, hardened_runtime? : Bool) -> Unit raise PackError
 
 pub fn validate_filename_segment(String, String) -> String raise PackError
@@ -343,11 +345,13 @@ pub(all) struct WebPackSpec {
   assets : Array[(String, String)]
   html_template : String?
   css_files : Array[String]
+  css_minify : Bool?
+  css_targets : Array[String]
   coop_coep : Bool
   format : String
   js_opts : JsBuildOptions
 }
-pub fn WebPackSpec::new(app_name~ : String, js_path~ : String, out_dir~ : String, project_dir? : String, slug? : String, wasm_path? : String?, title? : String, short_name? : String, theme_color? : String, background_color? : String, icon_png? : String?, assets? : Array[(String, String)], html_template? : String?, css_files? : Array[String], coop_coep? : Bool, format? : String, js_opts? : JsBuildOptions) -> Self
+pub fn WebPackSpec::new(app_name~ : String, js_path~ : String, out_dir~ : String, project_dir? : String, slug? : String, wasm_path? : String?, title? : String, short_name? : String, theme_color? : String, background_color? : String, icon_png? : String?, assets? : Array[(String, String)], html_template? : String?, css_files? : Array[String], css_minify? : Bool?, css_targets? : Array[String], coop_coep? : Bool, format? : String, js_opts? : JsBuildOptions) -> Self
 
 #derive(@debug.Debug)
 pub(all) struct WindowsPackSpec {

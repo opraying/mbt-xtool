@@ -121,16 +121,18 @@ fn build_passes_json(opts : JsBuildOptions, runtime : String) -> Json {
 }
 
 ///|
-/// Runs the embedded Rolldown + Oxc MoonBit-JS optimization pipeline from `entry_path`
-/// to `out_js_path`, returning AST optimization statistics and any emitted split chunks.
-pub fn run_js_pipeline_full(
+/// Internal helper executing the JS/TS pipeline and returning optimization stats,
+/// split chunks, and any Rolldown-extracted CSS processed by Lightning CSS.
+pub fn run_js_pipeline_web(
   entry_path : String,
   cwd : String,
   out_js_path : String,
   sourcemap_path : String?,
   runtime : String,
   opts : JsBuildOptions,
-) -> (@CoreFfi.JsOptimizeStats, Array[@CoreFfi.JsBundleChunk]) raise PackError {
+  css_minify~ : Bool? = None,
+  css_targets~ : Array[String] = [],
+) -> (@CoreFfi.JsOptimizeStats, Array[@CoreFfi.JsBundleChunk], String?) raise PackError {
   let profile = if opts.release { "release" } else { "debug" }
   if opts.bundler {
     let fields : Map[String, Json] = {
@@ -152,6 +154,14 @@ pub fn run_js_pipeline_full(
     }
     if opts.minify is Some(m) {
       fields["minify"] = Json::boolean(m)
+    }
+    if css_minify is Some(cm) {
+      fields["css_minify"] = Json::boolean(cm)
+    }
+    if !css_targets.is_empty() {
+      fields["css_targets"] = Json::array(
+        css_targets.map(fn(s) { Json::string(s) }),
+      )
     }
     if !opts.external.is_empty() {
       fields["external"] = Json::array(
@@ -196,7 +206,7 @@ pub fn run_js_pipeline_full(
     let res = @CoreFfi.js_bundle(Json::object(fields).stringify()) catch {
       err => raise PackError("js_bundle (\{runtime}): \{err}")
     }
-    (res.stats, res.chunks)
+    (res.stats, res.chunks, res.css)
   } else {
     let fields : Map[String, Json] = {
       "input_path": Json::string(entry_path),
@@ -212,8 +222,25 @@ pub fn run_js_pipeline_full(
     let res = @CoreFfi.js_optimize(Json::object(fields).stringify()) catch {
       err => raise PackError("js_optimize (\{runtime}): \{err}")
     }
-    (res.stats, [])
+    (res.stats, [], None)
   }
+}
+
+///|
+/// Runs the embedded Rolldown + Oxc MoonBit-JS optimization pipeline from `entry_path`
+/// to `out_js_path`, returning AST optimization statistics and any emitted split chunks.
+pub fn run_js_pipeline_full(
+  entry_path : String,
+  cwd : String,
+  out_js_path : String,
+  sourcemap_path : String?,
+  runtime : String,
+  opts : JsBuildOptions,
+) -> (@CoreFfi.JsOptimizeStats, Array[@CoreFfi.JsBundleChunk]) raise PackError {
+  let (stats, chunks, _) = run_js_pipeline_web(
+    entry_path, cwd, out_js_path, sourcemap_path, runtime, opts,
+  )
+  (stats, chunks)
 }
 
 ///|

@@ -592,6 +592,95 @@ async fn cmd_linux_stubs(m : @argparse.Matches, log : CliLogger) -> Unit {
 }
 
 ///|
+async fn cmd_css(m : @argparse.Matches, log : CliLogger) -> Unit {
+  let input_path = m_opt(m, "input")
+  if !(@fs.exists(input_path) catch { _ => false }) {
+    log.fail("CSS input file not found: '\{input_path}'", code=2)
+  }
+  let out_path = m_opt(m, "out")
+  let minify = if m_flag(m, "no-minify") { false } else { true }
+  let bundle = if m_flag(m, "no-bundle") { false } else { true }
+  let sourcemap = m_flag(m, "sourcemap")
+  let targets : Array[String] = []
+  for raw_t in m_opts(m, "targets") {
+    for part in raw_t.split(",") {
+      let clean = part.trim().to_owned()
+      if !clean.is_empty() {
+        targets.push(clean)
+      }
+    }
+  }
+  let req : Map[String, Json] = {
+    "input_path": Json::string(input_path),
+    "bundle": Json::boolean(bundle),
+    "minify": Json::boolean(minify),
+    "sourcemap": Json::boolean(sourcemap),
+    "error_recovery": Json::boolean(true),
+  }
+  if !out_path.is_empty() {
+    req["output_path"] = Json::string(out_path)
+    req["return_code"] = Json::boolean(false)
+    if sourcemap {
+      req["sourcemap_path"] = Json::string("\{out_path}.map")
+    }
+  } else {
+    req["return_code"] = Json::boolean(true)
+  }
+  if !targets.is_empty() {
+    req["targets"] = Json::array(targets.map(fn(t) { Json::string(t) }))
+  }
+  let res = @CoreFfi.css_process(Json::object(req).stringify()) catch {
+    err => log.fail("css failed: \{err}")
+  }
+  if out_path.is_empty() {
+    if log.json {
+      let json_obj : Map[String, Json] = {
+        "ok": Json::boolean(true),
+        "input": Json::string(input_path),
+        "input_bytes": Json::number(res.input_bytes.to_double()),
+        "output_bytes": Json::number(res.output_bytes.to_double()),
+        "warnings": Json::array(res.warnings.map(fn(w) { Json::string(w) })),
+      }
+      if res.code is Some(c) {
+        json_obj["code"] = Json::string(c)
+      }
+      if res.map is Some(mp) {
+        json_obj["map"] = Json::string(mp)
+      }
+      println(Json::object(json_obj).stringify(indent=2))
+    } else {
+      println(res.code.unwrap_or(""))
+    }
+  } else if log.json {
+    let json_obj : Map[String, Json] = {
+      "ok": Json::boolean(true),
+      "input": Json::string(input_path),
+      "out": Json::string(out_path),
+      "input_bytes": Json::number(res.input_bytes.to_double()),
+      "output_bytes": Json::number(res.output_bytes.to_double()),
+      "warnings": Json::array(res.warnings.map(fn(w) { Json::string(w) })),
+    }
+    if res.sourcemap_path is Some(sp) {
+      json_obj["sourcemap_path"] = Json::string(sp)
+    }
+    println(Json::object(json_obj).stringify(indent=2))
+  } else {
+    let pct = if res.input_bytes > 0 {
+      (res.input_bytes - res.output_bytes) * 100 / res.input_bytes
+    } else {
+      0
+    }
+    log.ok(
+      "css",
+      "\{input_path} -> \{out_path} (\{res.input_bytes} B -> \{res.output_bytes} B, -\{pct}%)",
+    )
+    for w in res.warnings {
+      log.warn("css: \{w}")
+    }
+  }
+}
+
+///|
 fn has_cli_flag_before_sep(args : Array[String], flag : String) -> Bool {
   for a in args {
     if a == "--" {

@@ -622,6 +622,8 @@ test "parses [js] section and per-runtime JS entries with fallback chain" {
     #|coop_coep = true
     #|dev_port = 5173
     #|css = ["assets/app.css"]
+    #|css_minify = false
+    #|css_targets = ["chrome >= 100", "safari >= 15"]
     #|[js]
     #|bundler = true
     #|optimize = true
@@ -647,6 +649,8 @@ test "parses [js] section and per-runtime JS entries with fallback chain" {
   assert_eq(m.web.coop_coep, true)
   assert_eq(m.web.dev_port, 5173)
   assert_eq(m.web.css, ["assets/app.css"])
+  assert_eq(m.web.css_minify, Some(false))
+  assert_eq(m.web.css_targets, ["chrome >= 100", "safari >= 15"])
   assert_eq(m.js.bundler, true)
   assert_eq(m.js.minify, Some(true))
   assert_eq(m.js.sourcemap, true)

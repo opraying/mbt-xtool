@@ -8,6 +8,8 @@ mod bake;
 mod bigint_num;
 #[cfg(feature = "js-bundler")]
 mod bundle;
+#[cfg(feature = "css-bundler")]
+mod css;
 #[cfg(feature = "js-bundler")]
 mod ctor_factory;
 #[cfg(feature = "js-bundler")]
@@ -52,8 +54,10 @@ struct JsCapabilitiesResp {
     ts_solid: bool,
     ts_ext: bool,
     asset_bake: bool,
+    css_bundler: bool,
     oxc_version: &'static str,
     rolldown_version: &'static str,
+    lightningcss_version: &'static str,
     runtimes: &'static [&'static str],
     passes: &'static [&'static str],
 }
@@ -69,8 +73,14 @@ pub extern "C" fn xtool_js_capabilities(out_len: *mut usize) -> *mut u8 {
             ts_solid: cfg!(feature = "ts-solid"),
             ts_ext: cfg!(feature = "ts-ext"),
             asset_bake: cfg!(feature = "asset-bake"),
+            css_bundler: cfg!(feature = "css-bundler"),
             oxc_version: "0.162.0",
             rolldown_version: "1.5.0",
+            lightningcss_version: if cfg!(feature = "css-bundler") {
+                "1.0.0-alpha.72"
+            } else {
+                ""
+            },
             runtimes: &["web", "workerd", "node", "bun", "hermes", "tsn"],
             passes: &[
                 "blit_memmove",
@@ -99,8 +109,14 @@ pub extern "C" fn xtool_js_capabilities(out_len: *mut usize) -> *mut u8 {
             ts_solid: false,
             ts_ext: false,
             asset_bake: false,
+            css_bundler: cfg!(feature = "css-bundler"),
             oxc_version: "",
             rolldown_version: "",
+            lightningcss_version: if cfg!(feature = "css-bundler") {
+                "1.0.0-alpha.72"
+            } else {
+                ""
+            },
             runtimes: &[],
             passes: &[],
         };
@@ -299,6 +315,8 @@ struct JsBundleResp {
     code: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     map: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    css: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     chunks: Vec<JsBundleChunkResp>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -418,9 +436,92 @@ pub extern "C" fn xtool_js_bundle(
                     } else {
                         None
                     },
+                    css: out.css,
                     chunks: chunk_resps,
                     assets: asset_resps,
                     stats: out.stats,
+                    warnings: out.warnings,
+                },
+                out_len,
+            )
+        }
+    })
+}
+
+#[cfg(feature = "css-bundler")]
+#[derive(Serialize)]
+struct CssProcessResp {
+    ok: bool,
+    input_bytes: usize,
+    output_bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    output_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sourcemap_path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    map: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    warnings: Vec<String>,
+}
+
+/// Bundles, transforms, and minifies CSS via embedded Lightning CSS (`xtool_css_process`).
+#[no_mangle]
+pub extern "C" fn xtool_css_process(
+    spec_ptr: *const u8,
+    spec_len: usize,
+    out_len: *mut usize,
+) -> *mut u8 {
+    ffi_guard(out_len, || {
+        #[cfg(not(feature = "css-bundler"))]
+        {
+            let _ = (spec_ptr, spec_len);
+            return return_err("xtool_core was built without the css-bundler feature", out_len);
+        }
+
+        #[cfg(feature = "css-bundler")]
+        {
+            let raw = match unsafe { slice_from_raw(spec_ptr, spec_len) } {
+                Ok(b) => b,
+                Err(e) => return return_err(e, out_len),
+            };
+            let req: css::CssProcessRequest = match serde_json::from_slice(raw) {
+                Ok(r) => r,
+                Err(e) => return return_err(&format!("invalid css_process json: {e}"), out_len),
+            };
+            let out = match css::process_css(&req) {
+                Ok(o) => o,
+                Err(e) => return return_err(&e, out_len),
+            };
+            if let Some(out_path) = &req.output_path {
+                if let Err(e) = write_parent_and_file(out_path, &out.code) {
+                    return return_err(&format!("css_process: {e}"), out_len);
+                }
+            }
+            let written_map_path =
+                if let (Some(map_str), Some(map_path)) = (&out.map, &req.sourcemap_path) {
+                    if let Err(e) = write_parent_and_file(map_path, map_str) {
+                        return return_err(&format!("css_process: {e}"), out_len);
+                    }
+                    Some(map_path.clone())
+                } else {
+                    None
+                };
+            let include_code = req.return_code.unwrap_or(req.output_path.is_none());
+            return_json(
+                &CssProcessResp {
+                    ok: true,
+                    input_bytes: out.input_bytes,
+                    output_bytes: out.output_bytes,
+                    output_path: req.output_path,
+                    sourcemap_path: written_map_path,
+                    code: include_code.then_some(out.code),
+                    map: if req.sourcemap_path.is_none() {
+                        out.map
+                    } else {
+                        None
+                    },
                     warnings: out.warnings,
                 },
                 out_len,
@@ -1256,5 +1357,39 @@ function f(bare) {
         assert_eq!(icon.derived_from, "svg@2x");
         assert_eq!(icon.pixels, (32, 32));
         assert!(!icon.bytes.is_empty(), "expected baked IMG payload bytes");
+    }
+
+    #[cfg(feature = "css-bundler")]
+    #[test]
+    fn extracts_and_minifies_css_imported_from_js() {
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(
+            "/app/styles.css".to_owned(),
+            "/* widget */\n.box { color: #ffffff; & .inner { padding: 4px; } }\n".to_owned(),
+        );
+        files.insert(
+            "/app/entry.js".to_owned(),
+            "import './styles.css';\nexport const ok = 1;\n".to_owned(),
+        );
+        let req = JsBundleRequest {
+            entry: "/app/entry.js".to_owned(),
+            cwd: Some("/app".to_owned()),
+            runtime: Some("web".to_owned()),
+            profile: Some("release".to_owned()),
+            format: Some("esm".to_owned()),
+            minify: Some(true),
+            sourcemap: Some(false),
+            files: Some(files),
+            memory_only: Some(true),
+            css_targets: Some(vec!["chrome >= 90".to_owned()]),
+            optimize_mbt_js: Some(false),
+            return_code: Some(true),
+            ..Default::default()
+        };
+        let out = bundle_js(&req).expect("css extract bundle");
+        let css = out.css.expect("expected css output");
+        assert!(!css.contains("/* widget */"), "{css}");
+        assert!(css.contains("#fff"), "{css}");
+        assert!(css.contains(".box .inner"), "{css}");
     }
 }

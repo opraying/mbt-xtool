@@ -128,6 +128,8 @@ pub(all) struct WebSection {
   dev_port : Int32
   html : String
   css : Array[String]
+  css_minify : Bool?
+  css_targets : Array[String]
 }
 
 ///|
@@ -814,7 +816,7 @@ fn parse_web_section(
   tbl : Map[String, TomlValue],
 ) -> WebSection raise ManifestError {
   check_allowed_keys("web", tbl, [
-    "formats", "coop_coep", "dev_port", "html", "css",
+    "formats", "coop_coep", "dev_port", "html", "css", "css_minify", "css_targets",
   ])
   let dev_port = get_opt_int("web", tbl, "dev_port", 4173)
   if dev_port <= 0 || dev_port > 65535 {
@@ -826,6 +828,8 @@ fn parse_web_section(
     dev_port,
     html: get_opt_str("web", tbl, "html", ""),
     css: get_opt_str_array("web", tbl, "css", []),
+    css_minify: get_opt_bool_option("web", tbl, "css_minify"),
+    css_targets: get_opt_str_array("web", tbl, "css_targets", []),
   }
 }
 

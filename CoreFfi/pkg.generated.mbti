@@ -14,6 +14,8 @@ pub fn apple_verify_info(String) -> String raise CoreError
 
 pub fn core_version() -> String
 
+pub fn css_process(String) -> CssProcessResult raise CoreError
+
 pub fn deb_pack(String) -> String raise CoreError
 
 pub fn exec(String, Array[String], cwd? : String, env? : Map[String, String]) -> ExecOutput raise CoreError
@@ -137,6 +139,17 @@ pub impl Show for CoreError
 
 // Types and methods
 #derive(Eq, @debug.Debug)
+pub(all) struct CssProcessResult {
+  input_bytes : Int32
+  output_bytes : Int32
+  output_path : String?
+  sourcemap_path : String?
+  code : String?
+  map : String?
+  warnings : Array[String]
+}
+
+#derive(Eq, @debug.Debug)
 pub(all) struct ElfInspectInfo {
   is_elf : Bool
   is_shared : Bool
@@ -189,6 +202,7 @@ pub(all) struct JsBundleResult {
   sourcemap_path : String?
   code : String?
   map : String?
+  css : String?
   chunks : Array[JsBundleChunk]
   assets : Array[JsBakedAsset]
   stats : JsOptimizeStats
@@ -198,8 +212,10 @@ pub(all) struct JsBundleResult {
 #derive(Eq, @debug.Debug)
 pub(all) struct JsCapabilities {
   js_bundler : Bool
+  css_bundler : Bool
   oxc_version : String
   rolldown_version : String
+  lightningcss_version : String
   runtimes : Array[String]
   passes : Array[String]
 }

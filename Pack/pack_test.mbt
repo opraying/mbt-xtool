@@ -1352,9 +1352,13 @@ test "pack_web, pack_workerd, pack_node, pack_bun, and pack_hermes run Oxc + Rol
     "\{base}/entry.js",
     "import { greet } from './helper.js';\nexport default { fetch() { return greet('world'); } };\n",
   )
-  @CoreFfi.fs_write_text("\{base}/app.css", "body { color: #111; }\n")
+  @CoreFfi.fs_write_text("\{base}/vars.css", ":root { --accent: #ff0000; }\n")
+  @CoreFfi.fs_write_text(
+    "\{base}/app.css",
+    "@import \"./vars.css\";\n/* base comment */\nbody { color: #111111; & .card { margin: 8px; } }\n",
+  )
 
-  // 1. Web (Rolldown + Oxc minify + CSS + COOP/COEP _headers)
+  // 1. Web (Rolldown + Oxc minify + Lightning CSS @import/minify + COOP/COEP _headers)
   let web_out = @Pack.pack_web(
     @Pack.WebPackSpec::new(
       app_name="MultiWeb",
@@ -1363,6 +1367,7 @@ test "pack_web, pack_workerd, pack_node, pack_bun, and pack_hermes run Oxc + Rol
       project_dir=base,
       out_dir="\{base}/out_web",
       css_files=["app.css"],
+      css_targets=["chrome >= 90"],
       coop_coep=true,
       js_opts=@Pack.JsBuildOptions::default(release=true),
     ),
@@ -1377,33 +1382,65 @@ test "pack_web, pack_workerd, pack_node, pack_bun, and pack_hermes run Oxc + Rol
   )
   assert_true(web_manifest_txt.contains("\"entry\": \"multiweb."))
   assert_true(web_manifest_txt.contains("\"format\": \"esm\""))
+  assert_true(web_manifest_txt.contains("\"multiweb.0."))
+  let mut emitted_css_path = ""
+  for f in web_out.extra_files {
+    if f.contains("multiweb.0.") && f.has_suffix(".css") {
+      emitted_css_path = f
+      break
+    }
+  }
+  assert_false(emitted_css_path.is_empty())
+  let emitted_css = @CoreFfi.fs_read_text(emitted_css_path)
+  assert_false(emitted_css.contains("@import"))
+  assert_false(emitted_css.contains("base comment"))
+  assert_true(emitted_css.contains("#111"))
+  assert_true(emitted_css.contains("body .card"))
   let headers = @CoreFfi.fs_read_text("\{base}/out_web/_headers")
   assert_true(headers.contains("Cross-Origin-Opener-Policy: same-origin"))
 
-  // 1b. Web with custom index.html template auto-rewriting script & local CSS
+  // 1b. Web with custom index.html template auto-rewriting script, local CSS, inline <style>, & JS CSS import
+  @CoreFfi.fs_write_text(
+    "\{base}/mod.css",
+    ".mod-box { color: #ffffff; }\n",
+  )
+  @CoreFfi.fs_write_text(
+    "\{base}/entry_css.js",
+    "import './mod.css';\nimport { greet } from './helper.js';\nexport default { fetch() { return greet('css'); } };\n",
+  )
   @CoreFfi.fs_write_text(
     "\{base}/index.html",
-    "<!doctype html><html><head><link rel=\"stylesheet\" href=\"./app.css\" /><style>#app{height:100%}</style></head><body><div id=\"app\"></div><script src=\"./old-bundle.js\"></script></body></html>\n",
+    "<!doctype html><html><head><link rel=\"stylesheet\" href=\"./app.css\" /><style>/* inline */ #app { height: 100%; }</style></head><body><div id=\"app\"></div><script src=\"./old-bundle.js\"></script></body></html>\n",
   )
   let tpl_out = @Pack.pack_web(
     @Pack.WebPackSpec::new(
       app_name="TplWeb",
       slug="tplweb",
-      js_path="\{base}/entry.js",
+      js_path="\{base}/entry_css.js",
       project_dir=base,
       out_dir="\{base}/out_web_tpl",
       html_template=Some("\{base}/index.html"),
+      css_targets=["chrome >= 90"],
       js_opts=@Pack.JsBuildOptions::default(release=true),
     ),
   )
   let tpl_html = @CoreFfi.fs_read_text(tpl_out.artifact_path)
   assert_true(tpl_html.contains("#app{height:100%}"))
+  assert_false(tpl_html.contains("/* inline */"))
   assert_true(
     tpl_html.contains("<link rel=\"stylesheet\" href=\"./tplweb.tpl0."),
+  )
+  assert_true(
+    tpl_html.contains("<link rel=\"stylesheet\" href=\"./tplweb.bundle."),
   )
   assert_true(tpl_html.contains("<script type=\"module\" src=\"./tplweb."))
   assert_false(tpl_html.contains("old-bundle.js"))
   assert_true(tpl_html.contains("manifest.webmanifest"))
+  let tpl_manifest_txt = @CoreFfi.fs_read_text(
+    "\{base}/out_web_tpl/web.manifest.json",
+  )
+  assert_true(tpl_manifest_txt.contains("tplweb.bundle."))
+  assert_true(tpl_manifest_txt.contains("tplweb.tpl0."))
 
   // 2. Cloudflare workerd (worker.mjs + wrangler.toml)
   let w_out = @Pack.pack_workerd(

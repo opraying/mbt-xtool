@@ -311,6 +311,14 @@ extern "C" fn c_xtool_js_optimize(
 extern "C" fn c_xtool_js_bundle(buf : Bytes, off : Int32, len : Int32) -> Bytes = "mbt_xtool_js_bundle"
 
 ///|
+#borrow(buf)
+extern "C" fn c_xtool_css_process(
+  buf : Bytes,
+  off : Int32,
+  len : Int32,
+) -> Bytes = "mbt_xtool_css_process"
+
+///|
 fn call_json_checked(
   f : (Bytes, Int32, Int32) -> Bytes,
   payload : String,
@@ -766,8 +774,10 @@ pub fn exec(
 #derive(Debug, Eq)
 pub(all) struct JsCapabilities {
   js_bundler : Bool
+  css_bundler : Bool
   oxc_version : String
   rolldown_version : String
+  lightningcss_version : String
   runtimes : Array[String]
   passes : Array[String]
 }
@@ -829,9 +839,22 @@ pub(all) struct JsBundleResult {
   sourcemap_path : String?
   code : String?
   map : String?
+  css : String?
   chunks : Array[JsBundleChunk]
   assets : Array[JsBakedAsset]
   stats : JsOptimizeStats
+  warnings : Array[String]
+}
+
+///|
+#derive(Debug, Eq)
+pub(all) struct CssProcessResult {
+  input_bytes : Int32
+  output_bytes : Int32
+  output_path : String?
+  sourcemap_path : String?
+  code : String?
+  map : String?
   warnings : Array[String]
 }
 
@@ -897,8 +920,15 @@ pub fn js_capabilities() -> JsCapabilities raise CoreError {
   }
   {
     js_bundler: get_bool_field(obj, "js_bundler"),
+    css_bundler: match obj.get("css_bundler") {
+      Some(True) => true
+      _ => false
+    },
     oxc_version: get_opt_string_field(obj, "oxc_version").unwrap_or(""),
     rolldown_version: get_opt_string_field(obj, "rolldown_version").unwrap_or(
+      "",
+    ),
+    lightningcss_version: get_opt_string_field(obj, "lightningcss_version").unwrap_or(
       "",
     ),
     runtimes: get_string_array_field(obj, "runtimes"),
@@ -1017,9 +1047,25 @@ pub fn js_bundle(spec_json : String) -> JsBundleResult raise CoreError {
     sourcemap_path: get_opt_string_field(obj, "sourcemap_path"),
     code: get_opt_string_field(obj, "code"),
     map: get_opt_string_field(obj, "map"),
+    css: get_opt_string_field(obj, "css"),
     chunks: parse_js_bundle_chunks(obj),
     assets: parse_js_bundle_assets(obj),
     stats: parse_js_optimize_stats(obj),
+    warnings: get_string_array_field(obj, "warnings"),
+  }
+}
+
+///|
+/// Bundles, lowers, and minifies CSS via embedded Lightning CSS (`xtool_css_process`).
+pub fn css_process(spec_json : String) -> CssProcessResult raise CoreError {
+  let obj = call_json_ffi(c_xtool_css_process, spec_json)
+  {
+    input_bytes: get_int_field(obj, "input_bytes"),
+    output_bytes: get_int_field(obj, "output_bytes"),
+    output_path: get_opt_string_field(obj, "output_path"),
+    sourcemap_path: get_opt_string_field(obj, "sourcemap_path"),
+    code: get_opt_string_field(obj, "code"),
+    map: get_opt_string_field(obj, "map"),
     warnings: get_string_array_field(obj, "warnings"),
   }
 }

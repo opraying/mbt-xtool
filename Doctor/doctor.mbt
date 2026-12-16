@@ -1043,12 +1043,17 @@ async fn probe_js_tools() -> Array[ProbeItem] {
   let caps_item : ProbeItem = try {
     let caps = @CoreFfi.js_capabilities()
     if caps.js_bundler {
+      let css_tag = if caps.css_bundler {
+        " + lightningcss \{caps.lightningcss_version}"
+      } else {
+        ""
+      }
       {
         name: "oxc-rolldown",
         category: "js",
         ok: true,
         path: "built-in (xtool_core)",
-        version: "oxc \{caps.oxc_version} + rolldown \{caps.rolldown_version}",
+        version: "oxc \{caps.oxc_version} + rolldown \{caps.rolldown_version}\{css_tag}",
         detail: "runtimes: " + caps.runtimes.join(", "),
       }
     } else {

@@ -774,6 +774,55 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
           ),
         ],
       ),
+      @argparse.Command(
+        "css",
+        about="Bundle (@import), lower, and minify CSS with embedded Lightning CSS",
+        flags=[
+          @argparse.FlagArg(
+            "minify",
+            about="Minify CSS output (default)",
+            conflicts_with=["no-minify"],
+          ),
+          @argparse.FlagArg(
+            "no-minify",
+            about="Preserve whitespace and skip minification",
+            conflicts_with=["minify"],
+          ),
+          @argparse.FlagArg(
+            "bundle",
+            about="Resolve and inline @import stylesheets (default)",
+            conflicts_with=["no-bundle"],
+          ),
+          @argparse.FlagArg(
+            "no-bundle",
+            about="Disable @import bundling",
+            conflicts_with=["bundle"],
+          ),
+          @argparse.FlagArg(
+            "sourcemap",
+            about="Write .css.map alongside -o/--out (or return inline in --json)",
+          ),
+        ],
+        options=[
+          @argparse.OptionArg(
+            "out",
+            short='o',
+            about="Output CSS file path (prints to stdout if omitted)",
+          ),
+          @argparse.OptionArg(
+            "targets",
+            action=Append,
+            about="Browserslist target query (repeatable or comma-separated, e.g. 'chrome >= 100, safari >= 15')",
+          ),
+        ],
+        positionals=[
+          @argparse.PositionArg(
+            "input",
+            about="Input CSS file path",
+            num_args=@argparse.ValueRange::single(),
+          ),
+        ],
+      ),
       @argparse.Command("version", about="Show mx and libxtool_core versions"),
     ],
   )

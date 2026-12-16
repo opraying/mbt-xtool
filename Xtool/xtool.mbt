@@ -1935,6 +1935,8 @@ pub async fn XtoolContext::pack(
         assets=manifest_assets,
         html_template~,
         css_files=self.manifest.web.css,
+        css_minify=self.manifest.web.css_minify,
+        css_targets=self.manifest.web.css_targets,
         coop_coep=self.manifest.web.coop_coep,
         format=fmt,
         js_opts~,

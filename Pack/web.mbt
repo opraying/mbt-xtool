@@ -15,6 +15,8 @@ pub(all) struct WebPackSpec {
   assets : Array[(String, String)]
   html_template : String?
   css_files : Array[String]
+  css_minify : Bool?
+  css_targets : Array[String]
   coop_coep : Bool
   format : String
   js_opts : JsBuildOptions
@@ -36,6 +38,8 @@ pub fn WebPackSpec::new(
   assets~ : Array[(String, String)] = [],
   html_template~ : String? = None,
   css_files~ : Array[String] = [],
+  css_minify~ : Bool? = None,
+  css_targets~ : Array[String] = [],
   coop_coep~ : Bool = false,
   format~ : String = "dir",
   js_opts~ : JsBuildOptions = JsBuildOptions::default(),
@@ -62,6 +66,8 @@ pub fn WebPackSpec::new(
     assets,
     html_template,
     css_files,
+    css_minify,
+    css_targets,
     coop_coep,
     format,
     js_opts,
@@ -124,9 +130,143 @@ fn resolve_rel_from(base_dir : String, rel : String) -> String {
 }
 
 ///|
+fn rename_or_move_file(src : String, dst : String) -> Unit raise PackError {
+  @CoreFfi.fs_rename(src, dst) catch {
+    _ => {
+      @CoreFfi.fs_copy_file(src, dst, mode=420) catch {
+        err => raise PackError("copy '\{src}' -> '\{dst}': \{err}")
+      }
+      @CoreFfi.fs_remove_all(src) catch {
+        _ => ()
+      }
+    }
+  }
+}
+
+///|
+/// Bundles (`@import`), lowers browser targets, and minifies a CSS file into
+/// `<out_dir>/<slug>.<tag>.<hash8>.css` via embedded Lightning CSS.
+fn emit_processed_css_file(
+  abs_css : String,
+  out_dir : String,
+  slug : String,
+  tag : String,
+  css_minify : Bool,
+  css_targets : Array[String],
+  sourcemap : Bool,
+  extra_files : Array[String],
+) -> String raise PackError {
+  let staged_css = join_path(out_dir, ".\{slug}.\{tag}.staged.css")
+  let staged_map = join_path(out_dir, ".\{slug}.\{tag}.staged.css.map")
+  let req : Map[String, Json] = {
+    "input_path": Json::string(abs_css),
+    "output_path": Json::string(staged_css),
+    "bundle": Json::boolean(true),
+    "minify": Json::boolean(css_minify),
+    "sourcemap": Json::boolean(sourcemap),
+    "error_recovery": Json::boolean(true),
+    "return_code": Json::boolean(false),
+  }
+  if sourcemap {
+    req["sourcemap_path"] = Json::string(staged_map)
+  }
+  if !css_targets.is_empty() {
+    req["targets"] = Json::array(css_targets.map(fn(t) { Json::string(t) }))
+  }
+  let _ = @CoreFfi.css_process(Json::object(req).stringify()) catch {
+    err => raise PackError("process CSS '\{abs_css}': \{err}")
+  }
+  let css_sha = @CoreFfi.sha256_file(staged_css) catch {
+    err => raise PackError("sha256 '\{staged_css}': \{err}")
+  }
+  let css_name = "\{slug}.\{tag}.\{css_sha[0:8].to_owned()}.css"
+  let css_dst = join_path(out_dir, css_name)
+  rename_or_move_file(staged_css, css_dst)
+  extra_files.push(css_dst)
+  if sourcemap && (@CoreFfi.fs_is_file(staged_map) catch { _ => false }) {
+    let map_dst = "\{css_dst}.map"
+    rename_or_move_file(staged_map, map_dst)
+    extra_files.push(map_dst)
+  }
+  css_name
+}
+
+///|
+/// Minifies inline `<style>...</style>` blocks in an HTML document when `css_minify` is true.
+fn minify_inline_styles_in_html(
+  html : String,
+  css_targets : Array[String],
+) -> String {
+  let sb = StringBuilder()
+  let mut pos = 0
+  let lower_html = html.to_lower()
+  while pos < html.length() {
+    let rest_low = lower_html[pos:].to_owned()
+    match rest_low.find("<style") {
+      None => {
+        sb.write_string(html[pos:].to_owned())
+        break
+      }
+      Some(rel_open) => {
+        let open_start = pos + rel_open
+        sb.write_string(html[pos:open_start].to_owned())
+        let from_open_low = lower_html[open_start:].to_owned()
+        match from_open_low.find(">") {
+          None => {
+            sb.write_string(html[open_start:].to_owned())
+            break
+          }
+          Some(rel_gt) => {
+            let body_start = open_start + rel_gt + 1
+            let after_open_low = lower_html[body_start:].to_owned()
+            match after_open_low.find("</style>") {
+              None => {
+                sb.write_string(html[open_start:].to_owned())
+                break
+              }
+              Some(rel_close) => {
+                let body_end = body_start + rel_close
+                let close_end = body_end + 8
+                sb.write_string(html[open_start:body_start].to_owned())
+                let raw_body = html[body_start:body_end].to_owned()
+                let processed_body = if raw_body.trim().is_empty() {
+                  raw_body
+                } else {
+                  let req : Map[String, Json] = {
+                    "code": Json::string(raw_body),
+                    "bundle": Json::boolean(false),
+                    "minify": Json::boolean(true),
+                    "error_recovery": Json::boolean(true),
+                    "return_code": Json::boolean(true),
+                  }
+                  if !css_targets.is_empty() {
+                    req["targets"] = Json::array(
+                      css_targets.map(fn(t) { Json::string(t) }),
+                    )
+                  }
+                  let res = @CoreFfi.css_process(Json::object(req).stringify()) catch {
+                    _ => return html
+                  }
+                  res.code.unwrap_or(raw_body)
+                }
+                sb.write_string(processed_body)
+                sb.write_string(html[body_end:close_end].to_owned())
+                pos = close_end
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  sb.to_string()
+}
+
+///|
 /// Rewrites a custom `index.html` template for `mx pack --target web`:
-/// - Copies and content-hashes local relative `.css` `<link>` targets from the
-///   template directory into `out_dir`.
+/// - Bundles, transforms, minifies, and content-hashes local relative `.css` `<link>`
+///   targets from the template directory into `out_dir` via Lightning CSS.
+/// - Minifies inline `<style>` blocks when `css_minify` is true.
 /// - Replaces the local `<script ... src="...js"></script>` entry with the
 ///   bundled, content-hashed JS module `<script{script_type} src="./{hashed_js_name}"></script>`.
 /// - Injects `manifest.webmanifest`, extra `[web].css`, `wasm_meta`, and icon links
@@ -140,6 +280,10 @@ fn render_html_from_template(
   wasm_meta : String,
   css_links : String,
   icon_links : String,
+  css_minify : Bool,
+  css_targets : Array[String],
+  sourcemap : Bool,
+  css_names : Array[Json],
   extra_files : Array[String],
 ) -> String raise PackError {
   let raw = @CoreFfi.fs_read_text(template_path) catch {
@@ -148,7 +292,7 @@ fn render_html_from_template(
   let tpl_dir = html_dirname(template_path)
   let mut html = raw
 
-  // 1. Copy & hash local relative stylesheets referenced via href="...css"
+  // 1. Bundle, transform & hash local relative stylesheets referenced via href="...css"
   let css_replacements : Array[(String, String)] = []
   let mut scan_pos = 0
   let mut css_idx = 0
@@ -167,17 +311,18 @@ fn render_html_from_template(
             if lower_href.has_suffix(".css") && !is_remote_url(href) {
               let abs_css = resolve_rel_from(tpl_dir, href)
               if (@CoreFfi.fs_is_file(abs_css) catch { _ => false }) {
-                let css_sha = @CoreFfi.sha256_file(abs_css) catch {
-                  err => raise PackError("sha256 '\{abs_css}': \{err}")
-                }
-                let hashed_css = "\{slug}.tpl\{css_idx}.\{css_sha[0:8].to_owned()}.css"
+                let hashed_css = emit_processed_css_file(
+                  abs_css,
+                  out_dir,
+                  slug,
+                  "tpl\{css_idx}",
+                  css_minify,
+                  css_targets,
+                  sourcemap,
+                  extra_files,
+                )
                 css_idx += 1
-                let dst = join_path(out_dir, hashed_css)
-                @CoreFfi.fs_copy_file(abs_css, dst, mode=420) catch {
-                  err =>
-                    raise PackError("copy template CSS '\{abs_css}': \{err}")
-                }
-                extra_files.push(dst)
+                css_names.push(Json::string(hashed_css))
                 css_replacements.push(
                   ("href=\"\{href}\"", "href=\"./\{hashed_css}\""),
                 )
@@ -191,6 +336,11 @@ fn render_html_from_template(
   }
   for pair in css_replacements {
     html = html.replace_all(old=pair.0, new=pair.1)
+  }
+
+  // 1b. Minify inline <style> blocks
+  if css_minify {
+    html = minify_inline_styles_in_html(html, css_targets)
   }
 
   // 2. Replace local <script ... src="...js"></script> with the hashed bundle tag
@@ -308,13 +458,21 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
       spec.js_opts.format
     },
   }
-  let (_, emitted_chunks) = run_js_pipeline_full(
+  let effective_css_minify = spec.css_minify.unwrap_or(
+    match web_opts.minify {
+      Some(m) => m
+      None => web_opts.release
+    },
+  )
+  let (_, emitted_chunks, bundled_css) = run_js_pipeline_web(
     spec.js_path,
     spec.project_dir,
     staged_js,
     Some(staged_map),
     "web",
     web_opts,
+    css_minify=Some(effective_css_minify),
+    css_targets=spec.css_targets,
   )
 
   let js_sha = @CoreFfi.sha256_file(staged_js) catch {
@@ -380,6 +538,22 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
 
   let mut css_links = preload_links
   let css_names : Array[Json] = []
+  if bundled_css is Some(b_css) && !b_css.trim().is_empty() {
+    let staged_bundle_css = join_path(spec.out_dir, ".\{slug}.bundle.staged.css")
+    @CoreFfi.fs_write_text(staged_bundle_css, b_css, mode=420) catch {
+      err => raise PackError("write bundled CSS: \{err}")
+    }
+    let b_sha = @CoreFfi.sha256_file(staged_bundle_css) catch {
+      err => raise PackError("sha256 '\{staged_bundle_css}': \{err}")
+    }
+    let bundle_css_name = "\{slug}.bundle.\{b_sha[0:8].to_owned()}.css"
+    let bundle_css_dst = join_path(spec.out_dir, bundle_css_name)
+    rename_or_move_file(staged_bundle_css, bundle_css_dst)
+    extra_files.push(bundle_css_dst)
+    css_names.push(Json::string(bundle_css_name))
+    css_links = css_links +
+      "  <link rel=\"stylesheet\" href=\"./\{html_escape(bundle_css_name)}\" />\n"
+  }
   for idx, raw_css in spec.css_files {
     let css_src = raw_css.trim().to_owned()
     if css_src.is_empty() {
@@ -394,41 +568,20 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
     if !(@CoreFfi.fs_is_file(abs_css) catch { _ => false }) {
       raise PackError("web css file not found: '\{abs_css}'")
     }
-    let css_sha = @CoreFfi.sha256_file(abs_css) catch {
-      err => raise PackError("sha256 '\{abs_css}': \{err}")
-    }
-    let css_name = "\{slug}.\{idx}.\{css_sha[0:8].to_owned()}.css"
-    let css_dst = join_path(spec.out_dir, css_name)
-    @CoreFfi.fs_copy_file(abs_css, css_dst, mode=420) catch {
-      err => raise PackError("copy CSS '\{abs_css}': \{err}")
-    }
-    extra_files.push(css_dst)
+    let css_name = emit_processed_css_file(
+      abs_css,
+      spec.out_dir,
+      slug,
+      idx.to_string(),
+      effective_css_minify,
+      spec.css_targets,
+      web_opts.sourcemap,
+      extra_files,
+    )
     css_names.push(Json::string(css_name))
     css_links = css_links +
       "  <link rel=\"stylesheet\" href=\"./\{html_escape(css_name)}\" />\n"
   }
-
-  // Emit `web.manifest.json` so SSG / SSR HTML generators can consume content-hashed
-  // entry scripts, static modulepreload chunks, lazy route chunks, and CSS files cleanly.
-  let web_manifest = Json::object({
-    "version": Json::number(1.0),
-    "format": Json::string(web_opts.format),
-    "entry": Json::string(hashed_js_name),
-    "entry_sha256": Json::string(js_sha),
-    "preload_chunks": Json::array(preload_chunk_names),
-    "lazy_chunks": Json::array(lazy_chunk_names),
-    "css": Json::array(css_names),
-    "chunks": Json::array(manifest_chunks),
-  })
-  let web_manifest_path = join_path(spec.out_dir, "web.manifest.json")
-  @CoreFfi.fs_write_text(
-    web_manifest_path,
-    web_manifest.stringify(indent=2) + "\n",
-    mode=420,
-  ) catch {
-    err => raise PackError("write web.manifest.json: \{err}")
-  }
-  extra_files.push(web_manifest_path)
 
   let mut wasm_meta = ""
   if spec.wasm_path is Some(wp) && !wp.is_empty() {
@@ -548,6 +701,10 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
         wasm_meta,
         css_links,
         icon_links,
+        effective_css_minify,
+        spec.css_targets,
+        web_opts.sourcemap,
+        css_names,
         extra_files,
       )
     _ =>
@@ -573,6 +730,27 @@ pub fn pack_web(spec : WebPackSpec) -> PackOutput raise PackError {
   @CoreFfi.fs_write_text(index_path, index_html, mode=420) catch {
     err => raise PackError("write index.html: \{err}")
   }
+
+  // Emit `web.manifest.json` after template CSS processing so `css` covers all stylesheets.
+  let web_manifest = Json::object({
+    "version": Json::number(1.0),
+    "format": Json::string(web_opts.format),
+    "entry": Json::string(hashed_js_name),
+    "entry_sha256": Json::string(js_sha),
+    "preload_chunks": Json::array(preload_chunk_names),
+    "lazy_chunks": Json::array(lazy_chunk_names),
+    "css": Json::array(css_names),
+    "chunks": Json::array(manifest_chunks),
+  })
+  let web_manifest_path = join_path(spec.out_dir, "web.manifest.json")
+  @CoreFfi.fs_write_text(
+    web_manifest_path,
+    web_manifest.stringify(indent=2) + "\n",
+    mode=420,
+  ) catch {
+    err => raise PackError("write web.manifest.json: \{err}")
+  }
+  extra_files.push(web_manifest_path)
 
   let fmt = spec.format.trim().to_owned().to_lower()
   if fmt == "zip" {

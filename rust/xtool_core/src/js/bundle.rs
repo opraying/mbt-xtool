@@ -154,6 +154,10 @@ pub struct JsBundleRequest {
     #[serde(default)]
     pub passes: Option<JsPassOptions>,
     #[serde(default)]
+    pub css_minify: Option<bool>,
+    #[serde(default)]
+    pub css_targets: Option<Vec<String>>,
+    #[serde(default)]
     pub return_code: Option<bool>,
 }
 
@@ -173,6 +177,7 @@ pub struct BakedAsset {
 pub struct BundleOutput {
     pub code: String,
     pub map: Option<String>,
+    pub css: Option<String>,
     pub extra_chunks: Vec<EmittedChunk>,
     pub assets: Vec<BakedAsset>,
     pub stats: OptimizeStats,
@@ -500,7 +505,15 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
 
     let stats = Arc::new(Mutex::new(OptimizeStats::default()));
     let safe_core_fields = Arc::new(Mutex::new(Vec::<String>::new()));
+    #[cfg(feature = "css-bundler")]
+    let collected_css = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
     let mut plugins: Vec<SharedPluginable> = Vec::new();
+    #[cfg(feature = "css-bundler")]
+    plugins.push(Plugin::new_shared(super::css::CssImportPlugin {
+        store: shared_store.clone(),
+        collected: Arc::clone(&collected_css),
+        diagnostics: Arc::clone(&plugin_diags),
+    }));
     if !alias_map.is_empty() {
         plugins.push(Plugin::new_shared(AliasPlugin {
             alias: alias_map,
@@ -879,6 +892,45 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
     #[cfg(not(feature = "asset-bake"))]
     let baked_assets: Vec<BakedAsset> = Vec::new();
 
+    let mut raw_css_parts: Vec<String> = Vec::new();
+    #[cfg(feature = "css-bundler")]
+    if let Ok(entries) = collected_css.lock() {
+        for (_, css_text) in entries.iter() {
+            if !css_text.trim().is_empty() {
+                raw_css_parts.push(css_text.clone());
+            }
+        }
+    }
+    for asset in &output.assets {
+        if let Output::Asset(a) = asset {
+            if a.filename.to_ascii_lowercase().ends_with(".css") {
+                let text = String::from_utf8_lossy(a.source.as_bytes()).into_owned();
+                if !text.trim().is_empty() {
+                    raw_css_parts.push(text);
+                }
+            }
+        }
+    }
+    let processed_css: Option<String> = if raw_css_parts.is_empty() {
+        None
+    } else {
+        let joined = raw_css_parts.join("\n");
+        #[cfg(feature = "css-bundler")]
+        {
+            let do_minify = req.css_minify.unwrap_or(passes.minify);
+            Some(super::css::process_css_string(
+                &joined,
+                "bundle.css",
+                do_minify,
+                req.css_targets.as_deref(),
+            )?)
+        }
+        #[cfg(not(feature = "css-bundler"))]
+        {
+            Some(joined)
+        }
+    };
+
     if let Ok(msgs) = plugin_diags.lock() {
         warnings.extend(msgs.warnings.iter().cloned());
     }
@@ -886,6 +938,7 @@ pub fn bundle_js(req: &JsBundleRequest) -> Result<BundleOutput, String> {
     Ok(BundleOutput {
         code: final_code,
         map: final_map,
+        css: processed_css,
         extra_chunks,
         assets: baked_assets,
         stats: final_stats,

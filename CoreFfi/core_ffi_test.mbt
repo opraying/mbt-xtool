@@ -561,8 +561,10 @@ test "xwin_install rejects unaccepted license and ios_devices returns valid JSON
 test "js_capabilities, js_optimize, and js_bundle work end-to-end" {
   let caps = @CoreFfi.js_capabilities()
   assert_true(caps.js_bundler)
+  assert_true(caps.css_bundler)
   assert_eq(caps.oxc_version, "0.162.0")
   assert_eq(caps.rolldown_version, "1.5.0")
+  assert_eq(caps.lightningcss_version, "1.0.0-alpha.72")
   assert_true(caps.runtimes.contains("workerd"))
   assert_true(caps.runtimes.contains("hermes"))
   assert_true(caps.runtimes.contains("tsn"))
@@ -628,5 +630,46 @@ test "js_capabilities, js_optimize, and js_bundle work end-to-end" {
   let worker_js = @CoreFfi.fs_read_text(out_worker)
   assert_true(worker_js.contains("export"))
   assert_false(worker_js.contains("deadFn"))
+
+  // Standalone Lightning CSS minification, @import bundling, targets, and JS CSS extraction
+  @CoreFfi.fs_write_text("\{base}/vars.css", ":root { --brand: #ff0000; }\n")
+  @CoreFfi.fs_write_text(
+    "\{base}/styles.css",
+    "@import \"./vars.css\";\n.card { color: #ffffff; & .label { background: var(--brand); } }\n",
+  )
+  let css_out = "\{base}/styles.min.css"
+  let css_res = @CoreFfi.css_process(
+    Json::object({
+      "input_path": Json::string("\{base}/styles.css"),
+      "output_path": Json::string(css_out),
+      "bundle": Json::boolean(true),
+      "minify": Json::boolean(true),
+      "targets": Json::array([Json::string("chrome >= 90")]),
+    }).stringify(),
+  )
+  assert_true(css_res.output_bytes > 0)
+  let min_css = @CoreFfi.fs_read_text(css_out)
+  assert_false(min_css.contains("@import"))
+  assert_true(min_css.contains(".card .label"))
+  assert_true(min_css.contains("#fff"))
+
+  @CoreFfi.fs_write_text(
+    "\{base}/css_entry.js",
+    "import './styles.css';\nexport const ready = true;\n",
+  )
+  let css_bundle_res = @CoreFfi.js_bundle(
+    Json::object({
+      "entry": Json::string("\{base}/css_entry.js"),
+      "cwd": Json::string(base),
+      "runtime": Json::string("web"),
+      "profile": Json::string("release"),
+      "css_targets": Json::array([Json::string("chrome >= 90")]),
+    }).stringify(),
+  )
+  guard css_bundle_res.css is Some(extracted_css) else {
+    fail("expected css extracted from JS bundle")
+  }
+  assert_true(extracted_css.contains(".card .label"))
+  assert_true(extracted_css.contains("#fff"))
   @CoreFfi.fs_remove_all(base)
 }
