@@ -8,17 +8,22 @@
 
 ---
 
-## 1. Architecture Overview (2-Runner Pipeline & `mx.jsonc` as SSOT)
+## 1. Architecture Overview (Single-Ubuntu & Dual-Runner Modes, `mx.jsonc` as SSOT)
 
-`release-app.yml` runs four coordinated jobs:
+`release-app.yml` runs coordinated jobs across two modes:
 
 ```text
 plan (ubuntu-24.04)
-  ├── pack-cross (ubuntu-24.04)  ──► web, linux-*, windows-*, android-*
+  ├── pack-cross (ubuntu-24.04)  ──► web, linux-*, windows-*, android-* (+ macos-*/ios-* when apple_on_ubuntu=true)
   │     └── deploy-pages (if deploy_pages && web enabled)
-  └── pack-apple (macos-15)      ──► macos-*, ios-*
+  └── pack-apple (macos-15, skipped when apple_on_ubuntu=true) ──► macos-*, ios-*
         └── release (merges artifacts + SHA256SUMS-<tag>.txt + Pages link)
 ```
+
+- **Single-Ubuntu Cross Mode (Zero macOS Runner)**:
+  - Pass a private `darwin_sdk_repo` (default `opraying/darwin-sdk-cache`, tag `v15.4`, asset `MacOSX15.4.sdk.tar.gz`) + secret `MX_DARWIN_SDK_TOKEN` (or `apple_runner: ubuntu`).
+  - `pack-cross` installs LLVM 19 (`clang`, `lld`/`ld64.lld`, `llvm-ar`), caches the slimmed Darwin SDK under `~/.cache/mbt/sdk/darwin-sysroot`, compiles MoonBit/ObjC/C via `mx` + pure-Rust `.dmg` (`apple-dmg`) / `.pkg` (XAR+BOM+CPIO) / `lipo` / `apple-codesign`, and optionally notarizes via pure-Rust Notary v2 (`Stapler`).
+  - Public demos without `MX_DARWIN_SDK_TOKEN` automatically fall back to `macos-15` under `apple_runner: auto`.
 
 - **`mx.jsonc` as Single Source of Truth**:
   - `targets: auto` inspects `entry` in `mx.jsonc` and selects `web`, `macos-arm64`, `linux-x86_64`, `windows-<arch>`, `android-arm64` (or `android-universal` when `android.abis` has >= 2 entries), and `ios-arm64` / `ios-sim-arm64` (when `entry.ios` is set). Specify explicit `targets:` for `macos-x86_64`, `macos-universal`, `linux-arm64`, etc.
@@ -163,6 +168,10 @@ jobs:
 | `accept_ms_license` | `boolean` | `false` | Required `true` to install Microsoft `xwin` + WinAppSDK for Windows WinUI 3 targets |
 | `zig_version` | `string` | `"0.14.1"` | Zig toolchain version used on Ubuntu cross-build runners |
 | `moon_registry_url` | `string` | `""` | Optional custom MoonBit registry URL (`~/.moon/config.json` + `moon update`) |
+| `apple_runner` | `string` | `"auto"` | Apple build host: `auto` (Ubuntu when `darwin_sdk_repo` + `MX_DARWIN_SDK_TOKEN` available, else `macos-15`), `ubuntu`, or `macos` |
+| `darwin_sdk_repo` | `string` | `"opraying/darwin-sdk-cache"` | GitHub repo hosting slimmed `MacOSX*.sdk` / `iPhoneOS*.sdk` tarballs for Ubuntu cross-builds |
+| `darwin_sdk_tag` | `string` | `"v15.4"` | Release tag inside `darwin_sdk_repo` |
+| `darwin_sdk_asset` | `string` | `"MacOSX15.4.sdk.tar.gz"` | Tarball filename inside `darwin_sdk_repo` |
 
 ---
 
@@ -179,6 +188,7 @@ Decoded files and imported GPG keyrings (`GNUPGHOME`) live inside a private `chm
 
 | Secret | Platform | Accepted Value |
 | :--- | :--- | :--- |
+| `MX_DARWIN_SDK_TOKEN` | Apple on Ubuntu | GitHub PAT (`repo` read scope) for downloading cached SDK tarballs from a private `darwin_sdk_repo` |
 | `MX_APPLE_SIGN_IDENTITY` | macOS / iOS | Signing identity name (or leave empty / `"adhoc"` for public demos) |
 | `MX_APPLE_P12` | macOS / iOS | Base64 `.p12` certificate bundle (or path) |
 | `MX_APPLE_P12_PASSWORD` | macOS / iOS | Password protecting `MX_APPLE_P12` |

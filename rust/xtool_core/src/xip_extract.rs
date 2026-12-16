@@ -630,11 +630,26 @@ fn extract_cpio_stream<R: Read>(
                 extracted_files += 1;
             } else if is_reg {
                 ensure_parent_dir(&dest)?;
-                let mut out_file = File::create(&dest)
-                    .map_err(|e| format!("create '{}': {e}", dest.display()))?;
-                let mut limited = (&mut reader).take(filesize);
-                io::copy(&mut limited, &mut out_file)
-                    .map_err(|e| format!("write '{}': {e}", dest.display()))?;
+                if rel.ends_with(".tbd") && filesize <= 16 * 1024 * 1024 {
+                    let mut buf = Vec::with_capacity(filesize as usize);
+                    (&mut reader)
+                        .take(filesize)
+                        .read_to_end(&mut buf)
+                        .map_err(|e| format!("read tbd '{}': {e}", dest.display()))?;
+                    if let Some(patched) = normalize_tbd_targets_bytes(&buf) {
+                        fs::write(&dest, patched.as_bytes())
+                            .map_err(|e| format!("write '{}': {e}", dest.display()))?;
+                    } else {
+                        fs::write(&dest, &buf)
+                            .map_err(|e| format!("write '{}': {e}", dest.display()))?;
+                    }
+                } else {
+                    let mut out_file = File::create(&dest)
+                        .map_err(|e| format!("create '{}': {e}", dest.display()))?;
+                    let mut limited = (&mut reader).take(filesize);
+                    io::copy(&mut limited, &mut out_file)
+                        .map_err(|e| format!("write '{}': {e}", dest.display()))?;
+                }
                 if mode & 0o7777 != 0 {
                     set_unix_mode(&dest, mode & 0o7777)?;
                 }
@@ -658,6 +673,66 @@ fn extract_cpio_stream<R: Read>(
     materialize_pending_symlinks(&_pending_symlinks)?;
 
     Ok((extracted_files, sdk_dirs.into_iter().collect()))
+}
+
+/// Normalizes Xcode 27+ beta `.tbd` `arm64e.x1-*` target slices so LLVM `ld64.lld`
+/// can link against standard `arm64-ios` / `arm64-macos` slices without changing unrelated files.
+fn normalize_tbd_targets_bytes(raw: &[u8]) -> Option<String> {
+    if raw.contains(&0) {
+        return None;
+    }
+    let txt = std::str::from_utf8(raw).ok()?;
+    if !txt.contains("arm64e.x1") {
+        return None;
+    }
+    let replaced = txt
+        .replace("arm64e.x1-ios", "arm64-ios")
+        .replace("arm64e.x1-macos", "arm64-macos");
+    let mut out = String::with_capacity(replaced.len() + 64);
+    for segment in replaced.split_inclusive('\n') {
+        if segment.contains("targets:") {
+            if let (Some(open), Some(close)) = (segment.find('['), segment.rfind(']')) {
+                if close > open {
+                    let pre = &segment[..=open];
+                    let mid = &segment[open + 1..close];
+                    let post = &segment[close..];
+                    let mut tokens: Vec<String> = mid
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                    if tokens.iter().any(|t| t == "arm64e-ios")
+                        && !tokens.iter().any(|t| t == "arm64-ios")
+                    {
+                        tokens.insert(0, "arm64-ios".to_string());
+                    }
+                    if tokens.iter().any(|t| t == "arm64e-macos")
+                        && !tokens.iter().any(|t| t == "arm64-macos")
+                    {
+                        tokens.insert(0, "arm64-macos".to_string());
+                    }
+                    let mut dedup: Vec<String> = Vec::with_capacity(tokens.len());
+                    for t in tokens {
+                        if !dedup.contains(&t) {
+                            dedup.push(t);
+                        }
+                    }
+                    out.push_str(pre);
+                    out.push(' ');
+                    out.push_str(&dedup.join(", "));
+                    out.push(' ');
+                    out.push_str(post);
+                    continue;
+                }
+            }
+        }
+        out.push_str(segment);
+    }
+    if out != txt {
+        Some(out)
+    } else {
+        None
+    }
 }
 
 fn xip_extract_impl(spec: &XipExtractSpec) -> Result<(usize, Vec<String>), String> {
@@ -903,5 +978,17 @@ mod tests {
         assert!(mat_root.join("Headers/Cocoa.h").is_file());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_tbd_replaces_arm64e_x1_for_lld() {
+        let input = "--- !tapi-tbd\ntbd-version:     4\ntargets:         [ arm64e-ios, arm64e.x1-ios ]\nreexported-libraries:\n  - targets:         [ arm64e-macos, arm64e.x1-macos ]\n";
+        let normalized = normalize_tbd_targets_bytes(input.as_bytes()).expect("should normalize");
+        assert!(normalized.contains("[ arm64e-ios, arm64-ios ]"));
+        assert!(normalized.contains("[ arm64e-macos, arm64-macos ]"));
+        assert!(!normalized.contains("arm64e.x1"));
+
+        let normal = "--- !tapi-tbd\ntargets: [ arm64-macos, arm64e-macos ]\n";
+        assert!(normalize_tbd_targets_bytes(normal.as_bytes()).is_none());
     }
 }

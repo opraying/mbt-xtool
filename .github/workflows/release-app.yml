@@ -103,7 +103,30 @@ on:
         required: false
         type: string
         default: ""
+      apple_runner:
+        description: "Where to build Apple targets: 'auto' (single Ubuntu when private darwin_sdk_repo + MX_DARWIN_SDK_TOKEN are configured, else macos-15), 'ubuntu', or 'macos'"
+        required: false
+        type: string
+        default: "auto"
+      darwin_sdk_repo:
+        description: "GitHub repository hosting cached slim Darwin SDK tarballs for single-Ubuntu cross-builds"
+        required: false
+        type: string
+        default: "opraying/darwin-sdk-cache"
+      darwin_sdk_tag:
+        description: "Release tag inside darwin_sdk_repo"
+        required: false
+        type: string
+        default: "v15.4"
+      darwin_sdk_asset:
+        description: "Release tarball asset filename inside darwin_sdk_repo"
+        required: false
+        type: string
+        default: "MacOSX15.4.sdk.tar.gz"
     secrets:
+      MX_DARWIN_SDK_TOKEN:
+        description: "Token with read access to private darwin_sdk_repo (defaults to GITHUB_TOKEN when same repo)"
+        required: false
       MX_APPLE_SIGN_IDENTITY:
         required: false
       MX_APPLE_P12:
@@ -177,6 +200,7 @@ jobs:
       android_formats: ${{ steps.resolve.outputs.android_formats }}
       cross_targets: ${{ steps.resolve.outputs.cross_targets }}
       apple_targets: ${{ steps.resolve.outputs.apple_targets }}
+      apple_on_ubuntu: ${{ steps.resolve.outputs.apple_on_ubuntu }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -195,6 +219,10 @@ jobs:
           IN_LINUX_FORMAT: ${{ inputs.linux_format }}
           IN_WINDOWS_FORMAT: ${{ inputs.windows_format }}
           IN_ANDROID_FORMAT: ${{ inputs.android_format }}
+          IN_APPLE_RUNNER: ${{ inputs.apple_runner }}
+          IN_DARWIN_SDK_REPO: ${{ inputs.darwin_sdk_repo }}
+          HAS_DARWIN_SDK_TOKEN: ${{ secrets.MX_DARWIN_SDK_TOKEN != '' }}
+          CALLER_REPO: ${{ github.repository }}
           HAS_IOS_PROVISION: ${{ secrets.MX_APPLE_MOBILEPROVISION != '' }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
@@ -366,8 +394,23 @@ jobs:
             const macos = tokens.filter((t) => t.startsWith("macos-"));
             const ios = tokens.filter((t) => t.startsWith("ios-"));
 
-            const crossTargets = [...(hasWeb ? ["web"] : []), ...linux, ...windows, ...android];
-            const appleTargets = [...macos, ...ios];
+            const rawAppleTargets = [...macos, ...ios];
+            const appleMode = (process.env.IN_APPLE_RUNNER || "auto").trim().toLowerCase();
+            const sdkRepo = (process.env.IN_DARWIN_SDK_REPO || "").trim();
+            const hasSdkToken = process.env.HAS_DARWIN_SDK_TOKEN === "true";
+            const sameRepo = sdkRepo && sdkRepo === (process.env.CALLER_REPO || "");
+            const appleOnUbuntu = rawAppleTargets.length > 0 && (
+              appleMode === "ubuntu" ||
+              (appleMode === "auto" && Boolean(sdkRepo) && (hasSdkToken || sameRepo || sdkRepo !== "opraying/darwin-sdk-cache"))
+            );
+            const crossTargets = [
+              ...(hasWeb ? ["web"] : []),
+              ...linux,
+              ...windows,
+              ...android,
+              ...(appleOnUbuntu ? rawAppleTargets : []),
+            ];
+            const appleTargets = appleOnUbuntu ? [] : rawAppleTargets;
             const known = new Set([...crossTargets, ...appleTargets]);
             const unknown = tokens.filter((t) => !known.has(t));
             if (unknown.length > 0) {
@@ -401,6 +444,7 @@ jobs:
             console.log(`has_windows=${windows.length > 0}`);
             console.log(`has_android=${android.length > 0}`);
             console.log(`has_apple=${appleTargets.length > 0}`);
+            console.log(`apple_on_ubuntu=${appleOnUbuntu}`);
             console.log(`has_appimage=${hasAppImage}`);
             console.log(`winappsdk_version=${winappsdkVer}`);
             console.log(`winappsdk_arch=${winappsdkArch}`);
@@ -440,6 +484,12 @@ jobs:
           MX_REQ_VERSION: ${{ inputs.mx_version }}
           HAS_LINUX: ${{ needs.plan.outputs.has_linux }}
           HAS_WINDOWS: ${{ needs.plan.outputs.has_windows }}
+          APPLE_ON_UBUNTU: ${{ needs.plan.outputs.apple_on_ubuntu }}
+          DARWIN_SDK_REPO: ${{ inputs.darwin_sdk_repo }}
+          DARWIN_SDK_TAG: ${{ inputs.darwin_sdk_tag }}
+          DARWIN_SDK_ASSET: ${{ inputs.darwin_sdk_asset }}
+          MX_DARWIN_SDK_TOKEN: ${{ secrets.MX_DARWIN_SDK_TOKEN }}
+          GITHUB_TOKEN: ${{ github.token }}
           HAS_APPIMAGE: ${{ needs.plan.outputs.has_appimage }}
           WINAPPSDK_VER: ${{ needs.plan.outputs.winappsdk_version }}
           WINAPPSDK_ARCH: ${{ needs.plan.outputs.winappsdk_arch }}
@@ -454,7 +504,7 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-          if [ "$HAS_WINDOWS" = "true" ]; then
+          if [ "$HAS_WINDOWS" = "true" ] || [ "$APPLE_ON_UBUNTU" = "true" ]; then
             sudo apt-get update
             if apt-cache show clang-19 >/dev/null 2>&1; then
               sudo apt-get install -y --no-install-recommends llvm-19 clang-19 lld-19
@@ -466,7 +516,7 @@ jobs:
               sudo apt-get install -y --no-install-recommends llvm-19 clang-19 lld-19
               rm -f "${RUNNER_TEMP}/llvm.sh"
             fi
-            for pair in "clang-19:clang" "clang++-19:clang++" "lld-19:lld" "lld-link-19:lld-link" "llvm-ar-19:llvm-ar" "llvm-rc-19:llvm-rc"; do
+            for pair in "clang-19:clang" "clang++-19:clang++" "lld-19:lld" "ld64.lld-19:ld64.lld" "lld-link-19:lld-link" "llvm-ar-19:llvm-ar" "llvm-rc-19:llvm-rc"; do
               src="${pair%%:*}"
               dst="${pair##*:}"
               if command -v "$src" >/dev/null 2>&1; then
@@ -475,6 +525,26 @@ jobs:
             done
             echo "/usr/local/bin" >> "$GITHUB_PATH"
             clang --version
+          fi
+          if [ "$APPLE_ON_UBUNTU" = "true" ]; then
+            SDK_CACHE_DIR="$HOME/.cache/mbt/sdk/darwin-sysroot"
+            mkdir -p "$SDK_CACHE_DIR"
+            if ! compgen -G "${SDK_CACHE_DIR}/*.sdk" >/dev/null 2>&1; then
+              SDK_DL_TMP="${RUNNER_TEMP:-/tmp}/darwin-sdk"
+              rm -rf "$SDK_DL_TMP" && mkdir -p "$SDK_DL_TMP"
+              GH_TOKEN="${MX_DARWIN_SDK_TOKEN:-$GITHUB_TOKEN}" gh release download "$DARWIN_SDK_TAG" \
+                --repo "$DARWIN_SDK_REPO" \
+                --pattern "$DARWIN_SDK_ASSET" \
+                --dir "$SDK_DL_TMP"
+              case "$DARWIN_SDK_ASSET" in
+                *.tar.gz|*.tgz) tar -xzf "${SDK_DL_TMP}/${DARWIN_SDK_ASSET}" -C "$SDK_CACHE_DIR" ;;
+                *.tar.xz) tar -xJf "${SDK_DL_TMP}/${DARWIN_SDK_ASSET}" -C "$SDK_CACHE_DIR" ;;
+                *.tar) tar -xf "${SDK_DL_TMP}/${DARWIN_SDK_ASSET}" -C "$SDK_CACHE_DIR" ;;
+                *.zip) unzip -q "${SDK_DL_TMP}/${DARWIN_SDK_ASSET}" -d "$SDK_CACHE_DIR" ;;
+                *) echo "::error::Unsupported Darwin SDK archive format: ${DARWIN_SDK_ASSET}"; exit 1 ;;
+              esac
+              rm -rf "$SDK_DL_TMP"
+            fi
           fi
           if [ "$HAS_LINUX" = "true" ] && [ "$HAS_APPIMAGE" = "true" ]; then
             "$HOME/.local/bin/mx" sdk install appimage-runtime
@@ -507,11 +577,21 @@ jobs:
           IN_VARIANT: ${{ inputs.variant }}
           CROSS_TARGETS: ${{ needs.plan.outputs.cross_targets }}
           HAS_LINUX: ${{ needs.plan.outputs.has_linux }}
+          APPLE_ON_UBUNTU: ${{ needs.plan.outputs.apple_on_ubuntu }}
           LINUX_FORMATS: ${{ needs.plan.outputs.linux_formats }}
           WINDOWS_FORMATS: ${{ needs.plan.outputs.windows_formats }}
           ANDROID_FORMATS: ${{ needs.plan.outputs.android_formats }}
+          MACOS_FORMATS: ${{ needs.plan.outputs.macos_formats }}
           SLUG: ${{ needs.plan.outputs.slug }}
           TAG: ${{ needs.plan.outputs.tag }}
+          MX_APPLE_SIGN_IDENTITY: ${{ secrets.MX_APPLE_SIGN_IDENTITY }}
+          MX_APPLE_P12: ${{ secrets.MX_APPLE_P12 }}
+          MX_APPLE_P12_PASSWORD: ${{ secrets.MX_APPLE_P12_PASSWORD }}
+          MX_APPLE_INSTALLER_SIGN_IDENTITY: ${{ secrets.MX_APPLE_INSTALLER_SIGN_IDENTITY }}
+          MX_APPLE_MOBILEPROVISION: ${{ secrets.MX_APPLE_MOBILEPROVISION }}
+          MX_NOTARY_KEY: ${{ secrets.MX_NOTARY_KEY }}
+          MX_NOTARY_KEY_ID: ${{ secrets.MX_NOTARY_KEY_ID }}
+          MX_NOTARY_ISSUER: ${{ secrets.MX_NOTARY_ISSUER }}
           MX_GPG_KEY: ${{ secrets.MX_GPG_KEY }}
           MX_WINDOWS_CERT_PATH: ${{ secrets.MX_WINDOWS_CERT_PATH }}
           MX_WINDOWS_CERT_PASSWORD: ${{ secrets.MX_WINDOWS_CERT_PASSWORD }}
@@ -531,6 +611,9 @@ jobs:
             moon update
           fi
 
+          if [ -d "$HOME/.cache/mbt/sdk/darwin-sysroot" ]; then
+            export DARWIN_SYSROOT="$HOME/.cache/mbt/sdk/darwin-sysroot"
+          fi
           if [ -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
             export XWIN_DIR="$HOME/.cache/mbt/sdk/xwin"
           fi
@@ -559,6 +642,14 @@ jobs:
             chmod 600 "$dst"
             export "${var}=${dst}"
           }
+          notary_kid="${MX_NOTARY_KEY_ID:-notary}"
+          if [ -n "$notary_kid" ] && ! printf '%s' "$notary_kid" | grep -Eq '^[A-Za-z0-9_-]+$'; then
+            echo "::error::Invalid MX_NOTARY_KEY_ID characters"
+            exit 1
+          fi
+          materialize_secret_file MX_APPLE_P12 apple-cert.p12
+          materialize_secret_file MX_APPLE_MOBILEPROVISION ios.mobileprovision
+          materialize_secret_file MX_NOTARY_KEY "AuthKey_${notary_kid}.p8"
           materialize_secret_file MX_ANDROID_KEYSTORE android.keystore
           materialize_secret_file MX_WINDOWS_CERT_PATH windows-cert.pfx
           if [ -n "${MX_GPG_KEY:-}" ]; then
@@ -653,13 +744,53 @@ jobs:
                   cp -f "$f" release-staging/
                 done
                 ;;
+              macos-*)
+                if [ -n "${MACOS_FORMATS:-}" ]; then
+                  IFS=',' read -ra MAC_FMT_LIST <<< "$MACOS_FORMATS"
+                  for raw_fmt in "${MAC_FMT_LIST[@]}"; do
+                    fmt="$(printf '%s' "$raw_fmt" | xargs)"
+                    [ -n "$fmt" ] || continue
+                    run_mx "$target" "${args[@]}" -f "$fmt"
+                  done
+                else
+                  run_mx "$target" "${args[@]}"
+                fi
+                pkg_count=0
+                for f in "dist-ci/${target}"/*.dmg "dist-ci/${target}"/*.pkg; do
+                  cp -f "$f" release-staging/
+                  pkg_count=$((pkg_count + 1))
+                done
+                if [ "$pkg_count" -eq 0 ] || echo ",${MACOS_FORMATS}," | grep -q ",app,"; then
+                  for app in "dist-ci/${target}"/*.app; do
+                    if [ -n "${MX_NOTARY_KEY:-}" ] && [ -n "${MX_NOTARY_KEY_ID:-}" ] && [ -n "${MX_NOTARY_ISSUER:-}" ]; then
+                      mx sign "$app" --notarize
+                    fi
+                    (cd "dist-ci/${target}" && zip -ry -q "$OLDPWD/release-staging/${SLUG}-${TAG}-${target}.app.zip" "$(basename "$app")")
+                  done
+                fi
+                ;;
+              ios-*)
+                run_mx "$target" "${args[@]}"
+                for f in "dist-ci/${target}"/*.ipa; do
+                  cp -f "$f" release-staging/
+                done
+                for app in "dist-ci/${target}"/*.app; do
+                  (cd "dist-ci/${target}" && zip -ry -q "$OLDPWD/release-staging/${SLUG}-${TAG}-${target}.app.zip" "$(basename "$app")")
+                done
+                ;;
             esac
           done
+          if [ "$APPLE_ON_UBUNTU" = "true" ] && [ -n "${MX_NOTARY_KEY:-}" ] && [ -n "${MX_NOTARY_KEY_ID:-}" ] && [ -n "${MX_NOTARY_ISSUER:-}" ]; then
+            for f in release-staging/*.dmg release-staging/*.pkg; do
+              [ -f "$f" ] || continue
+              mx sign "$f" --notarize
+            done
+          fi
           ls -la release-staging
           for f in release-staging/*; do
             [ -f "$f" ] || continue
             case "$(basename "$f")" in
-              SHA256SUMS*) continue ;;
+              SHA256SUMS*|*.app.zip) continue ;;
             esac
             set +e
             inspect_out="$(mx inspect --json "$f" 2>&1)"

@@ -1367,6 +1367,7 @@ pub async fn execute_build(
         )
       }
       extra_env["OBJC2_TARGET"] = "macos"
+      extra_env["OBJC2_SDKROOT"] = sdk
       (cc, discover_apple_ar(cc), sdk, "")
     }
     IosArm64 => {
@@ -1379,6 +1380,7 @@ pub async fn execute_build(
         )
       }
       extra_env["OBJC2_TARGET"] = "ios"
+      extra_env["OBJC2_SDKROOT"] = sdk
       let ios_shims = ensure_ios_shims_dir()
       (cc, discover_apple_ar(cc), sdk, ios_shims)
     }
@@ -1392,6 +1394,7 @@ pub async fn execute_build(
         )
       }
       extra_env["OBJC2_TARGET"] = "ios-sim"
+      extra_env["OBJC2_SDKROOT"] = sdk
       let ios_shims = ensure_ios_shims_dir()
       (cc, discover_apple_ar(cc), sdk, ios_shims)
     }
