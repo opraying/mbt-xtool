@@ -75,12 +75,15 @@ jobs:
     uses: opraying/mbt-xtool/.github/workflows/release-app.yml@main
     with:
       tag: ${{ needs.changeset.outputs.tag }}
-      targets: web,macos-arm64
-      macos_format: dmg
-      deploy_pages: true
-      create_release: true
+      targets: auto
+      accept_ms_license: true
     secrets: inherit
 ```
+
+**Defaults (`mx.toml` as SSOT)**:
+- `targets: auto` infers targets from `[entry]` in `mx.toml` (`web`, `macos-arm64`, `linux-x86_64`, `windows-<arch>`, `android-arm64` / `android-universal`).
+- Empty `macos_format` / `linux_format` / `windows_format` / `android_format` defer directly to `formats = [...]` in `mx.toml`.
+- Re-running with a subset of `targets` (e.g. `targets: windows-x86_64`) incrementally merges `SHA256SUMS-<tag>.txt` and preserves previously uploaded platform artifacts and the GitHub Pages preview link.
 
 **Flow**:
 - Merging feature PRs with `.changeset/*.md` opens/updates a **`Version Packages` Release PR** (`mx.toml`, `moon.mod`, `CHANGELOG.md`).

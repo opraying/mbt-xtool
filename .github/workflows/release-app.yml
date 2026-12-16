@@ -29,30 +29,30 @@ on:
         type: string
         default: ""
       targets:
-        description: "Comma-separated mx targets (e.g. web,macos-arm64,linux-x86_64,windows-x86_64,android-arm64)"
+        description: "Target list or 'auto' to infer from mx.toml [entry] (e.g. auto, web, macos-arm64,linux-x86_64,windows-x86_64)"
         required: false
         type: string
-        default: "web,macos-arm64"
+        default: "auto"
       macos_format:
-        description: "macOS pack format(s): dmg | pkg | app"
+        description: "Optional macOS format override (empty = use mx.toml [apple.macos].formats)"
         required: false
         type: string
-        default: "dmg"
+        default: ""
       linux_format:
-        description: "Linux pack format(s): tar.gz,deb | rpm | appimage"
+        description: "Optional Linux format override (empty = use mx.toml [linux].formats)"
         required: false
         type: string
-        default: "tar.gz,deb"
+        default: ""
       windows_format:
-        description: "Windows pack format(s): zip | msix"
+        description: "Optional Windows format override (empty = use mx.toml [windows].formats)"
         required: false
         type: string
-        default: "zip"
+        default: ""
       android_format:
-        description: "Android pack format(s): apk | aab"
+        description: "Optional Android format override (empty = use mx.toml [android].formats)"
         required: false
         type: string
-        default: "apk"
+        default: ""
       mx_version:
         description: "mx CLI release tag from opraying/mbt-xtool (e.g. v0.6.4 or latest)"
         required: false
@@ -164,7 +164,12 @@ jobs:
       has_windows: ${{ steps.resolve.outputs.has_windows }}
       has_android: ${{ steps.resolve.outputs.has_android }}
       has_apple: ${{ steps.resolve.outputs.has_apple }}
+      has_appimage: ${{ steps.resolve.outputs.has_appimage }}
+      winappsdk_version: ${{ steps.resolve.outputs.winappsdk_version }}
+      winappsdk_arch: ${{ steps.resolve.outputs.winappsdk_arch }}
+      linux_formats: ${{ steps.resolve.outputs.linux_formats }}
       cross_targets: ${{ steps.resolve.outputs.cross_targets }}
+      windows_targets: ${{ steps.resolve.outputs.windows_targets }}
       apple_targets: ${{ steps.resolve.outputs.apple_targets }}
     steps:
       - uses: actions/checkout@v4
@@ -179,6 +184,7 @@ jobs:
           IN_PROJECT_DIR: ${{ inputs.project_dir }}
           IN_MANIFEST: ${{ inputs.manifest }}
           IN_TARGETS: ${{ inputs.targets }}
+          IN_LINUX_FORMAT: ${{ inputs.linux_format }}
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
@@ -193,25 +199,40 @@ jobs:
               throw new Error(`mx.toml not found at ${manifestPath}`);
             }
             const raw = fs.readFileSync(manifestPath, "utf8");
-            let inApp = false;
-            let version = "";
-            let slug = "";
-            let appName = "";
+
+            const sections = {};
+            let curSec = "";
             for (const line of raw.split(/\r?\n/)) {
               const t = line.trim();
               if (!t || t.startsWith("#")) continue;
               const sec = t.match(/^\[([^\]]+)\]$/);
               if (sec) {
-                inApp = sec[1].trim() === "app";
+                curSec = sec[1].trim();
+                if (!sections[curSec]) sections[curSec] = {};
                 continue;
               }
-              if (!inApp) continue;
-              const kv = t.match(/^([A-Za-z0-9_]+)\s*=\s*"([^"]*)"/);
-              if (!kv) continue;
-              if (kv[1] === "version") version = kv[2];
-              if (kv[1] === "slug") slug = kv[2];
-              if (kv[1] === "name") appName = kv[2];
+              if (!curSec) continue;
+              const strKv = t.match(/^([A-Za-z0-9_.-]+)\s*=\s*"([^"]*)"/);
+              if (strKv) {
+                sections[curSec][strKv[1]] = strKv[2];
+                continue;
+              }
+              const arrKv = t.match(/^([A-Za-z0-9_.-]+)\s*=\s*\[(.*)\]\s*$/);
+              if (arrKv) {
+                const items = [...arrKv[2].matchAll(/"([^"]*)"/g)].map((m) => m[1]);
+                sections[curSec][arrKv[1]] = items;
+              }
             }
+
+            const appSec = sections["app"] || {};
+            const entrySec = sections["entry"] || {};
+            const linuxSec = sections["linux"] || {};
+            const winSec = sections["windows"] || {};
+            const androidSec = sections["android"] || {};
+
+            const version = appSec["version"] || "";
+            let slug = appSec["slug"] || "";
+            let appName = appSec["name"] || "";
             if (!slug) slug = (appName || "app").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
             if (!appName) appName = slug;
 
@@ -227,10 +248,29 @@ jobs:
             }
             const cleanVer = version || tag.replace(/^v/, "");
 
-            const tokens = (process.env.IN_TARGETS || "")
-              .split(",")
-              .map((s) => s.trim())
-              .filter(Boolean);
+            const winArch = (winSec["arch"] || "x86_64").trim();
+            const androidAbis = Array.isArray(androidSec["abis"]) ? androidSec["abis"] : [];
+
+            const rawTargets = (process.env.IN_TARGETS || "").trim();
+            let tokens;
+            if (!rawTargets || rawTargets.toLowerCase() === "auto") {
+              tokens = [];
+              if (entrySec["web"]) tokens.push("web");
+              if (entrySec["macos"]) tokens.push("macos-arm64");
+              if (entrySec["linux"]) tokens.push("linux-x86_64");
+              if (entrySec["windows"]) tokens.push(`windows-${winArch}`);
+              if (entrySec["android"]) {
+                tokens.push(androidAbis.length >= 2 ? "android-universal" : "android-arm64");
+              }
+              if (tokens.length === 0) {
+                throw new Error(`targets='auto' found no [entry] targets in ${manifestPath}`);
+              }
+            } else {
+              tokens = rawTargets
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean);
+            }
 
             const hasWeb = tokens.includes("web");
             const linux = tokens.filter((t) => t.startsWith("linux-"));
@@ -239,13 +279,22 @@ jobs:
             const macos = tokens.filter((t) => t.startsWith("macos-"));
             const ios = tokens.filter((t) => t.startsWith("ios-"));
 
-            const crossTargets = [...(hasWeb ? ["web"] : []), ...linux, ...windows, ...android];
+            const crossTargets = [...(hasWeb ? ["web"] : []), ...linux, ...android];
             const appleTargets = [...macos, ...ios];
-            const known = new Set([...crossTargets, ...appleTargets]);
+            const known = new Set([...crossTargets, ...windows, ...appleTargets]);
             const unknown = tokens.filter((t) => !known.has(t));
             if (unknown.length > 0) {
               throw new Error(`Unsupported target(s) in release-app.yml: ${unknown.join(", ")}`);
             }
+
+            const linuxFmtList = (process.env.IN_LINUX_FORMAT || "").trim()
+              ? process.env.IN_LINUX_FORMAT.split(",").map((s) => s.trim()).filter(Boolean)
+              : (Array.isArray(linuxSec["formats"]) ? linuxSec["formats"].map((s) => s.trim()).filter(Boolean) : []);
+            const hasAppImage = linux.length > 0 && linuxFmtList.some((s) => s.toLowerCase() === "appimage");
+
+            const winappsdkVer = (winSec["winappsdk"] || "1.8").trim();
+            const winTarget = windows[0] || `windows-${winArch}`;
+            const winappsdkArch = winTarget.includes("arm64") ? "arm64" : "x64";
 
             console.log(`tag=${tag}`);
             console.log(`version=${cleanVer}`);
@@ -257,7 +306,12 @@ jobs:
             console.log(`has_windows=${windows.length > 0}`);
             console.log(`has_android=${android.length > 0}`);
             console.log(`has_apple=${appleTargets.length > 0}`);
+            console.log(`has_appimage=${hasAppImage}`);
+            console.log(`winappsdk_version=${winappsdkVer}`);
+            console.log(`winappsdk_arch=${winappsdkArch}`);
+            console.log(`linux_formats=${linuxFmtList.join(",")}`);
             console.log(`cross_targets=${crossTargets.join(",")}`);
+            console.log(`windows_targets=${windows.join(",")}`);
             console.log(`apple_targets=${appleTargets.join(",")}`);
           EOF
 
@@ -279,18 +333,16 @@ jobs:
           restore-keys: mbt-cross-${{ runner.os }}-${{ runner.arch }}-
 
       - uses: mlugg/setup-zig@v2
-        if: needs.plan.outputs.has_linux == 'true' || needs.plan.outputs.has_windows == 'true'
+        if: needs.plan.outputs.has_linux == 'true'
         with:
           version: ${{ inputs.zig_version }}
 
-      - name: Install MoonBit, mx & cross SDKs
+      - name: Install MoonBit, mx & Linux SDKs
         shell: bash
         env:
           MX_REQ_VERSION: ${{ inputs.mx_version }}
           HAS_LINUX: ${{ needs.plan.outputs.has_linux }}
-          HAS_WINDOWS: ${{ needs.plan.outputs.has_windows }}
-          IN_LINUX_FORMAT: ${{ inputs.linux_format }}
-          ACCEPT_MS: ${{ inputs.accept_ms_license }}
+          HAS_APPIMAGE: ${{ needs.plan.outputs.has_appimage }}
         run: |
           set -euo pipefail
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
@@ -302,13 +354,14 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
           if [ "$HAS_LINUX" = "true" ]; then
-            "$HOME/.local/bin/mx" sdk install linux-stubs || true
-            if echo ",${IN_LINUX_FORMAT,,}," | grep -q ",appimage,"; then
-              "$HOME/.local/bin/mx" sdk install appimage-runtime || true
+            if ! command -v llvm-ifs >/dev/null 2>&1; then
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends llvm
             fi
-          fi
-          if [ "$HAS_WINDOWS" = "true" ] && [ "$ACCEPT_MS" = "true" ]; then
-            "$HOME/.local/bin/mx" sdk install winappsdk --accept-ms-license || true
+            "$HOME/.local/bin/mx" sdk install linux-stubs
+            if [ "$HAS_APPIMAGE" = "true" ]; then
+              "$HOME/.local/bin/mx" sdk install appimage-runtime
+            fi
           fi
 
       - name: Build & pack cross targets (${{ needs.plan.outputs.cross_targets }})
@@ -320,15 +373,11 @@ jobs:
           IN_MANIFEST: ${{ inputs.manifest }}
           IN_VARIANT: ${{ inputs.variant }}
           CROSS_TARGETS: ${{ needs.plan.outputs.cross_targets }}
-          IN_LINUX_FORMAT: ${{ inputs.linux_format }}
-          IN_WINDOWS_FORMAT: ${{ inputs.windows_format }}
+          LINUX_FORMATS: ${{ needs.plan.outputs.linux_formats }}
           IN_ANDROID_FORMAT: ${{ inputs.android_format }}
           SLUG: ${{ needs.plan.outputs.slug }}
           TAG: ${{ needs.plan.outputs.tag }}
           MX_GPG_KEY: ${{ secrets.MX_GPG_KEY }}
-          MX_WINDOWS_CERT_PATH: ${{ secrets.MX_WINDOWS_CERT_PATH }}
-          MX_WINDOWS_CERT_PASSWORD: ${{ secrets.MX_WINDOWS_CERT_PASSWORD }}
-          MX_WINDOWS_SIGN_COMMAND: ${{ secrets.MX_WINDOWS_SIGN_COMMAND }}
           MX_ANDROID_KEYSTORE: ${{ secrets.MX_ANDROID_KEYSTORE }}
           MX_ANDROID_KEYSTORE_PASS: ${{ secrets.MX_ANDROID_KEYSTORE_PASS }}
           MX_ANDROID_KEY_ALIAS: ${{ secrets.MX_ANDROID_KEY_ALIAS }}
@@ -352,15 +401,14 @@ jobs:
             moon update
           fi
 
+          MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
           mkdir -p release-staging
           shopt -s nullglob
           IFS=',' read -ra TARGET_LIST <<< "$CROSS_TARGETS"
           for raw in "${TARGET_LIST[@]}"; do
             target="$(printf '%s' "$raw" | xargs)"
             [ -n "$target" ] || continue
-            args=(pack -t "$target" --release -C "$IN_PROJECT_DIR" -o dist-ci)
-            MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
-            args+=(-m "$MANIFEST_PATH")
+            args=(pack -t "$target" --release -C "$IN_PROJECT_DIR" -m "$MANIFEST_PATH" -o dist-ci)
             if [ -n "$IN_VARIANT" ]; then args+=(--variant "$IN_VARIANT"); fi
 
             case "$target" in
@@ -373,21 +421,22 @@ jobs:
                 tar -C pages-site -czf "release-staging/${SLUG}-${TAG}-web.tar.gz" .
                 ;;
               linux-*)
-                args+=(-f "$IN_LINUX_FORMAT")
-                mx "${args[@]}"
+                if [ -n "${LINUX_FORMATS:-}" ]; then
+                  IFS=',' read -ra LINUX_FMT_LIST <<< "$LINUX_FORMATS"
+                  for raw_fmt in "${LINUX_FMT_LIST[@]}"; do
+                    fmt="$(printf '%s' "$raw_fmt" | xargs)"
+                    [ -n "$fmt" ] || continue
+                    mx "${args[@]}" -f "$fmt"
+                  done
+                else
+                  mx "${args[@]}"
+                fi
                 for f in "dist-ci/${target}"/*.deb "dist-ci/${target}"/*.rpm "dist-ci/${target}"/*.tar.gz "dist-ci/${target}"/*.AppImage "dist-ci/${target}"/*.asc; do
                   cp -f "$f" release-staging/
                 done
                 ;;
-              windows-*)
-                args+=(-f "$IN_WINDOWS_FORMAT")
-                mx "${args[@]}"
-                for f in "dist-ci/${target}"/*.zip "dist-ci/${target}"/*.msix; do
-                  cp -f "$f" release-staging/
-                done
-                ;;
               android-*)
-                args+=(-f "$IN_ANDROID_FORMAT")
+                if [ -n "$IN_ANDROID_FORMAT" ]; then args+=(-f "$IN_ANDROID_FORMAT"); fi
                 mx "${args[@]}"
                 for f in "dist-ci/${target}"/*.apk "dist-ci/${target}"/*.aab; do
                   cp -f "$f" release-staging/
@@ -494,26 +543,26 @@ jobs:
             moon update
           fi
 
+          MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
           mkdir -p release-staging
           shopt -s nullglob
           IFS=',' read -ra TARGET_LIST <<< "$APPLE_TARGETS"
           for raw in "${TARGET_LIST[@]}"; do
             target="$(printf '%s' "$raw" | xargs)"
             [ -n "$target" ] || continue
-            args=(pack -t "$target" --release -C "$IN_PROJECT_DIR" -o dist-ci)
-            MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
-            args+=(-m "$MANIFEST_PATH")
+            args=(pack -t "$target" --release -C "$IN_PROJECT_DIR" -m "$MANIFEST_PATH" -o dist-ci)
             if [ -n "$IN_VARIANT" ]; then args+=(--variant "$IN_VARIANT"); fi
 
             case "$target" in
               macos-*)
-                args+=(-f "$IN_MACOS_FORMAT")
+                if [ -n "$IN_MACOS_FORMAT" ]; then args+=(-f "$IN_MACOS_FORMAT"); fi
                 mx "${args[@]}"
                 out_dir="dist-ci/${target}"
-                for f in "$out_dir"/*.dmg "$out_dir"/*.pkg; do
+                pkg_files=("$out_dir"/*.dmg "$out_dir"/*.pkg)
+                for f in "${pkg_files[@]}"; do
                   cp -f "$f" release-staging/
                 done
-                if echo ",$IN_MACOS_FORMAT," | grep -q ",app,"; then
+                if [ ${#pkg_files[@]} -eq 0 ] || echo ",$IN_MACOS_FORMAT," | grep -q ",app,"; then
                   for app in "$out_dir"/*.app; do
                     ditto -c -k --sequesterRsrc --keepParent "$app" "release-staging/${SLUG}-${TAG}-${target}.app.zip"
                   done
@@ -539,8 +588,113 @@ jobs:
           path: release-staging/*
           if-no-files-found: error
 
+  pack-windows:
+    needs: plan
+    if: needs.plan.outputs.has_windows == 'true' && inputs.create_release
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.moon/registry
+            ~/.cache/mbt
+          key: mbt-win-${{ runner.arch }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+          restore-keys: mbt-win-${{ runner.arch }}-
+
+      - uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install MoonBit, mx & WinAppSDK
+        shell: pwsh
+        env:
+          MX_REQ_VERSION: ${{ inputs.mx_version }}
+          WINAPPSDK_VER: ${{ needs.plan.outputs.winappsdk_version }}
+          WINAPPSDK_ARCH: ${{ needs.plan.outputs.winappsdk_arch }}
+          ACCEPT_MS: ${{ inputs.accept_ms_license }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
+          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
+          $MoonBin = Join-Path $env:USERPROFILE ".moon\bin"
+          "$MoonBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          $LocalBin = Join-Path $env:USERPROFILE ".local\bin"
+          $env:MX_INSTALL_DIR = $LocalBin
+          if ($env:MX_REQ_VERSION -ne "latest" -and $env:MX_REQ_VERSION) {
+            $env:MX_VERSION = $env:MX_REQ_VERSION
+          }
+          $tmp = Join-Path $env:RUNNER_TEMP "install-mx.ps1"
+          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.ps1" -OutFile $tmp
+          & $tmp
+          "$LocalBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+          if ($env:ACCEPT_MS -eq "true") {
+            & (Join-Path $LocalBin "mx.exe") sdk install winappsdk --version $env:WINAPPSDK_VER --arch $env:WINAPPSDK_ARCH --accept-ms-license
+            if ($LASTEXITCODE -ne 0) { throw "mx sdk install winappsdk failed" }
+          }
+
+      - name: Build & pack Windows targets (${{ needs.plan.outputs.windows_targets }})
+        shell: pwsh
+        env:
+          MOON_WORK: off
+          MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
+          IN_PROJECT_DIR: ${{ inputs.project_dir }}
+          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_VARIANT: ${{ inputs.variant }}
+          WINDOWS_TARGETS: ${{ needs.plan.outputs.windows_targets }}
+          IN_WINDOWS_FORMAT: ${{ inputs.windows_format }}
+          MX_WINDOWS_CERT_PATH: ${{ secrets.MX_WINDOWS_CERT_PATH }}
+          MX_WINDOWS_CERT_PASSWORD: ${{ secrets.MX_WINDOWS_CERT_PASSWORD }}
+          MX_WINDOWS_SIGN_COMMAND: ${{ secrets.MX_WINDOWS_SIGN_COMMAND }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          Remove-Item Env:MOON_REGISTRY_API, Env:MOONCAKES_REGISTRY -ErrorAction SilentlyContinue
+          $regUrl = if ($env:MOON_REGISTRY_URL) { $env:MOON_REGISTRY_URL.Trim().TrimEnd('/') } else { "" }
+          if ($regUrl) {
+            $moonDir = Join-Path $env:USERPROFILE ".moon"
+            New-Item -ItemType Directory -Force -Path $moonDir | Out-Null
+            $idxDir = Join-Path $moonDir "registry\index"
+            if (Test-Path $idxDir) { Remove-Item -Recurse -Force $idxDir }
+            $cfg = @{
+              api = $regUrl
+              download = $regUrl
+              index = "$regUrl/git/index"
+              symbols = "$regUrl/symbols.zip"
+            } | ConvertTo-Json
+            [System.IO.File]::WriteAllText((Join-Path $moonDir "config.json"), $cfg, [System.Text.UTF8Encoding]::new($false))
+            moon update
+            if ($LASTEXITCODE -ne 0) { throw "moon update failed for $regUrl" }
+          }
+
+          $manifestPath = if ($env:IN_MANIFEST) { $env:IN_MANIFEST } else { "$($env:IN_PROJECT_DIR)/mx.toml" }
+          New-Item -ItemType Directory -Force -Path "release-staging" | Out-Null
+          foreach ($raw in ($env:WINDOWS_TARGETS -split ',')) {
+            $target = $raw.Trim()
+            if (-not $target) { continue }
+            $args = @("pack", "-t", $target, "--release", "-C", $env:IN_PROJECT_DIR, "-m", $manifestPath, "-o", "dist-ci")
+            if ($env:IN_VARIANT) { $args += @("--variant", $env:IN_VARIANT) }
+            if ($env:IN_WINDOWS_FORMAT) { $args += @("-f", $env:IN_WINDOWS_FORMAT) }
+            & mx @args
+            if ($LASTEXITCODE -ne 0) { throw "mx pack failed for $target" }
+
+            $outDir = Join-Path "dist-ci" $target
+            Get-ChildItem -Path $outDir -File | Where-Object { $_.Extension -in ".zip", ".msix" } | ForEach-Object {
+              Copy-Item -Force $_.FullName "release-staging/"
+            }
+          }
+          Get-ChildItem "release-staging"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: release-staging/*
+          if-no-files-found: error
+
   release:
-    needs: [plan, pack-cross, deploy-pages, pack-apple]
+    needs: [plan, pack-cross, deploy-pages, pack-apple, pack-windows]
     if: ${{ !failure() && !cancelled() && inputs.create_release }}
     runs-on: ubuntu-24.04
     outputs:
@@ -574,18 +728,47 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-files
-          cd release-files
           shopt -s nullglob
-          files=(*)
+          files=(release-files/*)
           if [ ${#files[@]} -eq 0 ]; then
             echo "::error::No release artifacts were produced"
             exit 1
           fi
-          sha256sum ./* > "SHA256SUMS-${TAG}.txt"
-          cat "SHA256SUMS-${TAG}.txt"
-          cd ..
 
-          node - <<'EOF' > release-notes.md
+          SUMS_NAME="SHA256SUMS-${TAG}.txt"
+          RELEASE_EXISTS="false"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            RELEASE_EXISTS="true"
+            gh release download "$TAG" -p "$SUMS_NAME" -O prev-sums.txt 2>/dev/null || true
+          fi
+
+          if [ -z "${PAGES_URL:-}" ]; then
+            PAGES_URL="$(gh api "repos/${GITHUB_REPOSITORY}/pages" -q .html_url 2>/dev/null || true)"
+          fi
+
+          (
+            cd release-files
+            sha256sum ./* > "../new-sums.txt"
+          )
+
+          node - <<'EOF' > "release-files/${SUMS_NAME}"
+            const fs = require("node:fs");
+            const map = new Map();
+            const ingest = (filePath) => {
+              if (!fs.existsSync(filePath)) return;
+              for (const line of fs.readFileSync(filePath, "utf8").split(/\r?\n/)) {
+                const m = line.trim().match(/^([0-9a-fA-F]{64})\s+\*?\.?\/?(.+)$/);
+                if (m) map.set(m[2].trim(), `${m[1].toLowerCase()}  ${m[2].trim()}`);
+              }
+            };
+            ingest("prev-sums.txt");
+            ingest("new-sums.txt");
+            const sorted = [...map.keys()].sort().map((k) => map.get(k));
+            process.stdout.write(sorted.join("\n") + (sorted.length ? "\n" : ""));
+          EOF
+          cat "release-files/${SUMS_NAME}"
+
+          PAGES_URL="$PAGES_URL" node - <<'EOF' > release-notes.md
             const fs = require("node:fs");
             const path = require("node:path");
 
@@ -634,10 +817,14 @@ jobs:
               parts.push(`${appName} ${tag} multi-platform release.`, "");
             }
 
-            const assetList = fs.readdirSync("release-files").sort();
+            const sumsPath = path.join("release-files", `SHA256SUMS-${tag}.txt`);
+            const assetNames = [];
+            for (const line of fs.readFileSync(sumsPath, "utf8").split(/\r?\n/)) {
+              const m = line.trim().match(/^[0-9a-f]{64}\s+(.+)$/);
+              if (m) assetNames.push(m[1]);
+            }
             parts.push("### Checksums & Artifacts", "");
-            for (const f of assetList) {
-              if (f.startsWith("SHA256SUMS-")) continue;
+            for (const f of assetNames) {
               parts.push(`- \`${f}\``);
             }
             parts.push("", `Verify integrity with \`SHA256SUMS-${tag}.txt\`.`);
@@ -648,7 +835,7 @@ jobs:
           if [ "$IS_PRERELEASE" = "true" ]; then extra_flags+=(--prerelease); fi
           if [ "$IS_DRAFT" = "true" ]; then extra_flags+=(--draft); fi
 
-          if gh release view "$TAG" >/dev/null 2>&1; then
+          if [ "$RELEASE_EXISTS" = "true" ]; then
             gh release edit "$TAG" --title "${APP_NAME} ${TAG}" --notes-file release-notes.md "${extra_flags[@]}"
             gh release upload "$TAG" release-files/* --clobber
           else
