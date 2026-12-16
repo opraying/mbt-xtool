@@ -25,7 +25,7 @@ plan (ubuntu-24.04)
   - Leaving `*_format` empty defers directly to `formats = [...]` in `mx.toml`.
   - Incremental target re-runs (e.g., dispatching `targets: windows-x86_64`) merge updated hashes into the existing `SHA256SUMS-<tag>.txt` and preserve previously uploaded assets and Pages URLs.
 - **Post-pack quality gate & Apple notarization**:
-  - Packed cross-platform artifacts (and Apple `.app` bundles before `.app.zip` archiving) run through `mx inspect --json` (checking PE `RT_MANIFEST` WinRT DLL completeness, bundle metadata, etc.). Unsigned open-source `.aab` warnings are downgraded to `::warning::` when `MX_ANDROID_KEYSTORE` is unset, while structural errors fail the job immediately.
+  - Packed cross-platform artifacts (`.zip`, `.msix`, `.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `.apk`, `.aab`) and Apple outputs (`.app` before `.app.zip` archiving, `.dmg`, `.pkg`, `.ipa`) run through `mx inspect --json` in memory with zero temp extraction (checking PE `RT_MANIFEST` WinRT DLL completeness, XAR/UDIF metadata, bundle binaries, etc.). Unsigned open-source `.aab` warnings are downgraded to `::warning::` when `MX_ANDROID_KEYSTORE` is unset, while structural errors fail the job immediately.
   - When `MX_NOTARY_KEY`, `MX_NOTARY_KEY_ID`, and `MX_NOTARY_ISSUER` are set, `pack-apple` automatically invokes `mx sign <artifact> --notarize` on produced macOS `.dmg`, `.pkg`, and `.app` bundles (before `.app.zip` archiving so the stapled ticket stays inside); when `MX_APPLE_INSTALLER_SIGN_IDENTITY` + `MX_APPLE_P12` are set, an ephemeral macOS keychain is created and deleted on exit.
 
 ---
@@ -127,11 +127,14 @@ jobs:
   release:
     uses: opraying/mbt-xtool/.github/workflows/release-app.yml@main
     with:
-      project_dir: examples/notebook
+      project_dir: "."
+      manifest: examples/notebook/mx.toml
       targets: web,macos-universal,linux-x86_64,windows-x86_64,android-arm64
       accept_ms_license: true
     secrets: inherit
 ```
+
+> **Monorepo tip**: If `[entry]` paths inside `examples/notebook/mx.toml` are written relative to the repository root (e.g. `macos = "examples/notebook/macos"`), keep `project_dir: "."` and pass `manifest: examples/notebook/mx.toml`. Only set `project_dir` to a subdirectory when `[entry]` paths inside that `mx.toml` are relative to that subdirectory.
 
 ---
 

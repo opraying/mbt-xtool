@@ -61,7 +61,7 @@
 | **`macos-universal`** | **🟡 Code-Ready** (双架构并行编译) | **❌ OS-Only** (`lipo` / `ditto` / `hdiutil` / `productbuild` 仅 macOS) | **🟡 Code-Ready** (`apple-codesign`) | **❌ OS-Only** | macOS 宿主机 | 需在 macOS 宿主机合并 Fat Mach-O 与公证。 |
 | **`ios-arm64` / `ios-sim-arm64`** | **🟡 Code-Ready** (`clang` + `llvm-ar` + `-fuse-ld=lld` + `iPhoneOS*.sdk`) | **🟡 Code-Ready** (`.app`, `.ipa` 保留 symlink 与 `0755`) | **✅ Verified** (纯 Rust `apple-codesign` P12/PEM/ad-hoc) | **❌ OS-Only** (`simctl`/`devicectl` 仅 macOS) | `clang`/`lld`/`llvm-ar` + `iPhoneOS*.sdk` | `Pack` 与 `Sign` 脱离 `/usr/bin/codesign`，待配齐 Linux 上外置 Apple `.sdk` 实测编译。 |
 | **`android-arm64` / `android-x86_64`** | **🟡 Code-Ready** (`linux-x86_64`/`linux-arm64` NDK) | **🟡 Code-Ready** (16KB `.apk`, 16KB `.aab`) | **🟡 Code-Ready** (`apksigner` / `jarsigner` + `MX_ANDROID_KEYSTORE`) | **🟡 Code-Ready** (`adb install -r` + `monkey`) | Linux Android NDK + Build-Tools + JDK | 全流程共享代码，待 Linux Android SDK runner 补充实测。 |
-| **`windows-x86_64` / `windows-arm64`** | **🟡 Code-Ready** (`zig` `windows-gnu` 或 `xwin` + `clang`/`lld-link`) | **🟡 Code-Ready** (`.zip`, `.msix` + WinUI 3) | **🟡 Code-Ready** (`osslsigncode` `0600` 密码文件 / `MX_WINDOWS_SIGN_COMMAND` HSM) | **❌ OS-Only** | `zig` 或 `xwin` + `llvm` | 与 macOS 同源纯 Rust 打包与 `.rsrc` 嵌入。 |
+| **`windows-x86_64` / `windows-arm64`** | **✅ Verified**（`windows-x86_64` 已在 Ubuntu 24.04 + `xwin` + `clang-19`/`lld-link` 实测；自动执行纯 MoonBit `normalize_xwin_sysroot` 与 `-idirafter`） | **✅ Verified** (`.zip` 自包含 WinUI 3 已在真实 Windows 11 宿主冷启动出窗；`.msix` 与 Linux 共享纯 Rust 打包逻辑) | **🟡 Code-Ready** (`osslsigncode` `0600` 密码文件 / `MX_WINDOWS_SIGN_COMMAND` HSM) | **❌ OS-Only** | `zig` 或 `xwin` + `llvm` (`clang-19`+) | 与 macOS 同源纯 Rust 打包与 `.rsrc` 嵌入；WinAppSDK DLL 按 `AppxManifest.xml` `<Path>` 大小写无关匹配并嵌入 `RT_MANIFEST`。 |
 | **`web`** | **✅ Verified** (`moon build --target js`) | **✅ Verified** (`index.html` 等完整产出) | N/A | **⚠️ Partial** | `moon` | 已在 Linux Docker 中实测 `pack -t web --release` 通过。 |
 
 ---
@@ -71,7 +71,7 @@
 | 目标环境 | Build（编译/链接） | Pack（产出格式） | Sign（代码签名） | Run / Deploy（运行/部署） | 外部依赖 / SDK 要求 | 综合状态与备注 |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
 | **`windows-x86_64` / `windows-arm64`** | **✅ Verified**（同架构 MSVC `cl.exe`+`lib.exe`；跨架构需 `zig.exe` 或 `xwin`+`clang`） | **✅ Verified** (`.zip`, `.msix` 64 KiB Deflate + WinUI 3) | **✅ Verified** (`mx sign --win`：`signtool.exe` 10.0.26100 + DigiCert RFC 3161 TSA 已在 Win11 实签通过；支持 `MX_WINDOWS_CERT_SHA1` 证书存储 / `.pfx` / HSM) | **✅ Verified** (`run -t windows-*` 直接启动 `.exe` 或自动解压 `.zip` 启动并继承退出码) | VS 2022 MSVC（同架构）或 `zig.exe`/`xwin` | Windows 11 实测 `new` → `build` → `pack -f zip\|msix` → `run` → Authenticode 实签全链路通过；支持 Win11/Win10 WinUI 3 自包含与 Bootstrap。 |
-| **`linux-x86_64` / `linux-arm64`** | **🟡 Code-Ready** (`zig.exe cc -target *-linux-gnu.{min_glibc}`) | **✅ Verified** (`.deb`/`.rpm`/`.tar.gz`/`.AppImage`, 实测 `inject --target linux --embed-trailer`) | **🟡 Code-Ready** (`mx sign --gpg` 若安装 Gpg4win) | **❌ OS-Only** | `zig.exe`（打包与 `inject` 零外部依赖） | 纯 Rust `.tar.gz`/`.deb`/`.rpm` 与 `HOLTHBC1` 尾块注入已在 Windows 11 实测通过。 |
+| **`linux-x86_64` / `linux-arm64`** | **✅ Verified**（Win11 `zig.exe cc` 交叉编译 `linux-x86_64` 已在 Ubuntu 24.04 Docker 实测通过；`mbt-linux` stub 路径支持 `/` 归一与空格引号） | **✅ Verified** (`.deb`/`.rpm`/`.tar.gz`/`.AppImage`, 实测 Win11 产 `.deb`/`.tar.gz`/`.rpm`/`.AppImage` 并在 Docker 完成 `rpm` 与 `--appimage-extract` 验证) | **🟡 Code-Ready** (`mx sign --gpg` 若安装 Gpg4win) | **❌ OS-Only** | `zig.exe`（打包与 `inject` 零外部依赖） | 纯 Rust `.tar.gz`/`.deb`/`.rpm`/`.AppImage` 与 `HOLTHBC1` 尾块注入已在 Windows 11 实测通过。 |
 | **`android-arm64` / `android-x86_64`** | **🟡 Code-Ready** (`windows-x86_64` NDK `*-clang.cmd` + `llvm-ar.exe`) | **🟡 Code-Ready** (`.apk`, `.aab`; 自动探测 `aapt2.exe`/`apksigner.bat`) | **🟡 Code-Ready** (`apksigner.bat` / `jarsigner.exe` + `MX_ANDROID_KEYSTORE`) | **🟡 Code-Ready** (`adb.exe install -r` + `monkey`) | Windows Android NDK + Build-Tools + JDK | 已兼容 `.cmd`/`.exe` 及盘符冒号路径，待 Windows Android SDK 节点实测。 |
 | **`macos-arm64` / `macos-x86_64` / `ios-*`** | **🟡 Code-Ready** (`clang.exe`/`llvm-ar.exe`/`lld` + `-platform_version` + `DARWIN_SYSROOT`) | **✅ Verified** (`inject --target macos` 已在 Win11 实测输出 `.app`；`xip_extract` 非 Unix 自动二次软链实体化) | **✅ Verified** (纯 Rust `apple-codesign`；已在 Win11 实测签出 `WinSignedMac.app`) | **❌ OS-Only** | `llvm` + 用户自备 Apple `.sdk` | `macos-universal` / `.dmg` / `.pkg` / 公证仅限 macOS 宿主机。 |
 | **`web`** | **✅ Verified** (`moon.exe build --target js`) | **✅ Verified** (`index.html` 等完整产出) | N/A | **⚠️ Partial** | `moon.exe` | 已在 Windows 11 实测 `pack -t web --release` 通过。 |
@@ -102,7 +102,7 @@
 | XML 1.0 / Apple XML+Binary `bplist00` / `.mobileprovision` CMS / Android `AXML`+`resources.arsc` / `.desktop` / `BundleConfig.pb` | **纯 MoonBit** | 否（零外部依赖） | Apache-2.0 |
 | Apple Mach-O / `.app` 代码签名与 `LC_BUILD_VERSION` 校验 | **纯 Rust (`apple-codesign`)** | 仅 Keychain 证书签名使用 macOS `/usr/bin/codesign` | MPL-2.0 (`apple-codesign`) / Apache-2.0 |
 | `Xcode.xip` (`XAR -> PBZX -> CPIO`) 流式精简提取 | **纯 Rust (`xtool_core`)** | 需用户自备苹果 `Xcode.xip`（不分发专有 SDK） | Apache-2.0 |
-| Windows MSVC/WinSDK 拉取 (`mx sdk install windows`) | **委托 `xwin` CLI** (`XWIN_BIN` 或 `PATH`) | 需安装 `xwin` 并明确传 `--accept-ms-license` | MIT / Apache-2.0 |
+| Windows MSVC/WinSDK 拉取 (`mx sdk install windows`) | **委托 `xwin` CLI** (`XWIN_BIN` 或 `PATH`) + **纯 MoonBit 归一化** (`CoreFfi.normalize_xwin_sysroot`) | 需安装 `xwin` 并明确传 `--accept-ms-license` | MIT / Apache-2.0 |
 | Windows App SDK 运行时拉取与 PE `RT_MANIFEST` 嵌入 | **纯 Rust (`xtool_core`)** | 需访问 NuGet（或传 `--source` 本地 MSIX/Nupkg）并明确传 `--accept-ms-license` | Microsoft Windows App SDK License |
 | Linux ELF 极简桩库生成 (`mx sdk install linux-stubs`) | `llvm-ifs` | 是（LLVM `llvm-ifs`） | Apache-2.0 with LLVM-exception |
 | Android 资源编译与 APK/AAB 签名 | `aapt2`, (`d8`), `apksigner`, `android.jar`, `keytool`, `jarsigner` | 是（Android SDK + JDK） | Apache-2.0 |
@@ -116,19 +116,19 @@
 
 1. **macOS (`arm64`) 宿主机与跨平台验证**：
    - Rust `xtool_core` 单测：**20/20** 通过（含 `zip` 16KB 对齐 + symlink `0o120777`、`pe_manifest` `.rsrc` 树合并 / PE32 / Authenticode 清理、`winappsdk` HTTP Range HEAD 405 降级与 CRC-32 / EOCD 校验、`msix` 64 KiB Deflate、`xip_extract` 软链实体化、`apple_sign` `arches` 切片解析）。
-   - MoonBit 套件：`MOON_WORK=off moon check --deny-warn --target native`（0 警告）、`moon test --target native`（**111/111** 通过）、`package-audit` 通过、`api-diff` 零破坏性变更；stripped `mx` 二进制 **15 MB**；`mx doctor` 并行探测耗时从 `1970ms` 优化至 `~292ms`（6.7×）。
-   - **Round-1 & Round-2 外部 Gemini App 对抗性审计**：完成两轮全仓代码审计并全部闭环修复（架构评分 `8.7 → 9.0/10`，生产就绪度 `7.1 → 8.1+ → 0.6.2/0.6.3` 加固）。
-   - **macOS `.app`/`.dmg`/`.pkg` 与 `macos-universal` 实测**：通过 `codesign --verify --strict`、`hdiutil verify`、`xar -tf`、`lipo` 合并与 `.framework` 软链保留回归测试。
+   - MoonBit 套件：`MOON_WORK=off moon check --deny-warn --target native`（0 警告）、`moon test --target native`（**128/128** 通过）、`package-audit` 通过、`api-diff` 零破坏性变更；`mx inspect` 内存级覆盖全部 12 种产物格式（`.app`/`.dmg`/`.pkg`/`.ipa`/`.apk`/`.aab`/`.deb`/`.rpm`/`.AppImage`/`.tar.gz`/`.zip`/`.msix`，零 `/tmp` 解压）并经 `geminidock` 两轮只读审计清零 `P0/P1`；`mx doctor` 并行探测耗时从 `1970ms` 优化至 `~292ms`（6.7×）。
+   - **Round-1 & Round-2 外部 Gemini App 对抗性审计**：完成两轮全仓代码审计并全部闭环修复（架构评分 `8.7 → 9.0/10`，生产就绪度 `7.1 → 8.1+ → 0.6.5+` 加固）。
+   - **macOS `.app`/`.dmg`/`.pkg`/`.ipa` 与 `macos-universal` 实测**：通过 `codesign --verify --strict`、`hdiutil verify`、`xar -tf`、`lipo` 合并、`.framework` 软链保留回归测试，以及真实 `.dmg` UDIF `koly` 与 `.ipa`/`.pkg` `mx inspect --json` 校验。
    - **WinUI 3 自包含（Win11 + 干净 Win10 VM）与 Framework/Bootstrap 实测**：通过 `mx sdk install winappsdk --version 1.8 --arch x64 --accept-ms-license` 单架构 Range 拉取 `Microsoft.WindowsAppSDK.Runtime`（`24` DLL / `946` 类 + `resources.pri` + `Bootstrap.dll`），交叉产出 `self-contained` (`ui`, `~21 MB` zip) 与 `framework` `.msix`，在 Windows 11 与干净 Windows 10（build 19044，无运行时/无 VC++）均实测正常启动。
    - **iOS Simulator & Android 15 Emulator 端到端实跑**：
      - iOS Simulator（`ios-sim-arm64`）安装冷启动运行通过。
      - Android 15（`android-35`, `arm64-v8a`）模拟器：`mx devices --json` 识别 `emulator-5554`；`mx pack -t android-arm64 --release` 产出 16KB 对齐 `.apk`（`zipalign -c -P 16 4`、`apksigner verify` 通过）与零 Gradle `.aab`（`BundleConfig.pb` `PAGE_ALIGNMENT_16K`、`jarsigner -verify`、`mx inspect` 通过）；`mx run -t android-arm64 --release` 自动安装并拉起应用。
    - **Linux `AppImage` Runtime 实测**：`mx sdk install appimage-runtime` 下载官方 `type2-runtime` 并校验 ELF `e_machine` 后原子落盘。
-2. **Linux (`aarch64` Docker: `mbt-linux-ci:latest`) 宿主机与目标实测**：
-   - 目标产物实跑：macOS `zig cc` 交叉产出的 `linux-arm64` `.deb` 与 `.tar.gz` 在容器内通过 `dpkg -i` 安装并执行通过。
+2. **Linux (`aarch64` & `ubuntu:24.04 x86_64`) 宿主机、CI 与目标实测**：
+   - 2-Runner GitHub Actions 流水线实跑（参见 [`docs/GITHUB_ACTIONS.md`](GITHUB_ACTIONS.md)）：`ubuntu-24.04`（`web` Pages + `linux-x86_64` `.deb`/`.tar.gz` + `windows-x86_64` `xwin` WinUI 3 `.zip`）与 `macos-15`（`macos-arm64` `.dmg`）4 端全量发布通过；产出的 `.deb` 在 `ubuntu:24.04` Docker `xvfb` 下 GTK4 真实出窗，交叉产出的 `.zip` 在真实 Windows 11 宿主验证 15 个 WinRT DLL 注入完整并正常运行无崩溃。
    - 宿主机自举与 CLI E2E：`moon check --deny-warn`、`moon test --target native`、`moon build --release`、`.deb`/`.rpm`/`.tar.gz`/`web` 打包、以及 Linux 上用纯 Rust `apple-codesign` 签出的 `LinuxSignedMac.app` 拷回 macOS 通过 `/usr/bin/codesign --verify --strict --verbose=2`。
 3. **Windows 11 (`x86_64`) 宿主机与目标实测**：
-   - 宿主机自举与 CLI E2E：VS 2022 MSVC + `xtool_core.lib`（`+crt-static`）全量构建与单测通过；`mx pack -t windows-x86_64 -f zip|msix`、`mx run -t windows-x86_64` 与 `mx sign --win`（`signtool.exe` 10.0.26100 + DigiCert RFC 3161 TSA）实签通过；`inject --target linux --embed-trailer` 与 `inject --target macos`（纯 Rust 签名 `WinSignedMac.app`）实测通过。
+   - 宿主机自举与全端交叉发布：VS 2022 MSVC + `xtool_core.lib`（`+crt-static`）全量构建与单测通过；`mx pack -t windows-x86_64 --release -f zip|msix`（`.msix` 通过 `mx inspect` 215 文件 + 15 WinRT DLL 校验，`.zip` 在交互式桌面出窗 0 崩溃）、`mx sign --win`（`signtool.exe` 10.0.26100 + DigiCert RFC 3161 TSA）、`mx pack -t web --release` 与 `mx pack -t linux-x86_64 --release`（`.deb`/`.tar.gz`/`.rpm`/`.AppImage` 全部打包通过并在 `ubuntu:24.04` Docker 通过 `rpm -qip` 与 `--appimage-extract` 验证）；`inject --target linux --embed-trailer` 与 `inject --target macos`（纯 Rust 签名 `WinSignedMac.app`）实测通过。
 
 ---
 

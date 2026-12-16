@@ -28,7 +28,7 @@ mx doctor
 mx check
 mx pack -t web,linux-x86_64,windows-x86_64 --release
 
-# 4. In-memory artifact inspection (.zip/.msix/.deb/.tar.gz/.apk/.aab/.app/PE/Mach-O/ELF)
+# 4. In-memory artifact inspection (.app/.dmg/.pkg/.ipa/.apk/.aab/.zip/.msix/.deb/.rpm/.AppImage/.tar.gz/PE/Mach-O/ELF)
 mx inspect dist/windows-x86_64/*.zip --json
 ```
 
@@ -100,7 +100,7 @@ See [`docs/GITHUB_ACTIONS.md`](docs/GITHUB_ACTIONS.md) for quick-start workflows
 
 ## Library Usage (`opraying/xtool/*`)
 
-Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly (`XtoolContext::load`, `build`, `pack`, `pack_macos_universal`, `check`, `inspect_artifact`, `generate_cap_scope`, `doctor`, `devices`, `sdks`, `sign_apple`, `notarize_apple`, `sign_windows`, `symbolize`) as well as the standalone config format packages `opraying/xtool/Xml` (W3C XML 1.0), `opraying/xtool/Plist` (XML + Apple binary `bplist00` + `.mobileprovision` CMS), `opraying/xtool/Axml` (Android binary `AndroidManifest.xml` & `resources.arsc`), and `opraying/xtool/Desktop`. Note that `inspect_artifact` inspects `.zip`, `.msix`, `.tar.gz`, `.apk`, `.aab`, `.deb`, PE (`RT_MANIFEST`), ELF, and Mach-O archives in memory without temporary disk extraction. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mx` via its `--json` CLI flags (diagnostics always write to `stderr`, keeping `stdout` clean for machine output).
+Native MoonBit tools (`mbt-workspace`, custom build drivers) can import `opraying/xtool/Xtool` directly (`XtoolContext::load`, `build`, `pack`, `pack_macos_universal`, `check`, `inspect_artifact`, `generate_cap_scope`, `doctor`, `devices`, `sdks`, `sign_apple`, `notarize_apple`, `sign_windows`, `symbolize`) as well as the standalone config format packages `opraying/xtool/Xml` (W3C XML 1.0), `opraying/xtool/Plist` (XML + Apple binary `bplist00` + `.mobileprovision` CMS), `opraying/xtool/Axml` (Android binary `AndroidManifest.xml` & `resources.arsc`), and `opraying/xtool/Desktop`. Note that `inspect_artifact` inspects `.app`, `.dmg`, `.pkg` (XAR), `.ipa`, `.apk`, `.aab`, `.zip`, `.msix`, `.deb`, `.rpm`, `.AppImage`, `.tar.gz`, PE (`RT_MANIFEST`), ELF, and Mach-O archives in memory without temporary disk extraction. JS-targeted orchestrators (such as `holt/toolchain`) can invoke `mx` via its `--json` CLI flags (diagnostics always write to `stderr`, keeping `stdout` clean for machine output).
 
 ## Development
 
