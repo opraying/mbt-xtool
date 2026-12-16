@@ -1,5 +1,5 @@
 ///|
-/// `mx.toml` v1 schema data model, strict validator, and helpers.
+/// `mx.jsonc` / `mx.toml` v1 schema data model, strict validator, and helpers.
 
 ///|
 #derive(Debug, Eq)
@@ -166,7 +166,7 @@ pub(all) struct JsSection {
 ///|
 
 ///|
-/// Build variant overrides declared under `[variant.<name>]` in `mx.toml`.
+/// Build variant overrides declared under `variant.<name>` in `mx.jsonc` (or `[variant.<name>]` in `mx.toml`).
 #derive(Debug, Eq)
 pub(all) struct VariantConfig {
   id_suffix : String
@@ -989,12 +989,26 @@ pub fn AppManifest::apply_variant(
 }
 
 ///|
-pub fn parse_manifest(toml_src : String) -> AppManifest raise ManifestError {
-  let root = parse_toml(toml_src)
+fn looks_like_jsonc(src : String) -> Bool {
+  let cleaned = match src.strip_prefix("\u{FEFF}") {
+    Some(rest) => rest.trim_start()
+    None => src.trim_start()
+  }
+  cleaned.has_prefix("{") || cleaned.has_prefix("//") || cleaned.has_prefix("/*")
+}
+
+///|
+pub fn parse_manifest(src : String) -> AppManifest raise ManifestError {
+  let root = if looks_like_jsonc(src) {
+    parse_jsonc(src)
+  } else {
+    parse_toml(src)
+  }
   check_allowed_keys("", root, [
-    "schema_version", "app", "entry", "capabilities", "apple", "android", "linux",
-    "windows", "web", "js", "variant",
+    "$schema", "schema_version", "app", "entry", "capabilities", "apple", "android",
+    "linux", "windows", "web", "js", "variant",
   ])
+  let _ = get_opt_str("", root, "$schema", "")
   let schema_version = match root.get("schema_version") {
     Some(TInt(1)) => 1
     Some(TInt(other)) =>
@@ -1140,6 +1154,88 @@ fn escape_toml_basic(s : String) -> String {
     }
   }
   sb.to_string()
+}
+
+///|
+pub fn default_manifest_jsonc(
+  name : String,
+  slug : String,
+  app_id : String,
+) -> String {
+  let esc_name = escape_toml_basic(name)
+  let esc_slug = escape_toml_basic(slug)
+  let esc_id = escape_toml_basic(app_id)
+  (
+    $|{
+    $|  "$schema": "https://raw.githubusercontent.com/opraying/mbt-xtool/main/schemas/mx.schema.json",
+    $|  "schema_version": 1,
+    $|  "app": {
+    $|    "name": "\{esc_name}",
+    $|    "slug": "\{esc_slug}",
+    $|    "id": "\{esc_id}",
+    $|    "version": "0.1.0",
+    $|    "build_number": 1,
+    $|    "publisher": "",
+    $|    "copyright": "",
+    $|    "icon": "assets/icon.png",
+    $|    "assets": ["assets"]
+    $|  },
+    $|  "entry": {
+    $|    "model": "native",
+    $|    "default": "app"
+    $|  },
+    $|  "capabilities": {
+    $|    "allow": ["network.client"],
+    $|    "reasons": {}
+    $|  },
+    $|  "apple": {
+    $|    "team_id": "",
+    $|    "signing": "adhoc",
+    $|    "prebuilt_assets_car": "",
+    $|    "macos": {
+    $|      "min_os": "14.0",
+    $|      "category": "public.app-category.utilities",
+    $|      "formats": ["app"],
+    $|      "hardened_runtime": true,
+    $|      "notarize": false
+    $|    },
+    $|    "ios": {
+    $|      "min_os": "16.0",
+    $|      "devices": ["iphone", "ipad"],
+    $|      "orientations": ["portrait", "landscape-left", "landscape-right"]
+    $|    }
+    $|  },
+    $|  "android": {
+    $|    "application_id": "\{esc_id}",
+    $|    "min_sdk": 26,
+    $|    "target_sdk": 35,
+    $|    "abis": ["arm64-v8a"],
+    $|    "page_size_16kb": true,
+    $|    "formats": ["apk"],
+    $|    "androidx_lockfile": "",
+    $|    "jni_stubs": []
+    $|  },
+    $|  "linux": {
+    $|    "min_glibc": "2.28",
+    $|    "formats": ["tar.gz", "deb"],
+    $|    "categories": ["Utility"],
+    $|    "startup_wm_class": "\{esc_slug}"
+    $|  },
+    $|  "windows": {
+    $|    "ui_backend": "win32",
+    $|    "arch": "x86_64",
+    $|    "min_os": "10.0.19041",
+    $|    "dpi_awareness": "per-monitor-v2",
+    $|    "utf8_codepage": true,
+    $|    "formats": ["exe", "zip"]
+    $|  },
+    $|  "web": {
+    $|    "formats": ["dir"],
+    $|    "coop_coep": false
+    $|  }
+    $|}
+    $|
+  )
 }
 
 ///|

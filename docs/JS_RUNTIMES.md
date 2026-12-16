@@ -13,43 +13,47 @@
 
 ---
 
-## `mx.toml` Configuration (`[entry]`, `[web]`, `[js]`)
+## `mx.jsonc` Configuration (`entry`, `web`, `js`)
 
-```toml
-[entry]
-model = "native"
-default = "app"
-web = "cmd/Web"        # optional; falls back to entry.js -> entry.default
-js = "cmd/Js"          # shared JS fallback for workerd/node/bun/hermes/tsn
-workerd = "cmd/Worker" # per-runtime entry override (supports MoonBit pkg or direct .ts/.js file)
-
-[web]
-formats = ["dir"]      # "dir" | "web" | "zip"
-coop_coep = false      # emits `_headers` & sets dev-server COOP/COEP headers
-dev_port = 4173
-html = ""              # optional; auto-discovers `<entry.web>/index.html` when omitted
-css = []               # optional extra CSS files (relative CSS in index.html is auto-discovered & hashed)
-
-[js]
-bundler = true                 # true = Rolldown + Oxc; false = Oxc optimize only
-optimize = true                # enable MoonBit-JS Oxc AST post-processing passes
-# minify = true                # omitted = auto (true in --release except tsn)
-sourcemap = false
-blit_checked = true            # preserve O(1) hoisted $oob() bounds checks in unsafe_blit
-# bigint_const_hoist = true    # omitted = auto (true for hermes)
-# mangle_internal_props = true # omitted = auto (true in --release for non-tsn runtimes)
-format = ""                    # optional override: "esm" | "cjs" | "iife" | "script"
-external = []
-hermes_bytecode = true         # compile .jsbundle -> .hbc with hermesc when available
-bun_bytecode = true            # compile Bun bundles to AOT .js.jsc bytecode when bun is available
-hermesc = ""                   # optional explicit path (also honors MX_HERMESC / HERMESC / PATH)
-hermes_bin = ""                # optional explicit path (also honors MX_HERMES / HERMES / PATH)
-workerd_compat_date = "2025-01-01"
-workerd_nodejs_compat = true
-workerd_port = 8787
-
-[js.define]
-__MX_SSR__ = "false"
+```jsonc
+{
+  "$schema": "https://raw.githubusercontent.com/opraying/mbt-xtool/main/schemas/mx.schema.json",
+  "entry": {
+    "model": "native",
+    "default": "app",
+    "web": "cmd/Web",        // optional; falls back to entry.js -> entry.default
+    "js": "cmd/Js",          // shared JS fallback for workerd/node/bun/hermes/tsn
+    "workerd": "cmd/Worker"  // per-runtime entry override (MoonBit pkg or direct .ts/.js file)
+  },
+  "web": {
+    "formats": ["dir"],      // "dir" | "web" | "zip"
+    "coop_coep": false,      // emits `_headers` & sets dev-server COOP/COEP headers
+    "dev_port": 4173,
+    "html": "",              // optional; auto-discovers `<entry.web>/index.html` when omitted
+    "css": []                // optional extra CSS files (relative CSS in index.html is auto-discovered & hashed)
+  },
+  "js": {
+    "bundler": true,                  // true = Rolldown + Oxc; false = Oxc optimize only
+    "optimize": true,                 // enable MoonBit-JS Oxc AST post-processing passes
+    // "minify": true,                // omitted = auto (true in --release except tsn)
+    "sourcemap": false,
+    "blit_checked": true,             // preserve O(1) hoisted $oob() bounds checks in unsafe_blit
+    // "bigint_const_hoist": true,    // omitted = auto (true for hermes)
+    // "mangle_internal_props": true, // omitted = auto (true in --release for non-tsn runtimes)
+    "format": "",                     // optional override: "esm" | "cjs" | "iife" | "script"
+    "external": [],
+    "hermes_bytecode": true,          // compile .jsbundle -> .hbc with hermesc when available
+    "bun_bytecode": true,             // compile Bun bundles to AOT .js.jsc bytecode when bun is available
+    "hermesc": "",                    // optional explicit path (also honors MX_HERMESC / HERMESC / PATH)
+    "hermes_bin": "",                 // optional explicit path (also honors MX_HERMES / HERMES / PATH)
+    "workerd_compat_date": "2025-01-01",
+    "workerd_nodejs_compat": true,
+    "workerd_port": 8787,
+    "define": {
+      "__MX_SSR__": "false"
+    }
+  }
+}
 ```
 
 ---

@@ -661,3 +661,126 @@ test "parses [js] section and per-runtime JS entries with fallback chain" {
   assert_eq(m.js.workerd_compat_date, "2026-01-01")
   assert_eq(m.js.workerd_port, 9000)
 }
+
+///|
+test "parse_manifest handles mx.jsonc with $schema, comments, trailing commas, nested plists, and variants" {
+  let jsonc =
+    #|// Leading comment about mx.jsonc
+    #|{
+    #|  "$schema": "https://raw.githubusercontent.com/opraying/mbt-xtool/main/schemas/mx.schema.json",
+    #|  "schema_version": 1,
+    #|  /* block comment with // and "quotes" inside */
+    #|  "app": {
+    #|    "name": "Studio Demo",
+    #|    "slug": "studio-demo",
+    #|    "id": "com.opraying.studiodemo",
+    #|    "copyright": "Copyright // 2026 /* Demo */",
+    #|    "version": "0.3.6",
+    #|    "build_number": 5,
+    #|    "channel": "direct",
+    #|  },
+    #|  "entry": {
+    #|    "model": "native",
+    #|    "macos": "cmd/Macos",
+    #|    "windows": "cmd/Windows",
+    #|    "web": "cmd/Web",
+    #|  },
+    #|  "capabilities": {
+    #|    "allow": ["network.client",],
+    #|    "reasons": {
+    #|      "network.client": "Fetch API data /* not a comment */",
+    #|    },
+    #|  },
+    #|  "apple": {
+    #|    "signing": "adhoc",
+    #|    "ios": {
+    #|      "min_os": "17.0",
+    #|      "orientations": ["portrait", "landscape-left"],
+    #|      "info_plist": {
+    #|        "UIStatusBarHidden": true,
+    #|        "NSAppTransportSecurity": {
+    #|          "NSAllowsArbitraryLoads": true,
+    #|        },
+    #|      },
+    #|    },
+    #|  },
+    #|  "variant": {
+    #|    "nightly": {
+    #|      "id_suffix": ".nightly",
+    #|      "name_suffix": " Nightly",
+    #|      "version_suffix": "-nightly.1",
+    #|    },
+    #|  },
+    #|}
+    #|
+  let m = @Manifest.parse_manifest(jsonc)
+  assert_eq(m.schema_version, 1)
+  assert_eq(m.app.name, "Studio Demo")
+  assert_eq(m.app.copyright, "Copyright // 2026 /* Demo */")
+  assert_eq(m.app.slug, "studio-demo")
+  assert_eq(m.app.build_number, 5)
+  assert_eq(
+    m.capabilities.reasons.get("network.client"),
+    Some("Fetch API data /* not a comment */"),
+  )
+  assert_eq(m.entry.macos, Some("cmd/Macos"))
+  assert_eq(m.entry.windows, Some("cmd/Windows"))
+  assert_eq(m.entry.web, Some("cmd/Web"))
+  match m.apple.ios.info_plist.get("NSAppTransportSecurity") {
+    Some(TTable(inner)) =>
+      assert_eq(inner.get("NSAllowsArbitraryLoads"), Some(TBool(true)))
+    _ => fail("expected NSAppTransportSecurity dict")
+  }
+  let nightly = m.apply_variant("nightly")
+  assert_eq(nightly.app.id, "com.opraying.studiodemo.nightly")
+  assert_eq(nightly.app.name, "Studio Demo Nightly")
+  assert_eq(nightly.app.version, "0.3.6-nightly.1")
+
+  let default_jsonc = @Manifest.default_manifest_jsonc(
+    "HelloApp", "hello-app", "com.opraying.hello",
+  )
+  let m_def = @Manifest.parse_manifest(default_jsonc)
+  assert_eq(m_def.app.name, "HelloApp")
+  assert_eq(m_def.app.slug, "hello-app")
+  assert_eq(m_def.app.id, "com.opraying.hello")
+}
+
+///|
+test "jsonc parser reports unknown keys and unterminated block comments cleanly" {
+  let unknown_res : Result[@Manifest.AppManifest, Error] = try {
+    Ok(
+      @Manifest.parse_manifest(
+        (
+          #|{
+          #|  "schema_version": 1,
+          #|  "app": {
+          #|    "name": "Demo",
+          #|    "id": "com.opraying.demo",
+          #|    "verson": "0.1.0"
+          #|  }
+          #|}
+        ),
+      ),
+    )
+  } catch {
+    e => Err(e)
+  }
+  match unknown_res {
+    Err(err) => assert_true("\{err}".contains("did you mean 'version'?"))
+    Ok(_) => fail("expected unknown key error")
+  }
+
+  let unterminated_res : Result[@Manifest.AppManifest, Error] = try {
+    Ok(
+      @Manifest.parse_manifest(
+        "/* unclosed comment { \"schema_version\": 1 }",
+      ),
+    )
+  } catch {
+    e => Err(e)
+  }
+  match unterminated_res {
+    Err(err) => assert_true("\{err}".contains("Unterminated block comment"))
+    Ok(_) => fail("expected unterminated block comment error")
+  }
+}

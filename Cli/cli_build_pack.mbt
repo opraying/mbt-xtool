@@ -194,7 +194,16 @@ fn resolve_project_and_manifest(
     } else {
       join_path(cwd, project_arg)
     }
-    (proj, join_path(proj, "mx.toml"))
+    let jsonc_cand = join_path(proj, "mx.jsonc")
+    let toml_cand = join_path(proj, "mx.toml")
+    let manifest_p = if (@CoreFfi.fs_exists(jsonc_cand) catch { _ => false }) {
+      jsonc_cand
+    } else if (@CoreFfi.fs_exists(toml_cand) catch { _ => false }) {
+      toml_cand
+    } else {
+      jsonc_cand
+    }
+    (proj, manifest_p)
   }
 }
 
@@ -386,7 +395,7 @@ async fn cmd_new(m : @argparse.Matches, log : CliLogger) -> Unit {
     #|dist/
     #|scratchpad/
     #|
-  let toml = @Manifest.default_manifest_toml(name, slug, app_id)
+  let manifest_jsonc = @Manifest.default_manifest_jsonc(name, slug, app_id)
   @fs.write_text(
     join_path(dir, "moon.mod"),
     moon_mod_full,
@@ -415,8 +424,12 @@ async fn cmd_new(m : @argparse.Matches, log : CliLogger) -> Unit {
   ) catch {
     err => log.fail("write .gitignore: \{err}")
   }
-  @fs.write_text(join_path(dir, "mx.toml"), toml, create_mode=CreateOrTruncate) catch {
-    err => log.fail("write mx.toml: \{err}")
+  @fs.write_text(
+    join_path(dir, "mx.jsonc"),
+    manifest_jsonc,
+    create_mode=CreateOrTruncate,
+  ) catch {
+    err => log.fail("write mx.jsonc: \{err}")
   }
   if log.json {
     println(

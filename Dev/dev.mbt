@@ -194,6 +194,7 @@ fn path_basename(path : String) -> String {
 ///|
 fn is_manifest_path(path : String) -> Bool {
   let base = path_basename(path)
+  base == "mx.jsonc" ||
   base == "mx.toml" ||
   base == "moon.mod" ||
   base == "moon.mod.json" ||

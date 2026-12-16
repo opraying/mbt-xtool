@@ -17,7 +17,7 @@ irm https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.ps
 ## Quick Start
 
 ```bash
-# 1. Create a cross-platform MoonBit app with mx.toml
+# 1. Create a cross-platform MoonBit app with mx.jsonc (+ $schema autocomplete)
 mx new my-app --name "My App" --id com.example.myapp
 cd my-app
 
@@ -42,7 +42,7 @@ mx doctor [--target <triple|js>] [--json]
 mx devices [--json]
 
 # Pre-flight & post-pack audit (incl. store channel compliance), plus in-memory artifact inspection
-mx check [--manifest <mx.toml>] [--variant <name>] [--out <dist_dir>] [--target <triple>] [--json]
+mx check [--manifest <mx.jsonc>] [--variant <name>] [--out <dist_dir>] [--target <triple>] [--json]
 mx inspect <path> [--to-xml <out> | --to-binary <out>] [--json]
 
 # Inspect or install cross-platform SDKs/sysroots
@@ -53,7 +53,7 @@ mx sdk install windows --accept-ms-license [--arch x86_64]
 mx sdk install winappsdk [--version 1.8] [--arch x64|arm64] --accept-ms-license
 mx sdk extract-xcode <Xcode.xip> [--slim|--full]
 
-# Scaffold a new cross-platform MoonBit app with mx.toml
+# Scaffold a new cross-platform MoonBit app with mx.jsonc
 mx new <dir> [--name <Name>] [--id <com.example.app>]
 
 # Cross-compile, pack (.app/.dmg/.pkg/macos-universal, .ipa, .apk/.aab/android-universal, .deb/.rpm/.AppImage/.tar.gz, .zip/.msix, web/workerd/node/bun/hermes/tsn)
@@ -72,7 +72,7 @@ mx inject --shell <bin> --target <macos|ios|linux-arm64|windows-arm64|android-ar
 mx dev -t <target> [-d <device_id>] [--variant <name>] [--poll-ms <ms>] [--no-run] [--once]
 mx run -t <target> [-d <device_id>] [--variant <name>] [--release] [-- <app-args...>]
 mx symbolize <crash.log> --binary <path> [--json]
-mx cap-gen [--manifest <mx.toml>] [--variant <name>] [--out <caps_gen.mbt>]
+mx cap-gen [--manifest <mx.jsonc>] [--variant <name>] [--out <caps_gen.mbt>]
 mx version
 ```
 
@@ -93,8 +93,8 @@ For the full **3 Hosts × 12 Native Targets** cross-compilation/packaging matrix
 `opraying/mbt-xtool` ships composable GitHub Actions primitives for **GitHub Pages Web previews** and **multi-platform GitHub Release artifacts** using a 2-runner design (`ubuntu-24.04` cross-builds Web, Linux, Windows, and Android; `macos-15` builds macOS and iOS):
 
 - **`opraying/mbt-xtool/setup`** — Installs MoonBit, `mx` (SHA-256 verified), optional Zig, and cross-compile SDK caches.
-- **`opraying/mbt-xtool/changeset`** — Zero-Node Changesets-compatible version & `CHANGELOG.md` release PR automation for `mx.toml` + `moon.mod`.
-- **`opraying/mbt-xtool/.github/workflows/release-app.yml`** — Reusable workflow respecting `mx.toml` as SSOT, running post-pack `mx inspect --json` gates, supporting both zero-secret public demos and Base64/PEM production signing secrets.
+- **`opraying/mbt-xtool/changeset`** — Zero-Node Changesets-compatible version & `CHANGELOG.md` release PR automation for `mx.jsonc` (or legacy `mx.toml`) + `moon.mod`.
+- **`opraying/mbt-xtool/.github/workflows/release-app.yml`** — Reusable workflow respecting `mx.jsonc` (backed by [`schemas/mx.schema.json`](schemas/mx.schema.json)) as SSOT, running post-pack `mx inspect --json` gates, supporting both zero-secret public demos and Base64/PEM production signing secrets.
 
 See [`docs/GITHUB_ACTIONS.md`](docs/GITHUB_ACTIONS.md) for quick-start workflows, full input/secret tables, and troubleshooting.
 

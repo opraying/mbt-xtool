@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Changesets-compatible version & changelog manager for MoonBit + mx.toml apps.
-// Zero external dependencies; reads/writes .changeset/*.md, mx.toml, moon.mod, CHANGELOG.md.
+// Changesets-compatible version & changelog manager for MoonBit + mx.jsonc (or mx.toml) apps.
+// Zero external dependencies; reads/writes .changeset/*.md, mx.jsonc, moon.mod, CHANGELOG.md.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -69,12 +69,105 @@ function maxBump(a, b) {
   return BUMP_RANK[a] >= BUMP_RANK[b] ? a : b;
 }
 
-function readMxManifest(dir) {
-  const mxPath = path.join(dir, "mx.toml");
-  if (!fs.existsSync(mxPath)) {
-    throw new Error(`mx.toml not found in ${dir}`);
+function stripJsonc(raw) {
+  const src = raw.charCodeAt(0) === 0xfeff ? raw.slice(1) : raw;
+  let noComments = "";
+  let inStr = false;
+  for (let i = 0; i < src.length; i++) {
+    const ch = src[i];
+    if (inStr) {
+      noComments += ch;
+      if (ch === "\\" && i + 1 < src.length) {
+        noComments += src[++i];
+      } else if (ch === '"') {
+        inStr = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr = true;
+      noComments += ch;
+    } else if (ch === "/" && src[i + 1] === "/") {
+      i += 2;
+      while (i < src.length && src[i] !== "\n") i++;
+      if (i < src.length) noComments += "\n";
+    } else if (ch === "/" && src[i + 1] === "*") {
+      i += 2;
+      let closed = false;
+      while (i + 1 < src.length) {
+        if (src[i] === "*" && src[i + 1] === "/") {
+          i += 1;
+          closed = true;
+          break;
+        }
+        if (src[i] === "\n") noComments += "\n";
+        i++;
+      }
+      if (!closed) {
+        throw new Error("Unterminated block comment in mx.jsonc");
+      }
+    } else {
+      noComments += ch;
+    }
   }
+  let out = "";
+  let inStr2 = false;
+  for (let i = 0; i < noComments.length; i++) {
+    const ch = noComments[i];
+    if (inStr2) {
+      out += ch;
+      if (ch === "\\" && i + 1 < noComments.length) {
+        out += noComments[++i];
+      } else if (ch === '"') {
+        inStr2 = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inStr2 = true;
+      out += ch;
+    } else if (ch === ",") {
+      let k = i + 1;
+      while (k < noComments.length && /\s/.test(noComments[k])) k++;
+      if (k < noComments.length && (noComments[k] === "}" || noComments[k] === "]")) {
+        continue;
+      }
+      out += ch;
+    } else {
+      out += ch;
+    }
+  }
+  return out;
+}
+
+function isJsoncManifest(mxPath, raw) {
+  if (mxPath.endsWith(".jsonc") || mxPath.endsWith(".json")) return true;
+  const trimmed = raw.replace(/^\uFEFF/, "").trimStart();
+  return trimmed.startsWith("{") || trimmed.startsWith("//") || trimmed.startsWith("/*");
+}
+
+function resolveMxPath(dir) {
+  const jsoncPath = path.join(dir, "mx.jsonc");
+  if (fs.existsSync(jsoncPath)) return jsoncPath;
+  const tomlPath = path.join(dir, "mx.toml");
+  if (fs.existsSync(tomlPath)) return tomlPath;
+  throw new Error(`mx.jsonc (or mx.toml) not found in ${dir}`);
+}
+
+function readMxManifest(dir) {
+  const mxPath = resolveMxPath(dir);
   const raw = fs.readFileSync(mxPath, "utf8");
+  if (isJsoncManifest(mxPath, raw)) {
+    const parsed = JSON.parse(stripJsonc(raw));
+    const app = parsed && typeof parsed.app === "object" && parsed.app ? parsed.app : {};
+    const version = String(app.version || "").trim();
+    const slug = String(app.slug || "").trim();
+    const name = String(app.name || "").trim();
+    if (!version) {
+      throw new Error(`Missing app.version in ${mxPath}`);
+    }
+    return { mxPath, raw, version, slug, name };
+  }
   const lines = raw.split(/\r?\n/);
   let inApp = false;
   let version = "";
@@ -101,8 +194,54 @@ function readMxManifest(dir) {
   return { mxPath, raw, version, slug, name };
 }
 
+function updateMxJsoncVersion(raw, mxPath, newVersion) {
+  const eol = raw.includes("\r\n") ? "\r\n" : "\n";
+  const lines = raw.split(/\r?\n/);
+  let depth = 0;
+  let inApp = false;
+  let replaced = false;
+  const out = lines.map((line) => {
+    if (replaced) return line;
+    const cleanLine = line.replace(/\/\/.*$/, "");
+    if (!inApp && depth === 1 && /^\s*"app"\s*:\s*\{/.test(cleanLine)) {
+      inApp = true;
+    }
+    if (inApp && depth === 2) {
+      const m = line.match(/^(\s*"version"\s*:\s*")([^"]*)(".*)$/);
+      if (m) {
+        replaced = true;
+        return `${m[1]}${newVersion}${m[3]}`;
+      }
+    }
+    let inStr = false;
+    for (let i = 0; i < cleanLine.length; i++) {
+      const ch = cleanLine[i];
+      if (inStr) {
+        if (ch === "\\") i++;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') inStr = true;
+      else if (ch === "{") depth++;
+      else if (ch === "}") {
+        depth--;
+        if (inApp && depth < 2) inApp = false;
+      }
+    }
+    return line;
+  });
+  if (!replaced) {
+    throw new Error(`Could not update app.version in ${mxPath}`);
+  }
+  return out.join(eol);
+}
+
 function updateMxVersion(mxPath, newVersion) {
   const raw = fs.readFileSync(mxPath, "utf8");
+  if (isJsoncManifest(mxPath, raw)) {
+    fs.writeFileSync(mxPath, updateMxJsoncVersion(raw, mxPath, newVersion), "utf8");
+    return;
+  }
   const eol = raw.includes("\r\n") ? "\r\n" : "\n";
   const lines = raw.split(/\r?\n/);
   let inApp = false;
@@ -320,7 +459,7 @@ function cmdVersion(dir, changelogRel) {
     return { updated: false, ...status, prBody: "" };
   }
   const entries = loadPendingChangesets(dir);
-  const mxPath = path.join(dir, "mx.toml");
+  const mxPath = resolveMxPath(dir);
   const changelogPath = path.isAbsolute(changelogRel) ? changelogRel : path.join(dir, changelogRel);
 
   updateMxVersion(mxPath, status.nextVersion);

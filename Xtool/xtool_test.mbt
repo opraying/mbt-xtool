@@ -51,6 +51,27 @@ async test "XtoolContext::load parses manifest and generate_cap_scope emits capa
 }
 
 ///|
+async test "XtoolContext::load prefers mx.jsonc over mx.toml by default" {
+  let base = "scratchpad/xtool_jsonc_prefer_test"
+  @CoreFfi.fs_remove_all(base)
+  @CoreFfi.fs_mkdir_all(base)
+  let jsonc = @Manifest.default_manifest_jsonc(
+    "Jsonc Primary", "jsonc-primary", "com.opraying.jsoncprimary",
+  )
+  @CoreFfi.fs_write_text("\{base}/mx.jsonc", jsonc)
+  @CoreFfi.fs_write_text(
+    "\{base}/mx.toml",
+    @Manifest.default_manifest_toml(
+      "Legacy Toml", "legacy-toml", "com.opraying.legacytoml",
+    ),
+  )
+  let ctx = @Xtool.XtoolContext::load(project_dir=base)
+  assert_true(ctx.manifest_path.has_suffix("\{base}/mx.jsonc"))
+  assert_eq(ctx.manifest.app.name, "Jsonc Primary")
+  @CoreFfi.fs_remove_all(base)
+}
+
+///|
 async test "XtoolContext::doctor, devices, and sdks delegate cleanly" {
   let report = @Xtool.XtoolContext::doctor(target_filter=Some("android"))
   assert_true(report.host_os.length() > 0)

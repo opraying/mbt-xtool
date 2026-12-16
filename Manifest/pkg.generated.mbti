@@ -7,6 +7,8 @@ import {
 }
 
 // Values
+pub fn default_manifest_jsonc(String, String, String) -> String
+
 pub fn default_manifest_toml(String, String, String) -> String
 
 pub fn levenshtein_distance(String, String) -> Int32
@@ -15,6 +17,8 @@ pub async fn load_manifest(String) -> AppManifest raise ManifestError
 
 pub fn map_capabilities(Array[String], Map[String, String]) -> CapabilityMappings raise ManifestError
 
+pub fn parse_jsonc(String) -> Map[String, TomlValue] raise ManifestError
+
 pub fn parse_manifest(String) -> AppManifest raise ManifestError
 
 pub fn parse_toml(String) -> Map[String, TomlValue] raise ManifestError
@@ -22,6 +26,8 @@ pub fn parse_toml(String) -> Map[String, TomlValue] raise ManifestError
 pub fn render_mbt_cap_scope(AppManifest) -> String raise ManifestError
 
 pub fn resolve_entry_pkg(AppManifest, String) -> String?
+
+pub fn strip_jsonc(String) -> String raise ManifestError
 
 pub fn suggest_closest_key(String, Array[String]) -> String?
 

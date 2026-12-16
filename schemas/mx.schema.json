@@ -1,0 +1,457 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "https://raw.githubusercontent.com/opraying/mbt-xtool/main/schemas/mx.schema.json",
+  "title": "mx App Manifest (mx.jsonc)",
+  "description": "Schema for opraying/mbt-xtool (mx) cross-platform MoonBit application manifests.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "app"],
+  "properties": {
+    "$schema": {
+      "type": "string",
+      "description": "JSON Schema URI for IDE autocomplete and validation."
+    },
+    "schema_version": {
+      "type": "integer",
+      "const": 1,
+      "default": 1,
+      "description": "Manifest schema version (must be 1)."
+    },
+    "app": {
+      "type": "object",
+      "description": "Core application identity and metadata.",
+      "additionalProperties": false,
+      "required": ["name", "id"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Human-readable display name of the application."
+        },
+        "slug": {
+          "type": "string",
+          "description": "URL-safe/binary slug identifier (derived from app.name if omitted)."
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Reverse-DNS bundle/application identifier (e.g. com.example.myapp)."
+        },
+        "version": {
+          "type": "string",
+          "default": "0.1.0",
+          "minLength": 1,
+          "description": "Semantic version string (e.g. 0.1.0)."
+        },
+        "build_number": {
+          "type": "integer",
+          "minimum": 1,
+          "default": 1,
+          "description": "Monotonically increasing integer build number (>= 1)."
+        },
+        "publisher": {
+          "type": "string",
+          "default": "",
+          "description": "Publisher / organization display name."
+        },
+        "copyright": {
+          "type": "string",
+          "default": "",
+          "description": "Copyright notice string."
+        },
+        "icon": {
+          "type": "string",
+          "default": "",
+          "description": "Relative path to the source app icon PNG (e.g. assets/icon.png)."
+        },
+        "assets": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Relative paths to asset files or directories bundled with the app."
+        },
+        "channel": {
+          "type": "string",
+          "enum": ["direct", "store"],
+          "default": "direct",
+          "description": "Distribution channel ('direct' or 'store')."
+        }
+      }
+    },
+    "entry": {
+      "type": "object",
+      "description": "Target entry MoonBit packages and execution model.",
+      "additionalProperties": false,
+      "properties": {
+        "model": {
+          "type": "string",
+          "enum": ["native", "holt-guest"],
+          "default": "native",
+          "description": "Execution model ('native' or 'holt-guest')."
+        },
+        "default": {
+          "type": "string",
+          "description": "Fallback MoonBit entry package path."
+        },
+        "macos": { "type": "string", "description": "macOS entry package path." },
+        "ios": { "type": "string", "description": "iOS entry package path." },
+        "android": { "type": "string", "description": "Android entry package path." },
+        "linux": { "type": "string", "description": "Linux entry package path." },
+        "windows": { "type": "string", "description": "Windows entry package path." },
+        "web": { "type": "string", "description": "Web browser entry package path." },
+        "js": { "type": "string", "description": "Shared JS target entry package path." },
+        "workerd": { "type": "string", "description": "Cloudflare workerd entry package path." },
+        "node": { "type": "string", "description": "Node.js entry package path." },
+        "bun": { "type": "string", "description": "Bun entry package path." },
+        "hermes": { "type": "string", "description": "Hermes engine entry package path." },
+        "tsn": { "type": "string", "description": "TypeScript Native (tsn) entry package path." },
+        "guest": { "type": "string", "description": "Holt guest entry package path." },
+        "shell_prebuilt": { "type": "string", "description": "Path to prebuilt Holt shell binary." },
+        "shell_package": { "type": "string", "description": "MoonBit package for Holt host shell." }
+      }
+    },
+    "capabilities": {
+      "type": "object",
+      "description": "Cross-platform OS permissions and capability usage reasons.",
+      "additionalProperties": false,
+      "properties": {
+        "allow": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Enabled opraying/caps capability tokens (e.g. network.client, fs.user_selected, camera)."
+        },
+        "reasons": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "User-facing permission prompt reason strings keyed by capability token."
+        }
+      }
+    },
+    "apple": {
+      "type": "object",
+      "description": "Apple platform (macOS and iOS) configuration.",
+      "additionalProperties": false,
+      "properties": {
+        "team_id": {
+          "type": "string",
+          "default": "",
+          "description": "Apple Developer Team ID."
+        },
+        "signing": {
+          "type": "string",
+          "default": "adhoc",
+          "description": "Code signing mode or identity selector (e.g. 'adhoc', 'auto', certificate identity)."
+        },
+        "prebuilt_assets_car": {
+          "type": "string",
+          "default": "",
+          "description": "Optional relative path to a precompiled Assets.car."
+        },
+        "macos": {
+          "type": "object",
+          "description": "macOS bundle, format, signing, and notarization options.",
+          "additionalProperties": false,
+          "properties": {
+            "min_os": { "type": "string", "default": "14.0" },
+            "category": { "type": "string", "default": "" },
+            "formats": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["app", "dmg", "pkg", "zip"]
+              },
+              "default": ["app"]
+            },
+            "hardened_runtime": { "type": "boolean", "default": true },
+            "notarize": { "type": "boolean", "default": false },
+            "entitlements": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Custom macOS entitlements dictionary."
+            },
+            "info_plist": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Custom Info.plist keys merged for macOS."
+            },
+            "info_plist_merge": {
+              "type": "string",
+              "default": "",
+              "description": "Relative path to an extra XML Info.plist file to merge."
+            }
+          }
+        },
+        "ios": {
+          "type": "object",
+          "description": "iOS bundle, UIKit SceneDelegate, and provisioning options.",
+          "additionalProperties": false,
+          "properties": {
+            "min_os": { "type": "string", "default": "16.0" },
+            "devices": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": ["iphone", "ipad"]
+              },
+              "default": ["iphone", "ipad"]
+            },
+            "orientations": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "enum": [
+                  "portrait",
+                  "portrait-upside-down",
+                  "upside-down",
+                  "landscape-left",
+                  "landscape-right"
+                ]
+              },
+              "default": ["portrait"]
+            },
+            "scene_delegate": { "type": "string", "default": "" },
+            "multiple_scenes": { "type": "boolean", "default": false },
+            "entitlements": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Custom iOS entitlements dictionary."
+            },
+            "info_plist": {
+              "type": "object",
+              "additionalProperties": true,
+              "description": "Custom Info.plist keys merged for iOS."
+            },
+            "info_plist_merge": {
+              "type": "string",
+              "default": "",
+              "description": "Relative path to an extra XML Info.plist file to merge."
+            },
+            "mobileprovision": {
+              "type": "string",
+              "default": "",
+              "description": "Relative path to .mobileprovision profile."
+            }
+          }
+        }
+      }
+    },
+    "android": {
+      "type": "object",
+      "description": "Android APK/AAB packaging and ABI options.",
+      "additionalProperties": false,
+      "properties": {
+        "application_id": { "type": "string", "default": "" },
+        "min_sdk": { "type": "integer", "minimum": 21, "default": 26 },
+        "target_sdk": { "type": "integer", "minimum": 21, "default": 35 },
+        "abis": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["arm64-v8a", "armeabi-v7a", "x86_64", "x86"]
+          },
+          "default": ["arm64-v8a"]
+        },
+        "page_size_16kb": { "type": "boolean", "default": true },
+        "formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["apk", "aab"]
+          },
+          "default": ["apk"]
+        },
+        "androidx_lockfile": { "type": "string", "default": "" },
+        "jni_stubs": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
+      }
+    },
+    "linux": {
+      "type": "object",
+      "description": "Linux packaging (.tar.gz, .deb, .rpm, .AppImage) and desktop entry options.",
+      "additionalProperties": false,
+      "properties": {
+        "min_glibc": { "type": "string", "default": "2.28" },
+        "formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["tar.gz", "deb", "rpm", "appimage", "AppImage"]
+          },
+          "default": ["tar.gz", "deb"]
+        },
+        "categories": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": ["Utility"]
+        },
+        "startup_wm_class": { "type": "string", "default": "" },
+        "depends": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
+      }
+    },
+    "windows": {
+      "type": "object",
+      "description": "Windows Win32 / WinUI 3 packaging and WinAppSDK options.",
+      "additionalProperties": false,
+      "properties": {
+        "ui_backend": {
+          "type": "string",
+          "enum": ["win32", "winui3"],
+          "default": "win32"
+        },
+        "arch": {
+          "type": "string",
+          "enum": ["x86_64", "arm64", "x64"],
+          "default": "x86_64"
+        },
+        "min_os": { "type": "string", "default": "10.0.19041" },
+        "dpi_awareness": {
+          "type": "string",
+          "enum": ["per-monitor-v2", "per-monitor", "system", "unaware"],
+          "default": "per-monitor-v2"
+        },
+        "utf8_codepage": { "type": "boolean", "default": true },
+        "formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["exe", "zip", "msix"]
+          },
+          "default": ["exe", "zip"]
+        },
+        "subsystem": {
+          "type": "string",
+          "enum": ["windows", "console", ""],
+          "default": ""
+        },
+        "winappsdk": { "type": "string", "default": "" },
+        "winappsdk_mode": {
+          "type": "string",
+          "enum": [
+            "self-contained",
+            "framework",
+            "framework-bootstrap",
+            "framework-unpackaged"
+          ],
+          "default": "self-contained"
+        },
+        "winappsdk_profile": {
+          "type": "string",
+          "enum": ["ui", "full"],
+          "default": "ui"
+        }
+      }
+    },
+    "web": {
+      "type": "object",
+      "description": "Web WASM/JS bundling, dev server, and CSS options.",
+      "additionalProperties": false,
+      "properties": {
+        "formats": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "enum": ["dir", "web", "zip", "tar.gz"]
+          },
+          "default": ["dir"]
+        },
+        "coop_coep": { "type": "boolean", "default": false },
+        "dev_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 4173
+        },
+        "html": { "type": "string", "default": "" },
+        "css": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "css_minify": { "type": "boolean" },
+        "css_targets": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        }
+      }
+    },
+    "js": {
+      "type": "object",
+      "description": "JS bundler & multi-runtime (Node/Bun/Hermes/workerd) options.",
+      "additionalProperties": false,
+      "properties": {
+        "bundler": { "type": "boolean", "default": true },
+        "optimize": { "type": "boolean", "default": true },
+        "minify": { "type": "boolean" },
+        "sourcemap": { "type": "boolean", "default": false },
+        "blit_checked": { "type": "boolean", "default": true },
+        "bigint_const_hoist": { "type": "boolean" },
+        "mangle_internal_props": { "type": "boolean" },
+        "format": {
+          "type": "string",
+          "enum": ["", "esm", "cjs", "iife", "script"],
+          "default": ""
+        },
+        "external": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": []
+        },
+        "alias": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "define": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        },
+        "jsx": { "type": "string", "default": "" },
+        "jsx_module": { "type": "string", "default": "" },
+        "jsx_generate": { "type": "string", "default": "" },
+        "node_builtins_external": { "type": "boolean" },
+        "ext_syntax": { "type": "boolean" },
+        "assets": { "type": "boolean", "default": false },
+        "asset_density": { "type": "integer", "default": 1 },
+        "hermes_bytecode": { "type": "boolean", "default": true },
+        "hermesc": { "type": "string", "default": "" },
+        "hermes_bin": { "type": "string", "default": "" },
+        "bun_bytecode": { "type": "boolean", "default": true },
+        "bun_bin": { "type": "string", "default": "" },
+        "workerd_compat_date": { "type": "string", "default": "2025-01-01" },
+        "workerd_nodejs_compat": { "type": "boolean", "default": true },
+        "workerd_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 8787
+        }
+      }
+    },
+    "variant": {
+      "type": "object",
+      "description": "Named build variant overlays selectable with `--variant <name>`.",
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id_suffix": { "type": "string", "default": "" },
+          "name_suffix": { "type": "string", "default": "" },
+          "version_suffix": { "type": "string", "default": "" },
+          "channel": {
+            "type": "string",
+            "enum": ["", "direct", "store"],
+            "default": ""
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,14 +1,14 @@
 # `mx` GitHub Actions & Reusable Release Workflows
 
-`opraying/mbt-xtool` provides three composable GitHub Actions primitives for MoonBit apps configured with `mx.toml`:
+`opraying/mbt-xtool` provides three composable GitHub Actions primitives for MoonBit apps configured with `mx.jsonc` (with IDE `$schema` autocomplete via [`schemas/mx.schema.json`](../schemas/mx.schema.json); legacy `mx.toml` falls back cleanly):
 
 1. **`opraying/mbt-xtool/setup`** — Composite action that installs MoonBit, `mx` (SHA-256 verified binary release), optional Zig, and optional `mx sdk install` caches.
-2. **`opraying/mbt-xtool/changeset`** — Zero-dependency Changesets-style version & `CHANGELOG.md` manager for `mx.toml` + `moon.mod` apps (does not require Node/npm or conflict with `mbt-workspace` core release trains).
+2. **`opraying/mbt-xtool/changeset`** — Zero-dependency Changesets-style version & `CHANGELOG.md` manager for `mx.jsonc` (or `mx.toml`) + `moon.mod` apps (does not require Node/npm or conflict with `mbt-workspace` core release trains).
 3. **`opraying/mbt-xtool/.github/workflows/release-app.yml`** — Reusable workflow that builds `web` + multi-OS native bundles via `mx pack`, deploys the `web` preview to **GitHub Pages**, validates outputs with `mx inspect --json`, and publishes artifacts + `SHA256SUMS-<tag>.txt` to **GitHub Releases**.
 
 ---
 
-## 1. Architecture Overview (2-Runner Pipeline & `mx.toml` as SSOT)
+## 1. Architecture Overview (2-Runner Pipeline & `mx.jsonc` as SSOT)
 
 `release-app.yml` runs four coordinated jobs:
 
@@ -20,10 +20,11 @@ plan (ubuntu-24.04)
         └── release (merges artifacts + SHA256SUMS-<tag>.txt + Pages link)
 ```
 
-- **`mx.toml` as Single Source of Truth**:
-  - `targets: auto` inspects `[entry]` in `mx.toml` and selects `web`, `macos-arm64`, `linux-x86_64`, `windows-<arch>`, `android-arm64` (or `android-universal` when `[android].abis` has >= 2 entries), and `ios-arm64` / `ios-sim-arm64` (when `[entry].ios` is set). Specify explicit `targets:` for `macos-x86_64`, `macos-universal`, `linux-arm64`, etc.
-  - Leaving `*_format` empty defers directly to `formats = [...]` in `mx.toml`.
+- **`mx.jsonc` as Single Source of Truth**:
+  - `targets: auto` inspects `entry` in `mx.jsonc` and selects `web`, `macos-arm64`, `linux-x86_64`, `windows-<arch>`, `android-arm64` (or `android-universal` when `android.abis` has >= 2 entries), and `ios-arm64` / `ios-sim-arm64` (when `entry.ios` is set). Specify explicit `targets:` for `macos-x86_64`, `macos-universal`, `linux-arm64`, etc.
+  - Leaving `*_format` empty defers directly to `formats` in `mx.jsonc`.
   - Incremental target re-runs (e.g., dispatching `targets: windows-x86_64`) merge updated hashes into the existing `SHA256SUMS-<tag>.txt` and preserve previously uploaded assets and Pages URLs.
+  - Note: the slimmed `pack-cross` job delegates Windows `xwin` sysroot normalization, `clang` flag handling, and WinAppSDK case resolution directly to `mx` itself (`mx` built from latest `main` / next release).
 - **Post-pack quality gate & Apple notarization**:
   - Packed cross-platform artifacts (`.zip`, `.msix`, `.deb`, `.rpm`, `.AppImage`, `.tar.gz`, `.apk`, `.aab`) and Apple outputs (`.app` before `.app.zip` archiving, `.dmg`, `.pkg`, `.ipa`) run through `mx inspect --json` in memory with zero temp extraction (checking PE `RT_MANIFEST` WinRT DLL completeness, XAR/UDIF metadata, bundle binaries, etc.). Unsigned open-source `.aab` warnings are downgraded to `::warning::` when `MX_ANDROID_KEYSTORE` is unset, while structural errors fail the job immediately.
   - When `MX_NOTARY_KEY`, `MX_NOTARY_KEY_ID`, and `MX_NOTARY_ISSUER` are set, `pack-apple` automatically invokes `mx sign <artifact> --notarize` on produced macOS `.dmg`, `.pkg`, and `.app` bundles (before `.app.zip` archiving so the stapled ticket stays inside); when `MX_APPLE_INSTALLER_SIGN_IDENTITY` + `MX_APPLE_P12` are set, an ephemeral macOS keychain is created and deleted on exit.
@@ -105,7 +106,7 @@ jobs:
 ```
 
 **Flow**:
-- Merging feature PRs with `.changeset/*.md` opens or updates a **`chore: release vX.Y.Z`** Release PR (`mx.toml`, `moon.mod`, `CHANGELOG.md`).
+- Merging feature PRs with `.changeset/*.md` opens or updates a **`chore: release vX.Y.Z`** Release PR (`mx.jsonc`, `moon.mod`, `CHANGELOG.md`).
 - Merging that Release PR into `main` leaves `0` pending changesets without a `v<version>` tag yet -> builds `web` + native targets, deploys **GitHub Pages**, and publishes the **GitHub Release**.
 
 ### B. Tag-Driven Example App Release (Monorepo / `examples/*`)
@@ -128,13 +129,13 @@ jobs:
     uses: opraying/mbt-xtool/.github/workflows/release-app.yml@main
     with:
       project_dir: "."
-      manifest: examples/notebook/mx.toml
+      manifest: examples/notebook/mx.jsonc
       targets: web,macos-universal,linux-x86_64,windows-x86_64,android-arm64
       accept_ms_license: true
     secrets: inherit
 ```
 
-> **Monorepo tip**: If `[entry]` paths inside `examples/notebook/mx.toml` are written relative to the repository root (e.g. `macos = "examples/notebook/macos"`), keep `project_dir: "."` and pass `manifest: examples/notebook/mx.toml`. Only set `project_dir` to a subdirectory when `[entry]` paths inside that `mx.toml` are relative to that subdirectory.
+> **Monorepo tip**: If `entry` paths inside `examples/notebook/mx.jsonc` are written relative to the repository root (e.g. `"macos": "examples/notebook/macos"`), keep `project_dir: "."` and pass `manifest: examples/notebook/mx.jsonc`. Only set `project_dir` to a subdirectory when `entry` paths inside that `mx.jsonc` are relative to that subdirectory.
 
 ---
 
@@ -142,17 +143,17 @@ jobs:
 
 | Input | Type | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `tag` | `string` | `""` | Release tag (defaults to `v<mx.toml version>` or `github.ref_name` on tag push) |
+| `tag` | `string` | `""` | Release tag (defaults to `v<mx.jsonc version>` or `github.ref_name` on tag push) |
 | `ref` | `string` | `""` | Git ref or SHA to checkout (defaults to triggering SHA) |
-| `project_dir` | `string` | `"."` | Directory containing `mx.toml` (relative to repo root) |
-| `manifest` | `string` | `""` | Explicit path to `mx.toml` (overrides `project_dir/mx.toml`) |
-| `variant` | `string` | `""` | Optional `[variant.<name>]` overlay in `mx.toml` |
+| `project_dir` | `string` | `"."` | Directory containing `mx.jsonc` (or `mx.toml`, relative to repo root) |
+| `manifest` | `string` | `""` | Explicit path to `mx.jsonc` (overrides `project_dir/mx.jsonc`) |
+| `variant` | `string` | `""` | Optional `variant.<name>` overlay in `mx.jsonc` |
 | `targets` | `string` | `"auto"` | Comma-separated targets or `auto` (`web`, `macos-*`, `linux-*`, `windows-*`, `android-*`, `ios-*`) |
-| `macos_format` | `string` | `""` | Optional macOS format override (`dmg`, `pkg`, `app`; empty uses `mx.toml`) |
-| `linux_format` | `string` | `""` | Optional Linux format override (`deb`, `rpm`, `tar.gz`, `appimage`; empty uses `mx.toml`) |
-| `windows_format` | `string` | `""` | Optional Windows format override (`zip`, `msix`; empty uses `mx.toml`) |
-| `android_format` | `string` | `""` | Optional Android format override (`apk`, `aab`; empty uses `mx.toml`) |
-| `mx_version` | `string` | `"latest"` | `mx` release tag from `opraying/mbt-xtool` (note: production `MX_APPLE_P12` fallback & PE/ZIP `mx inspect` require `mx >= v0.6.5` / `latest`) |
+| `macos_format` | `string` | `""` | Optional macOS format override (`dmg`, `pkg`, `app`; empty uses `mx.jsonc`) |
+| `linux_format` | `string` | `""` | Optional Linux format override (`deb`, `rpm`, `tar.gz`, `appimage`; empty uses `mx.jsonc`) |
+| `windows_format` | `string` | `""` | Optional Windows format override (`zip`, `msix`; empty uses `mx.jsonc`) |
+| `android_format` | `string` | `""` | Optional Android format override (`apk`, `aab`; empty uses `mx.jsonc`) |
+| `mx_version` | `string` | `"latest"` | `mx` release tag from `opraying/mbt-xtool` (slimmed `pack-cross` expects `mx` with built-in JSONC, `xwin` sysroot normalization, and PE/ZIP `mx inspect`) |
 | `deploy_pages` | `boolean` | `true` | Deploy `web` output to GitHub Pages when `web` is enabled |
 | `create_release` | `boolean` | `true` | Publish GitHub Release with packed artifacts and `SHA256SUMS-<tag>.txt` |
 | `prerelease` | `boolean` | `false` | Mark GitHub Release as prerelease |
@@ -212,5 +213,5 @@ base64 -w 0 release-cert.p12
 
 - **GitHub Pages**: `Settings -> Pages -> Build and deployment -> Source: GitHub Actions`.
 - **Release PRs**: `Settings -> Actions -> General -> Workflow permissions -> Allow GitHub Actions to create and approve pull requests` (required by `peter-evans/create-pull-request`).
-- **Windows WinUI 3 (`xwin` + WinAppSDK)**: Ensure `accept_ms_license: true` is passed to `release-app.yml` when `[windows]` is enabled in `mx.toml`.
+- **Windows WinUI 3 (`xwin` + WinAppSDK)**: Ensure `accept_ms_license: true` is passed to `release-app.yml` when `windows` is enabled in `mx.jsonc`.
 - **Registry Dependencies**: CI runs with `MOON_WORK=off`, so dependencies declared in `moon.mod` must be resolvable from the configured MoonBit registry (default `mooncakes.io`, or set `moon_registry_url`).

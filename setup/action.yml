@@ -51,7 +51,7 @@ runs:
         path: |
           ~/.moon/registry
           ~/.cache/mbt
-        key: mbt-xtool-${{ runner.os }}-${{ runner.arch }}-${{ inputs.mx-version }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+        key: mbt-xtool-${{ runner.os }}-${{ runner.arch }}-${{ inputs.mx-version }}-${{ hashFiles('**/moon.mod', '**/mx.jsonc', '**/mx.toml') }}
         restore-keys: |
           mbt-xtool-${{ runner.os }}-${{ runner.arch }}-${{ inputs.mx-version }}-
           mbt-xtool-${{ runner.os }}-${{ runner.arch }}-

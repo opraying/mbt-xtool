@@ -4,7 +4,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: "Release tag (defaults to v<mx.toml version> or github.ref_name on tag push)"
+        description: "Release tag (defaults to v<mx.jsonc version> or github.ref_name on tag push)"
         required: false
         type: string
         default: ""
@@ -14,42 +14,42 @@ on:
         type: string
         default: ""
       project_dir:
-        description: "Project directory containing mx.toml (relative to repo root)"
+        description: "Project directory containing mx.jsonc (relative to repo root)"
         required: false
         type: string
         default: "."
       manifest:
-        description: "Explicit path to mx.toml (relative to repo root, overrides project_dir/mx.toml)"
+        description: "Explicit path to mx.jsonc (relative to repo root, overrides project_dir/mx.jsonc)"
         required: false
         type: string
         default: ""
       variant:
-        description: "Optional [variant.<name>] overlay in mx.toml"
+        description: "Optional variant overlay from mx.jsonc (variant.<name>)"
         required: false
         type: string
         default: ""
       targets:
-        description: "Target list or 'auto' to infer from mx.toml [entry] (e.g. auto, web, macos-arm64,linux-x86_64,windows-x86_64)"
+        description: "Target list or 'auto' to infer from mx.jsonc entry section (e.g. auto, web, macos-arm64,linux-x86_64,windows-x86_64)"
         required: false
         type: string
         default: "auto"
       macos_format:
-        description: "Optional macOS format override (empty = use mx.toml [apple.macos].formats)"
+        description: "Optional macOS format override (empty = use mx.jsonc apple.macos.formats)"
         required: false
         type: string
         default: ""
       linux_format:
-        description: "Optional Linux format override (empty = use mx.toml [linux].formats)"
+        description: "Optional Linux format override (empty = use mx.jsonc linux.formats)"
         required: false
         type: string
         default: ""
       windows_format:
-        description: "Optional Windows format override (empty = use mx.toml [windows].formats)"
+        description: "Optional Windows format override (empty = use mx.jsonc windows.formats)"
         required: false
         type: string
         default: ""
       android_format:
-        description: "Optional Android format override (empty = use mx.toml [android].formats)"
+        description: "Optional Android format override (empty = use mx.jsonc android.formats)"
         required: false
         type: string
         default: ""
@@ -157,6 +157,7 @@ jobs:
   plan:
     runs-on: ubuntu-24.04
     outputs:
+      manifest_path: ${{ steps.resolve.outputs.manifest_path }}
       tag: ${{ steps.resolve.outputs.tag }}
       version: ${{ steps.resolve.outputs.version }}
       slug: ${{ steps.resolve.outputs.slug }}
@@ -204,99 +205,114 @@ jobs:
             const path = require("node:path");
 
             const projDir = process.env.IN_PROJECT_DIR || ".";
-            const manifestPath = process.env.IN_MANIFEST || path.join(projDir, "mx.toml");
+            let manifestPath = (process.env.IN_MANIFEST || "").trim();
+            if (!manifestPath) {
+              const jsoncCand = path.join(projDir, "mx.jsonc");
+              const tomlCand = path.join(projDir, "mx.toml");
+              manifestPath = fs.existsSync(jsoncCand) ? jsoncCand : fs.existsSync(tomlCand) ? tomlCand : jsoncCand;
+            }
             if (!fs.existsSync(manifestPath)) {
-              throw new Error(`mx.toml not found at ${manifestPath}`);
+              throw new Error(`mx manifest not found at ${manifestPath}`);
             }
             const raw = fs.readFileSync(manifestPath, "utf8");
 
-            const stripComment = (line) => {
-              let quote = "";
-              for (let i = 0; i < line.length; i++) {
-                const c = line[i];
-                if (quote) {
-                  if (c === "\\" && quote === '"' && i + 1 < line.length) {
-                    i++;
-                  } else if (c === quote) {
-                    quote = "";
-                  }
-                } else if (c === '"' || c === "'") {
-                  quote = c;
-                } else if (c === "#") {
-                  return line.slice(0, i);
-                }
+            const stripJsonc = (input) => {
+              const src = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
+              let noC = "", inS = false;
+              for (let i = 0; i < src.length; i++) {
+                const c = src[i];
+                if (inS) { noC += c; if (c === "\\" && i + 1 < src.length) noC += src[++i]; else if (c === '"') inS = false; continue; }
+                if (c === '"') { inS = true; noC += c; }
+                else if (c === "/" && src[i + 1] === "/") { i += 2; while (i < src.length && src[i] !== "\n") i++; if (i < src.length) noC += "\n"; }
+                else if (c === "/" && src[i + 1] === "*") { i += 2; while (i + 1 < src.length && !(src[i] === "*" && src[i + 1] === "/")) { if (src[i] === "\n") noC += "\n"; i++; } i++; }
+                else noC += c;
               }
-              return line;
-            };
-            const bracketBalance = (s) => {
-              let quote = "";
-              let depth = 0;
-              for (let i = 0; i < s.length; i++) {
-                const c = s[i];
-                if (quote) {
-                  if (c === "\\" && quote === '"' && i + 1 < s.length) i++;
-                  else if (c === quote) quote = "";
-                } else if (c === '"' || c === "'") {
-                  quote = c;
-                } else if (c === "[") depth++;
-                else if (c === "]") depth--;
+              let out = "", inS2 = false;
+              for (let i = 0; i < noC.length; i++) {
+                const c = noC[i];
+                if (inS2) { out += c; if (c === "\\" && i + 1 < noC.length) out += noC[++i]; else if (c === '"') inS2 = false; continue; }
+                if (c === '"') { inS2 = true; out += c; }
+                else if (c === ",") { let k = i + 1; while (k < noC.length && /\s/.test(noC[k])) k++; if (k < noC.length && (noC[k] === "}" || noC[k] === "]")) continue; out += c; }
+                else out += c;
               }
-              return depth;
+              return out;
             };
 
-            const sections = {};
-            let curSec = "";
-            const lines = raw.split(/\r?\n/);
-            for (let idx = 0; idx < lines.length; idx++) {
-              const t = stripComment(lines[idx]).trim();
-              if (!t) continue;
-              const sec = t.match(/^\[([^\]]+)\]$/);
-              if (sec) {
-                curSec = sec[1].trim();
-                if (!sections[curSec]) sections[curSec] = {};
-                continue;
-              }
-              if (!curSec) continue;
-              const strKv = t.match(/^([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')\s*$/);
-              if (strKv) {
-                sections[curSec][strKv[1]] = strKv[2] !== undefined ? strKv[2] : strKv[3];
-                continue;
-              }
-              const arrStart = t.match(/^([A-Za-z0-9_.-]+)\s*=\s*(\[.*)$/);
-              if (arrStart) {
-                let expr = arrStart[2];
-                while (bracketBalance(expr) > 0 && idx + 1 < lines.length) {
-                  idx++;
-                  expr += " " + stripComment(lines[idx]).trim();
-                }
-                const items = [];
-                for (const m of expr.matchAll(/"([^"]*)"|'([^']*)'/g)) {
-                  items.push(m[1] !== undefined ? m[1] : m[2]);
-                }
-                sections[curSec][arrStart[1]] = items;
-              }
-            }
+            const trimmedRaw = raw.replace(/^\uFEFF/, "").trimStart();
+            const isJsonc = manifestPath.endsWith(".jsonc") || manifestPath.endsWith(".json") ||
+              trimmedRaw.startsWith("{") || trimmedRaw.startsWith("//") || trimmedRaw.startsWith("/*");
 
+            let appSec = {}, entrySec = {}, macosSec = {}, iosSec = {}, linuxSec = {}, winSec = {}, androidSec = {};
             const variantName = (process.env.IN_VARIANT || "").trim();
-            if (variantName) {
-              for (const [k, v] of Object.entries(sections)) {
-                const prefix = `variant.${variantName}`;
-                if (k === prefix) {
-                  Object.assign(sections["app"] || (sections["app"] = {}), v);
-                } else if (k.startsWith(prefix + ".")) {
-                  const sub = k.slice(prefix.length + 1);
-                  Object.assign(sections[sub] || (sections[sub] = {}), v);
+            if (isJsonc) {
+              const cfg = JSON.parse(stripJsonc(raw));
+              appSec = { ...(cfg.app || {}) };
+              entrySec = { ...(cfg.entry || {}) };
+              macosSec = { ...((cfg.apple && cfg.apple.macos) || {}) };
+              iosSec = { ...((cfg.apple && cfg.apple.ios) || {}) };
+              linuxSec = { ...(cfg.linux || {}) };
+              winSec = { ...(cfg.windows || {}) };
+              androidSec = { ...(cfg.android || {}) };
+              if (variantName && cfg.variant && cfg.variant[variantName]) {
+                const v = cfg.variant[variantName];
+                if (v.name_suffix && appSec.name) appSec.name = `${appSec.name}${v.name_suffix}`;
+                if (v.version_suffix && appSec.version) appSec.version = `${appSec.version}${v.version_suffix}`;
+              }
+            } else {
+              // Legacy mx.toml fallback
+              const stripComment = (line) => {
+                let q = "";
+                for (let i = 0; i < line.length; i++) {
+                  const c = line[i];
+                  if (q) { if (c === "\\" && q === '"' && i + 1 < line.length) i++; else if (c === q) q = ""; }
+                  else if (c === '"' || c === "'") q = c;
+                  else if (c === "#") return line.slice(0, i);
+                }
+                return line;
+              };
+              const bracketBalance = (s) => {
+                let q = "", d = 0;
+                for (let i = 0; i < s.length; i++) {
+                  const c = s[i];
+                  if (q) { if (c === "\\" && q === '"' && i + 1 < s.length) i++; else if (c === q) q = ""; }
+                  else if (c === '"' || c === "'") q = c;
+                  else if (c === "[") d++; else if (c === "]") d--;
+                }
+                return d;
+              };
+              const sections = {};
+              let curSec = "";
+              const lines = raw.split(/\r?\n/);
+              for (let idx = 0; idx < lines.length; idx++) {
+                const t = stripComment(lines[idx]).trim();
+                if (!t) continue;
+                const sec = t.match(/^\[([^\]]+)\]$/);
+                if (sec) { curSec = sec[1].trim(); if (!sections[curSec]) sections[curSec] = {}; continue; }
+                if (!curSec) continue;
+                const strKv = t.match(/^([A-Za-z0-9_.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')\s*$/);
+                if (strKv) { sections[curSec][strKv[1]] = strKv[2] !== undefined ? strKv[2] : strKv[3]; continue; }
+                const arrStart = t.match(/^([A-Za-z0-9_.-]+)\s*=\s*(\[.*)$/);
+                if (arrStart) {
+                  let expr = arrStart[2];
+                  while (bracketBalance(expr) > 0 && idx + 1 < lines.length) expr += " " + stripComment(lines[++idx]).trim();
+                  const items = [];
+                  for (const m of expr.matchAll(/"([^"]*)"|'([^']*)'/g)) items.push(m[1] !== undefined ? m[1] : m[2]);
+                  sections[curSec][arrStart[1]] = items;
                 }
               }
+              if (variantName) {
+                const v = sections[`variant.${variantName}`] || {};
+                if (v.name_suffix && sections["app"]?.name) sections["app"].name += v.name_suffix;
+                if (v.version_suffix && sections["app"]?.version) sections["app"].version += v.version_suffix;
+              }
+              appSec = sections["app"] || {};
+              entrySec = sections["entry"] || {};
+              macosSec = sections["apple.macos"] || {};
+              iosSec = sections["apple.ios"] || {};
+              linuxSec = sections["linux"] || {};
+              winSec = sections["windows"] || {};
+              androidSec = sections["android"] || {};
             }
-
-            const appSec = sections["app"] || {};
-            const entrySec = sections["entry"] || {};
-            const macosSec = sections["apple.macos"] || {};
-            const iosSec = sections["apple.ios"] || {};
-            const linuxSec = sections["linux"] || {};
-            const winSec = sections["windows"] || {};
-            const androidSec = sections["android"] || {};
 
             const version = appSec["version"] || "";
             let slug = appSec["slug"] || "";
@@ -311,7 +327,7 @@ jobs:
               } else if (version) {
                 tag = `v${version.replace(/^v/, "")}`;
               } else {
-                throw new Error("Could not resolve release tag from inputs.tag, git tag, or mx.toml [app].version");
+                throw new Error("Could not resolve release tag from inputs.tag, git tag, or manifest app.version");
               }
             }
             const cleanVer = version || tag.replace(/^v/, "");
@@ -334,7 +350,7 @@ jobs:
                 tokens.push((iosSec["mobileprovision"] || process.env.HAS_IOS_PROVISION === "true") ? "ios-arm64" : "ios-sim-arm64");
               }
               if (tokens.length === 0) {
-                throw new Error(`targets='auto' found no [entry] targets in ${manifestPath}`);
+                throw new Error(`targets='auto' found no entry targets in ${manifestPath}`);
               }
             } else {
               tokens = rawTargets
@@ -374,6 +390,7 @@ jobs:
             const winTarget = windows[0] || `windows-${winArch}`;
             const winappsdkArch = winTarget.includes("arm64") ? "arm64" : "x64";
 
+            console.log(`manifest_path=${manifestPath}`);
             console.log(`tag=${tag}`);
             console.log(`version=${cleanVer}`);
             console.log(`slug=${slug}`);
@@ -409,7 +426,7 @@ jobs:
           path: |
             ~/.moon/registry
             ~/.cache/mbt
-          key: mbt-cross-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+          key: mbt-cross-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('**/moon.mod', '**/mx.jsonc', '**/mx.toml') }}
           restore-keys: mbt-cross-${{ runner.os }}-${{ runner.arch }}-
 
       - uses: mlugg/setup-zig@v2
@@ -449,49 +466,15 @@ jobs:
               sudo apt-get install -y --no-install-recommends llvm-19 clang-19 lld-19
               rm -f "${RUNNER_TEMP}/llvm.sh"
             fi
-            for pair in "lld-19:lld" "lld-link-19:lld-link" "llvm-ar-19:llvm-ar" "llvm-rc-19:llvm-rc"; do
+            for pair in "clang-19:clang" "clang++-19:clang++" "lld-19:lld" "lld-link-19:lld-link" "llvm-ar-19:llvm-ar" "llvm-rc-19:llvm-rc"; do
               src="${pair%%:*}"
               dst="${pair##*:}"
               if command -v "$src" >/dev/null 2>&1; then
                 sudo ln -sf "$(command -v "$src")" "/usr/local/bin/$dst"
               fi
             done
-            for pair in "clang-19:clang" "clang++-19:clang++"; do
-              src="${pair%%:*}"
-              dst="${pair##*:}"
-              real_bin="$(command -v "$src")"
-              sudo rm -f "/usr/local/bin/$dst"
-              printf '%s\n' \
-                '#!/usr/bin/env bash' \
-                'prev_isystem=0' \
-                'args=()' \
-                'for a in "$@"; do' \
-                '  if [ "$prev_isystem" = 1 ]; then' \
-                '    prev_isystem=0' \
-                '    case "$a" in' \
-                '      */xwin/*|*/xwin) args+=("-idirafter" "$a") ;;' \
-                '      *) args+=("-isystem" "$a") ;;' \
-                '    esac' \
-                '    continue' \
-                '  fi' \
-                '  case "$a" in' \
-                '    -isystem) prev_isystem=1 ;;' \
-                '    -isystem*/xwin/*|-isystem*/xwin) args+=("-idirafter" "${a#-isystem}") ;;' \
-                '    -l*/*|-l*\\*) args+=("$a") ;;' \
-                '    -l*) args+=("${a,,}") ;;' \
-                '    -*|*/*|*\\*) args+=("$a") ;;' \
-                '    *.[Ll][Ii][Bb])' \
-                '      if [ ! -f "$a" ]; then args+=("-Wl,${a,,}"); else args+=("$a"); fi' \
-                '      ;;' \
-                '    *) args+=("$a") ;;' \
-                '  esac' \
-                'done' \
-                'if [ "$prev_isystem" = 1 ]; then args+=("-isystem"); fi' \
-                "exec \"$real_bin\" \"\${args[@]}\"" | sudo tee "/usr/local/bin/$dst" >/dev/null
-              sudo chmod +x "/usr/local/bin/$dst"
-            done
             echo "/usr/local/bin" >> "$GITHUB_PATH"
-            /usr/local/bin/clang --version
+            clang --version
           fi
           if [ "$HAS_LINUX" = "true" ] && [ "$HAS_APPIMAGE" = "true" ]; then
             "$HOME/.local/bin/mx" sdk install appimage-runtime
@@ -507,162 +490,10 @@ jobs:
             if [ ! -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
               XWIN_ARCH="x86_64"
               if [ "$WINAPPSDK_ARCH" = "arm64" ]; then XWIN_ARCH="aarch64"; fi
-              "$HOME/.local/bin/xwin" --accept-license --arch "$XWIN_ARCH" --cache-dir "${RUNNER_TEMP}/xwin-cache" splat --output "$HOME/.cache/mbt/sdk/xwin"
-              rm -rf "${RUNNER_TEMP}/xwin-cache"
+              PATH="$HOME/.local/bin:$PATH" "$HOME/.local/bin/mx" sdk install windows --arch "$XWIN_ARCH" --accept-ms-license
+              rm -rf "$HOME/.cache/mbt/sdk/xwin/.xwin-cache"
             fi
-            python3 -c 'import sys, textwrap; exec(textwrap.dedent("""
-              import os
-              import sys
-
-              xwin_root = sys.argv[1]
-              inc_root = os.path.join(xwin_root, "sdk", "include")
-              um_dir = os.path.join(inc_root, "um")
-              winrt_dir = os.path.join(inc_root, "winrt")
-
-              if os.path.isdir(winrt_dir) and os.path.isdir(um_dir):
-                  for root, dirs, files in os.walk(winrt_dir):
-                      rel_dir = os.path.relpath(root, winrt_dir)
-                      dst_dir = um_dir if rel_dir == "." else os.path.join(um_dir, rel_dir)
-                      os.makedirs(dst_dir, exist_ok=True)
-                      for name in files:
-                          src = os.path.join(root, name)
-                          dst = os.path.join(dst_dir, name)
-                          if not os.path.lexists(dst):
-                              os.symlink(os.path.relpath(src, dst_dir), dst)
-
-              inc_dirs = [
-                  os.path.join(inc_root, "um"),
-                  os.path.join(inc_root, "shared"),
-                  os.path.join(inc_root, "ucrt"),
-                  os.path.join(xwin_root, "crt", "include"),
-              ]
-              for base in inc_dirs:
-                  if not os.path.isdir(base):
-                      continue
-                  for root, _, files in os.walk(base):
-                      for name in files:
-                          lower = name.lower()
-                          if lower != name:
-                              dst = os.path.join(root, lower)
-                              if not os.path.lexists(dst):
-                                  os.symlink(name, dst)
-
-              if os.path.isdir(um_dir):
-                  mswsock_lower = os.path.join(um_dir, "mswsock.h")
-                  mswsock_pascal = os.path.join(um_dir, "Mswsock.h")
-                  if os.path.lexists(mswsock_lower) and not os.path.lexists(mswsock_pascal):
-                      os.symlink("mswsock.h", mswsock_pascal)
-
-              lib_bases = [
-                  os.path.join(xwin_root, "sdk", "lib", "um"),
-                  os.path.join(xwin_root, "sdk", "lib", "ucrt"),
-                  os.path.join(xwin_root, "crt", "lib"),
-              ]
-              for base in lib_bases:
-                  if not os.path.isdir(base):
-                      continue
-                  for root, _, files in os.walk(base):
-                      for name in files:
-                          lower = name.lower()
-                          if lower.endswith(".lib") and lower != name:
-                              dst = os.path.join(root, lower)
-                              if not os.path.lexists(dst):
-                                  os.symlink(name, dst)
-
-              pascal_libs = [
-                  "Bcrypt.lib", "BCrypt.lib", "DbgHelp.lib", "Dbghelp.lib",
-                  "Ws2_32.lib", "Mswsock.lib", "User32.lib", "Gdi32.lib",
-                  "Advapi32.lib", "Shell32.lib", "Ole32.lib", "OleAut32.lib",
-                  "Shlwapi.lib", "Shcore.lib", "SHCore.lib", "Kernel32.lib",
-                  "Secur32.lib", "Crypt32.lib", "Winmm.lib", "Imm32.lib",
-                  "Dwmapi.lib", "Dwrite.lib", "RuntimeObject.lib",
-                  "Comdlg32.lib", "Comctl32.lib", "Version.lib",
-                  "Iphlpapi.lib", "Psapi.lib", "Userenv.lib", "Netapi32.lib",
-                  "PowrProf.lib", "Wtsapi32.lib", "Ntdll.lib",
-              ]
-              for base in lib_bases:
-                  if not os.path.isdir(base):
-                      continue
-                  for root, _, files in os.walk(base):
-                      existing = set(files)
-                      for pname in pascal_libs:
-                          lname = pname.lower()
-                          if lname in existing and not os.path.lexists(os.path.join(root, pname)):
-                              os.symlink(lname, os.path.join(root, pname))
-
-              required = ["Mswsock.h", "roapi.h", "shcore.h"]
-              missing = [h for h in required if not os.path.lexists(os.path.join(um_dir, h))]
-              if missing:
-                  subdirs = sorted(os.listdir(inc_root)) if os.path.isdir(inc_root) else []
-                  print(f"ERROR: Missing required xwin headers in {um_dir}: {missing}", file=sys.stderr)
-                  print(f"sdk/include subdirectories present: {subdirs}", file=sys.stderr)
-                  if os.path.isdir(winrt_dir):
-                      print(f"sdk/include/winrt sample: {sorted(os.listdir(winrt_dir))[:30]}", file=sys.stderr)
-                  sys.exit(1)
-              print(f"Verified xwin headers in {um_dir}: {required}")
-            """))' "$HOME/.cache/mbt/sdk/xwin"
-            printf '#include <emmintrin.h>\n__m128i f(void){ return _mm_set1_epi16(42); }\n' \
-              | /usr/local/bin/clang --target=x86_64-pc-windows-msvc -O2 \
-                  -isystem "$HOME/.cache/mbt/sdk/xwin/crt/include" \
-                  -isystem "$HOME/.cache/mbt/sdk/xwin/sdk/include/ucrt" \
-                  -c -x c - -o "${RUNNER_TEMP}/sse_check.obj"
-            if llvm-nm-19 --undefined-only "${RUNNER_TEMP}/sse_check.obj" | grep -q '_mm_set1_epi16'; then
-              echo "ERROR: _mm_set1_epi16 is still an undefined symbol in sse_check.obj" >&2
-              rm -f "${RUNNER_TEMP}/sse_check.obj"
-              exit 1
-            fi
-            rm -f "${RUNNER_TEMP}/sse_check.obj"
-            echo "Verified SSE2 intrinsics inline cleanly under xwin+clang"
             "$HOME/.local/bin/mx" sdk install winappsdk --version "$WINAPPSDK_VER" --arch "$WINAPPSDK_ARCH" --accept-ms-license
-            python3 -c 'import sys, textwrap; exec(textwrap.dedent("""
-              import json, os, re, sys
-
-              rt_dir = sys.argv[1]
-              disk_map = {}
-              for root, _, files in os.walk(rt_dir):
-                  for name in files:
-                      full = os.path.join(root, name)
-                      rel = os.path.relpath(full, rt_dir).replace("\\\\", "/")
-                      disk_map[rel.lower()] = rel
-
-              wanted = set()
-              manifest = os.path.join(rt_dir, "AppxManifest.xml")
-              if os.path.isfile(manifest):
-                  txt = open(manifest, encoding="utf-8", errors="ignore").read()
-                  for m in re.finditer(r"<Path>([^<]+)</Path>", txt):
-                      wanted.add(m.group(1).strip().replace("\\\\", "/"))
-                  for m in re.finditer(r"Path=\\"([^\\"]+)\\"", txt):
-                      wanted.add(m.group(1).strip().replace("\\\\", "/"))
-              meta = os.path.join(rt_dir, "winappsdk-meta.json")
-              if os.path.isfile(meta):
-                  data = json.load(open(meta, encoding="utf-8"))
-                  for entry in data.get("in_process_servers", []):
-                      p = entry.get("path", "") or entry.get("dll", "")
-                      if p:
-                          wanted.add(p.replace("\\\\", "/"))
-
-              exact_set = set(disk_map.values())
-              renamed = []
-              for rel in sorted(wanted):
-                  if rel in exact_set:
-                      continue
-                  actual_rel = disk_map.get(rel.lower())
-                  if actual_rel and actual_rel != rel:
-                      src = os.path.join(rt_dir, actual_rel)
-                      dst = os.path.join(rt_dir, rel)
-                      os.makedirs(os.path.dirname(dst), exist_ok=True)
-                      os.rename(src, dst)
-                      renamed.append(f"{actual_rel} -> {rel}")
-                      exact_set.discard(actual_rel)
-                      exact_set.add(rel)
-                      disk_map[rel.lower()] = rel
-
-              if "Microsoft.UI.Xaml.dll" not in exact_set:
-                  sample = sorted([v for v in exact_set if v.lower().endswith(".dll")])[:20]
-                  print(f"ERROR: Microsoft.UI.Xaml.dll missing in {rt_dir}; DLL sample: {sample}", file=sys.stderr)
-                  sys.exit(1)
-              print(f"Normalized winappsdk DLL casing in {rt_dir}: {len(renamed)} renamed -> {renamed}")
-            """))' "$HOME/.cache/mbt/sdk/winappsdk/$WINAPPSDK_VER/$WINAPPSDK_ARCH"
           fi
 
       - name: Build & pack cross targets (${{ needs.plan.outputs.cross_targets }})
@@ -672,7 +503,7 @@ jobs:
           LINUX_CROSS: "1"
           MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
           IN_PROJECT_DIR: ${{ inputs.project_dir }}
-          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_MANIFEST: ${{ needs.plan.outputs.manifest_path }}
           IN_VARIANT: ${{ inputs.variant }}
           CROSS_TARGETS: ${{ needs.plan.outputs.cross_targets }}
           HAS_LINUX: ${{ needs.plan.outputs.has_linux }}
@@ -704,7 +535,7 @@ jobs:
             export XWIN_DIR="$HOME/.cache/mbt/sdk/xwin"
           fi
 
-          MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
+          MANIFEST_PATH="${IN_MANIFEST}"
           MX_SECRETS_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mx-secrets.XXXXXX")"
           chmod 700 "$MX_SECRETS_DIR"
           trap 'rm -rf "$MX_SECRETS_DIR"' EXIT
@@ -793,8 +624,6 @@ jobs:
                 done
                 ;;
               windows-*)
-                mkdir -p "${IN_PROJECT_DIR}/_build/xtool/${target}/native-windows"
-                ln -sfn native-windows "${IN_PROJECT_DIR}/_build/xtool/${target}/native"
                 if [ -n "${WINDOWS_FORMATS:-}" ]; then
                   IFS=',' read -ra WIN_FMT_LIST <<< "$WINDOWS_FORMATS"
                   for raw_fmt in "${WIN_FMT_LIST[@]}"; do
@@ -890,7 +719,7 @@ jobs:
           path: |
             ~/.moon/registry
             ~/.cache/mbt
-          key: mbt-apple-${{ runner.arch }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
+          key: mbt-apple-${{ runner.arch }}-${{ hashFiles('**/moon.mod', '**/mx.jsonc', '**/mx.toml') }}
           restore-keys: mbt-apple-${{ runner.arch }}-
 
       - name: Install MoonBit & mx
@@ -913,7 +742,7 @@ jobs:
           MOON_WORK: off
           MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
           IN_PROJECT_DIR: ${{ inputs.project_dir }}
-          IN_MANIFEST: ${{ inputs.manifest }}
+          IN_MANIFEST: ${{ needs.plan.outputs.manifest_path }}
           IN_VARIANT: ${{ inputs.variant }}
           APPLE_TARGETS: ${{ needs.plan.outputs.apple_targets }}
           MACOS_FORMATS: ${{ needs.plan.outputs.macos_formats }}
@@ -938,7 +767,7 @@ jobs:
             moon update
           fi
 
-          MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
+          MANIFEST_PATH="${IN_MANIFEST}"
           MX_SECRETS_DIR="$(mktemp -d "${RUNNER_TEMP:-/tmp}/mx-secrets.XXXXXX")"
           chmod 700 "$MX_SECRETS_DIR"
           MX_KEYCHAIN=""

@@ -11,7 +11,7 @@ Cross-platform native build, packaging, signing, and deployment CLI (`opraying/x
 | `Plist/` | Standalone pure-MoonBit Apple XML & Binary (`bplist00`) Property List parser, `.mobileprovision` CMS inspector, typed `PlistValue` AST, deep-merge, Base64/CFDate & bounded decoder |
 | `Axml/` | Standalone pure-MoonBit Android Binary XML (`AXML`) & `resources.arsc` parser, encoder, and compiled APK manifest inspector |
 | `Desktop/` | Standalone pure-MoonBit freedesktop.org `.desktop` entry parser, AST & deterministic serializer |
-| `Manifest/` | Strict `mx.toml` parser, unknown-key rejection, `[variant.<name>]` overlays, `[app].channel` (`direct`/`store`), `[web]`/`[js]` runtime config, `[capabilities]` OS mapper & `cap-gen` |
+| `Manifest/` | Strict `mx.jsonc` (+ legacy `mx.toml`) parser, JSON Schema (`schemas/mx.schema.json`), unknown-key rejection, `variant.<name>` overlays, `app.channel` (`direct`/`store`), `web`/`js` runtime config, `capabilities` OS mapper & `cap-gen` |
 | `Doctor/` | Host, `MOON_WORK`, Apple/Keychain/Android/Linux/Windows/JS (`oxc-rolldown`, `node`, `bun`, `workerd`, `wrangler`, `hermes`, `hermesc`, `tsn`) toolchain probes & 16-target `BUILD`/`PACK`/`RUN` readiness matrix (`--json`) |
 | `Devices/` | Unified target discovery (`adb devices`, `xcrun simctl`/`devicectl`, `usbmuxd`, desktop, web) |
 | `Sdk/` | Cross-platform SDK probes & installers (`Xcode.xip` extractor, `xwin`, `winappsdk`, `linux-stubs`) |

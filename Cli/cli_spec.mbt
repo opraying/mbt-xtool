@@ -102,12 +102,12 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mx.toml",
+            about="Project directory containing mx.jsonc",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mx.toml",
+            about="Explicit path to mx.jsonc",
           ),
           @argparse.OptionArg(
             "out",
@@ -116,7 +116,7 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply named [variant.<name>] overlay from mx.toml",
+            about="Apply named [variant.<name>] overlay from mx.jsonc",
           ),
         ],
       ),
@@ -291,7 +291,7 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
       ),
       @argparse.Command(
         "new",
-        about="Scaffold a new cross-platform MoonBit app with mx.toml",
+        about="Scaffold a new cross-platform MoonBit app with mx.jsonc",
         options=[
           @argparse.OptionArg("name", about="Display name of the application"),
           @argparse.OptionArg("slug", about="URL/binary-safe executable slug"),
@@ -328,16 +328,16 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mx.toml",
+            about="Project directory containing mx.jsonc",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mx.toml",
+            about="Explicit path to mx.jsonc",
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply named [variant.<name>] overlay from mx.toml",
+            about="Apply named [variant.<name>] overlay from mx.jsonc",
           ),
           @argparse.OptionArg(
             "stub-lib",
@@ -394,12 +394,12 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mx.toml",
+            about="Project directory containing mx.jsonc",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mx.toml",
+            about="Explicit path to mx.jsonc",
           ),
           @argparse.OptionArg(
             "out",
@@ -408,7 +408,7 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply named [variant.<name>] overlay from mx.toml",
+            about="Apply named [variant.<name>] overlay from mx.jsonc",
           ),
           @argparse.OptionArg(
             "stub-lib",
@@ -519,16 +519,16 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mx.toml",
+            about="Project directory containing mx.jsonc",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mx.toml",
+            about="Explicit path to mx.jsonc",
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply a [variant.<name>] overlay from mx.toml",
+            about="Apply a [variant.<name>] overlay from mx.jsonc",
           ),
           @argparse.OptionArg(
             "poll-ms",
@@ -682,12 +682,12 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
           @argparse.OptionArg(
             "project",
             short='C',
-            about="Project directory containing mx.toml",
+            about="Project directory containing mx.jsonc",
           ),
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Explicit path to mx.toml",
+            about="Explicit path to mx.jsonc",
           ),
           @argparse.OptionArg(
             "out",
@@ -696,7 +696,7 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
           ),
           @argparse.OptionArg(
             "variant",
-            about="Apply named [variant.<name>] overlay from mx.toml",
+            about="Apply named [variant.<name>] overlay from mx.jsonc",
           ),
           @argparse.OptionArg(
             "stub-lib",
@@ -738,12 +738,12 @@ pub fn build_cli_command(prog_name~ : String = "mx") -> @argparse.Command {
       ),
       @argparse.Command(
         "cap-gen",
-        about="Generate opraying/caps SessionScope MoonBit allowlist from mx.toml",
+        about="Generate opraying/caps SessionScope MoonBit allowlist from mx.jsonc",
         options=[
           @argparse.OptionArg(
             "manifest",
             short='m',
-            about="Path to mx.toml (default: ./mx.toml)",
+            about="Path to mx.jsonc (default: ./mx.jsonc)",
           ),
           @argparse.OptionArg(
             "out",

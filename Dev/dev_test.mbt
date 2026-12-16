@@ -53,6 +53,10 @@ test "classify_change handles all four DevChangeKind variants" {
   assert_eq(@Dev.classify_change([]), @Dev.DevChangeKind::NoChange)
 
   assert_eq(
+    @Dev.classify_change(["mx.jsonc"]),
+    @Dev.DevChangeKind::ManifestChanged,
+  )
+  assert_eq(
     @Dev.classify_change(["mx.toml"]),
     @Dev.DevChangeKind::ManifestChanged,
   )

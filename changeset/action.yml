@@ -1,12 +1,12 @@
 name: "mx Changesets"
-description: "Changesets-style versioning and CHANGELOG management for MoonBit + mx.toml apps"
+description: "Changesets-style versioning and CHANGELOG management for MoonBit + mx.jsonc apps"
 inputs:
   mode:
     description: "Operation mode: status | version | extract-notes"
     required: false
     default: "status"
   working-directory:
-    description: "App directory containing mx.toml and .changeset/"
+    description: "App directory containing mx.jsonc (or mx.toml) and .changeset/"
     required: false
     default: "."
   version:
@@ -25,7 +25,7 @@ outputs:
     description: "Number of pending changeset files"
     value: ${{ steps.run.outputs.pending-count }}
   current-version:
-    description: "Current [app].version in mx.toml"
+    description: "Current app.version in mx.jsonc (or mx.toml)"
     value: ${{ steps.run.outputs.current-version }}
   next-version:
     description: "Computed next version (or current version if none pending)"
