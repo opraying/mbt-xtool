@@ -384,12 +384,32 @@ jobs:
               sudo apt-get install -y --no-install-recommends llvm-19 clang-19 lld-19
               rm -f "${RUNNER_TEMP}/llvm.sh"
             fi
-            for pair in "clang-19:clang" "clang++-19:clang++" "lld-19:lld" "lld-link-19:lld-link" "llvm-ar-19:llvm-ar" "llvm-rc-19:llvm-rc"; do
+            for pair in "lld-19:lld" "lld-link-19:lld-link" "llvm-ar-19:llvm-ar" "llvm-rc-19:llvm-rc"; do
               src="${pair%%:*}"
               dst="${pair##*:}"
               if command -v "$src" >/dev/null 2>&1; then
                 sudo ln -sf "$(command -v "$src")" "/usr/local/bin/$dst"
               fi
+            done
+            for pair in "clang-19:clang" "clang++-19:clang++"; do
+              src="${pair%%:*}"
+              dst="${pair##*:}"
+              real_bin="$(command -v "$src")"
+              sudo rm -f "/usr/local/bin/$dst"
+              printf '%s\n' \
+                '#!/usr/bin/env bash' \
+                'args=()' \
+                'for a in "$@"; do' \
+                '  case "$a" in' \
+                '    -*|*/*|*\\*) args+=("$a") ;;' \
+                '    *.[Ll][Ii][Bb])' \
+                '      if [ ! -f "$a" ]; then args+=("-Wl,${a,,}"); else args+=("$a"); fi' \
+                '      ;;' \
+                '    *) args+=("$a") ;;' \
+                '  esac' \
+                'done' \
+                "exec \"$real_bin\" \"\${args[@]}\"" | sudo tee "/usr/local/bin/$dst" >/dev/null
+              sudo chmod +x "/usr/local/bin/$dst"
             done
             echo "/usr/local/bin" >> "$GITHUB_PATH"
             /usr/local/bin/clang --version
