@@ -75,6 +75,37 @@ fn read_u32_le_inspect(data : Bytes, off : Int32) -> Int32 {
 }
 
 ///|
+fn read_u16_be_inspect(data : Bytes, off : Int32) -> Int32 {
+  if off < 0 || off > data.length() - 2 {
+    return -1
+  }
+  (data[off].to_int() << 8) | data[off + 1].to_int()
+}
+
+///|
+fn read_u32_be_inspect(data : Bytes, off : Int32) -> Int64 {
+  if off < 0 || off > data.length() - 4 {
+    return -1L
+  }
+  (data[off].to_int().to_int64() << 24) |
+  (data[off + 1].to_int().to_int64() << 16) |
+  (data[off + 2].to_int().to_int64() << 8) |
+  data[off + 3].to_int().to_int64()
+}
+
+///|
+fn read_u64_be_inspect(data : Bytes, off : Int32) -> Int64 {
+  if off < 0 || off > data.length() - 8 {
+    return -1L
+  }
+  let mut acc = 0L
+  for i = 0; i < 8; i = i + 1 {
+    acc = (acc << 8) | data[off + i].to_int().to_int64()
+  }
+  acc
+}
+
+///|
 fn is_pe_bytes(data : Bytes) -> Bool {
   if data.length() < 0x80 || data[0] != b'M' || data[1] != b'Z' {
     return false
@@ -1023,6 +1054,15 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
   if lower.has_suffix(".deb") {
     return inspect_deb_archive(clean, raw)
   }
+  if lower.has_suffix(".rpm") {
+    return inspect_rpm_archive(clean, raw)
+  }
+  if lower.has_suffix(".appimage") {
+    return inspect_appimage_file(clean, raw)
+  }
+  if lower.has_suffix(".dmg") {
+    return inspect_dmg_file(clean, raw)
+  }
   if lower.has_suffix(".mobileprovision") ||
     lower.has_suffix(".provisionprofile") {
     let prof = @Plist.parse_mobileprovision(raw) catch {
@@ -1156,8 +1196,132 @@ pub fn inspect_artifact(path : String) -> InspectReport raise XtoolError {
     return inspect_pe_bytes(clean, raw)
   }
   raise XtoolError(
-    "Unrecognized artifact format for '\{clean}' (supported: .app, .apk, .aab, .zip, .msix, .deb, .tar.gz, .mobileprovision, .plist/.entitlements, .desktop, .xml/.manifest, AXML, ELF, Mach-O, PE)",
+    "Unrecognized artifact format for '\{clean}' (supported: .app, .apk, .aab, .zip, .msix, .deb, .rpm, .AppImage, .dmg, .tar.gz, .mobileprovision, .plist/.entitlements, .desktop, .xml/.manifest, AXML, ELF, Mach-O, PE)",
   )
+}
+
+///|
+fn inspect_rpm_archive(
+  path : String,
+  raw : Bytes,
+) -> InspectReport raise XtoolError {
+  if raw.length() < 96 ||
+    raw[0] != b'\xed' ||
+    raw[1] != b'\xab' ||
+    raw[2] != b'\xee' ||
+    raw[3] != b'\xdb' {
+    raise XtoolError("Invalid .rpm lead magic header: '\{path}'")
+  }
+  let major = raw[4].to_int()
+  let minor = raw[5].to_int()
+  let rpm_type = read_u16_be_inspect(raw, 6)
+  let arch_num = read_u16_be_inspect(raw, 8)
+  let lead_name = tar_read_cstr(raw, 10, 66)
+  let has_sig_header = raw.length() >= 104 &&
+    raw[96] == b'\x8e' &&
+    raw[97] == b'\xad' &&
+    raw[98] == b'\xe8' &&
+    raw[99] == b'\x01'
+  let type_label = match rpm_type {
+    0 => "binary"
+    1 => "source"
+    _ => "unknown(\{rpm_type})"
+  }
+  let warnings : Array[String] = []
+  if !has_sig_header {
+    warnings.push("RPM is missing signature header magic (0x8eade801 at offset 96)")
+  }
+  let fields : Array[(String, String)] = [
+    ("rpm_version", "\{major}.\{minor}"),
+    ("type", type_label),
+    ("arch_num", "\{arch_num}"),
+    ("name", lead_name),
+    ("signature_header", if has_sig_header { "present" } else { "missing" }),
+  ]
+  { path, kind: "rpm", ok: has_sig_header, fields, warnings, }
+}
+
+///|
+fn inspect_appimage_file(
+  path : String,
+  raw : Bytes,
+) -> InspectReport raise XtoolError {
+  let has_elf = raw.length() >= 16 &&
+    raw[0] == b'\x7f' &&
+    raw[1] == b'E' &&
+    raw[2] == b'L' &&
+    raw[3] == b'F'
+  let type2_magic = has_elf &&
+    raw[8] == b'A' &&
+    raw[9] == b'I' &&
+    raw[10] == b'\x02'
+  let max_scan = if raw.length() < 2 * 1024 * 1024 {
+    raw.length()
+  } else {
+    2 * 1024 * 1024
+  }
+  let mut sqfs_off = -1
+  let mut i = 0
+  while i <= max_scan - 4 {
+    if raw[i] == b'h' &&
+      raw[i + 1] == b's' &&
+      raw[i + 2] == b'q' &&
+      raw[i + 3] == b's' {
+      sqfs_off = i
+      break
+    }
+    i += 1
+  }
+  if !has_elf && sqfs_off < 0 {
+    raise XtoolError("Invalid .AppImage header (no ELF or SquashFS magic): '\{path}'")
+  }
+  let warnings : Array[String] = []
+  if sqfs_off < 0 {
+    warnings.push("AppImage ELF runtime has no embedded SquashFS (hsqs) filesystem")
+  }
+  let fields : Array[(String, String)] = [
+    ("has_elf_runtime", if has_elf { "true" } else { "false" }),
+    ("type2_magic", if type2_magic { "true" } else { "false" }),
+    ("squashfs_offset", if sqfs_off >= 0 { "\{sqfs_off}" } else { "missing" }),
+  ]
+  { path, kind: "appimage", ok: sqfs_off >= 0, fields, warnings, }
+}
+
+///|
+fn inspect_dmg_file(
+  path : String,
+  raw : Bytes,
+) -> InspectReport raise XtoolError {
+  if raw.length() < 512 {
+    raise XtoolError("Invalid .dmg UDIF koly trailer (file < 512 bytes): '\{path}'")
+  }
+  let t = raw.length() - 512
+  if raw[t] != b'k' ||
+    raw[t + 1] != b'o' ||
+    raw[t + 2] != b'l' ||
+    raw[t + 3] != b'y' {
+    raise XtoolError("Invalid .dmg UDIF koly trailer: '\{path}'")
+  }
+  let version = read_u32_be_inspect(raw, t + 4)
+  let data_fork_bytes = read_u64_be_inspect(raw, t + 32)
+  let xml_off = read_u64_be_inspect(raw, t + 216)
+  let xml_len = read_u64_be_inspect(raw, t + 224)
+  let t64 = t.to_int64()
+  let xml_valid = xml_off >= 0L &&
+    xml_len > 0L &&
+    xml_len <= t64 &&
+    xml_off <= t64 - xml_len
+  let warnings : Array[String] = []
+  if !xml_valid {
+    warnings.push("DMG koly XML plist offset/length is out of bounds")
+  }
+  let fields : Array[(String, String)] = [
+    ("udif_version", "\{version}"),
+    ("data_fork_bytes", "\{data_fork_bytes}"),
+    ("xml_plist_offset", "\{xml_off}"),
+    ("xml_plist_bytes", "\{xml_len}"),
+  ]
+  { path, kind: "dmg", ok: xml_valid, fields, warnings, }
 }
 
 ///|

@@ -638,5 +638,82 @@ test "inspect_artifact inspects windows zip PE manifest and detects missing XAML
   assert_true(tgz_rep.ok)
   assert_true(tgz_rep.to_text().contains("binaries: app/bin/demo-中文"))
 
+  // Regression: inspect_artifact handles .rpm, .AppImage, and .dmg (including truncated .dmg error)
+  let rpm_path = "\{base}/demo.rpm"
+  ignore(
+    @CoreFfi.rpm_pack(
+      Json::object({
+        "out_path": Json::string(rpm_path),
+        "name": Json::string("demo"),
+        "version": Json::string("0.1.0"),
+        "release": Json::string("1"),
+        "arch": Json::string("x86_64"),
+        "summary": Json::string("Demo RPM"),
+        "license": Json::string("Apache-2.0"),
+        "requires": Json::array([]),
+        "entries": Json::array([
+          Json::object({
+            "rpm_path": Json::string("/usr/bin/demo"),
+            "content_utf8": Json::string("#!/bin/sh\necho ok\n"),
+            "mode": Json::number(493.0),
+          }),
+        ]),
+      }).stringify(),
+    ),
+  )
+  let rpm_rep = @Xtool.inspect_artifact(rpm_path)
+  assert_eq(rpm_rep.kind, "rpm")
+  assert_true(rpm_rep.ok)
+
+  let appimg_path = "\{base}/demo.AppImage"
+  ignore(
+    @CoreFfi.appimage_pack(
+      Json::object({
+        "out_path": Json::string(appimg_path),
+        "entries": Json::array([
+          Json::object({
+            "path": Json::string("AppRun"),
+            "content_utf8": Json::string("#!/bin/sh\necho ok\n"),
+            "mode": Json::number(493.0),
+          }),
+        ]),
+      }).stringify(),
+    ),
+  )
+  let appimg_rep = @Xtool.inspect_artifact(appimg_path)
+  assert_eq(appimg_rep.kind, "appimage")
+  assert_true(appimg_rep.ok)
+  assert_true(appimg_rep.to_text().contains("squashfs_offset: 0"))
+
+  let dmg_arr = FixedArray::make(544, b'\x00')
+  let xml_bytes = @utf8.encode("<plist><dict/></plist>"[:])
+  for i = 0; i < xml_bytes.length(); i = i + 1 {
+    dmg_arr[i] = xml_bytes[i]
+  }
+  let t = 32
+  dmg_arr[t] = b'k'
+  dmg_arr[t + 1] = b'o'
+  dmg_arr[t + 2] = b'l'
+  dmg_arr[t + 3] = b'y'
+  dmg_arr[t + 7] = b'\x04' // udif_version = 4
+  dmg_arr[t + 223] = b'\x00' // xml_off = 0
+  dmg_arr[t + 231] = xml_bytes.length().to_byte() // xml_len
+  let dmg_path = "\{base}/demo.dmg"
+  @CoreFfi.fs_write_bytes(dmg_path, Bytes::from_array(dmg_arr[:]))
+  let dmg_rep = @Xtool.inspect_artifact(dmg_path)
+  assert_eq(dmg_rep.kind, "dmg")
+  assert_true(dmg_rep.ok)
+  assert_true(dmg_rep.to_text().contains("udif_version: 4"))
+
+  let bad_dmg_path = "\{base}/short.dmg"
+  @CoreFfi.fs_write_bytes(bad_dmg_path, b"not-a-dmg")
+  let bad_dmg_err = try {
+    let _ = @Xtool.inspect_artifact(bad_dmg_path)
+    false
+  } catch {
+    @Xtool.XtoolError(_) => true
+  }
+  assert_true(bad_dmg_err)
+
   @CoreFfi.fs_remove_all(base)
 }
