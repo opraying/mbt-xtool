@@ -169,7 +169,6 @@ jobs:
       winappsdk_arch: ${{ steps.resolve.outputs.winappsdk_arch }}
       linux_formats: ${{ steps.resolve.outputs.linux_formats }}
       cross_targets: ${{ steps.resolve.outputs.cross_targets }}
-      windows_targets: ${{ steps.resolve.outputs.windows_targets }}
       apple_targets: ${{ steps.resolve.outputs.apple_targets }}
     steps:
       - uses: actions/checkout@v4
@@ -279,9 +278,9 @@ jobs:
             const macos = tokens.filter((t) => t.startsWith("macos-"));
             const ios = tokens.filter((t) => t.startsWith("ios-"));
 
-            const crossTargets = [...(hasWeb ? ["web"] : []), ...linux, ...android];
+            const crossTargets = [...(hasWeb ? ["web"] : []), ...linux, ...windows, ...android];
             const appleTargets = [...macos, ...ios];
-            const known = new Set([...crossTargets, ...windows, ...appleTargets]);
+            const known = new Set([...crossTargets, ...appleTargets]);
             const unknown = tokens.filter((t) => !known.has(t));
             if (unknown.length > 0) {
               throw new Error(`Unsupported target(s) in release-app.yml: ${unknown.join(", ")}`);
@@ -311,7 +310,6 @@ jobs:
             console.log(`winappsdk_arch=${winappsdkArch}`);
             console.log(`linux_formats=${linuxFmtList.join(",")}`);
             console.log(`cross_targets=${crossTargets.join(",")}`);
-            console.log(`windows_targets=${windows.join(",")}`);
             console.log(`apple_targets=${appleTargets.join(",")}`);
           EOF
 
@@ -333,16 +331,20 @@ jobs:
           restore-keys: mbt-cross-${{ runner.os }}-${{ runner.arch }}-
 
       - uses: mlugg/setup-zig@v2
-        if: needs.plan.outputs.has_linux == 'true'
+        if: needs.plan.outputs.has_linux == 'true' || needs.plan.outputs.has_windows == 'true'
         with:
           version: ${{ inputs.zig_version }}
 
-      - name: Install MoonBit, mx & Linux SDKs
+      - name: Install MoonBit, mx & cross toolchains
         shell: bash
         env:
           MX_REQ_VERSION: ${{ inputs.mx_version }}
           HAS_LINUX: ${{ needs.plan.outputs.has_linux }}
+          HAS_WINDOWS: ${{ needs.plan.outputs.has_windows }}
           HAS_APPIMAGE: ${{ needs.plan.outputs.has_appimage }}
+          WINAPPSDK_VER: ${{ needs.plan.outputs.winappsdk_version }}
+          WINAPPSDK_ARCH: ${{ needs.plan.outputs.winappsdk_arch }}
+          ACCEPT_MS: ${{ inputs.accept_ms_license }}
         run: |
           set -euo pipefail
           curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
@@ -353,15 +355,31 @@ jobs:
           curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
-          if [ "$HAS_LINUX" = "true" ]; then
+          if [ "$HAS_LINUX" = "true" ] || [ "$HAS_WINDOWS" = "true" ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends llvm clang lld
             if ! command -v llvm-ifs >/dev/null 2>&1; then
-              sudo apt-get update
-              sudo apt-get install -y --no-install-recommends llvm
+              IFS_BIN="$(command -v llvm-ifs-18 || ls /usr/lib/llvm-*/bin/llvm-ifs 2>/dev/null | head -n1 || true)"
+              if [ -n "$IFS_BIN" ]; then
+                sudo ln -sf "$IFS_BIN" /usr/local/bin/llvm-ifs
+              fi
             fi
-            "$HOME/.local/bin/mx" sdk install linux-stubs
-            if [ "$HAS_APPIMAGE" = "true" ]; then
-              "$HOME/.local/bin/mx" sdk install appimage-runtime
+          fi
+          if [ "$HAS_LINUX" = "true" ] && [ "$HAS_APPIMAGE" = "true" ]; then
+            "$HOME/.local/bin/mx" sdk install appimage-runtime
+          fi
+          if [ "$HAS_WINDOWS" = "true" ] && [ "$ACCEPT_MS" = "true" ]; then
+            if ! command -v xwin >/dev/null 2>&1; then
+              XWIN_TAG="$(curl -fsSL -o /dev/null -w '%{url_effective}' https://github.com/Jake-Shadle/xwin/releases/latest)"
+              XWIN_VER="${XWIN_TAG##*/}"
+              curl -fsSL "https://github.com/Jake-Shadle/xwin/releases/download/${XWIN_VER}/xwin-${XWIN_VER}-x86_64-unknown-linux-musl.tar.gz" \
+                | tar -xz --strip-components=1 -C "$HOME/.local/bin" "xwin-${XWIN_VER}-x86_64-unknown-linux-musl/xwin"
+              chmod +x "$HOME/.local/bin/xwin"
             fi
+            if [ ! -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
+              "$HOME/.local/bin/xwin" --accept-license splat --output "$HOME/.cache/mbt/sdk/xwin"
+            fi
+            "$HOME/.local/bin/mx" sdk install winappsdk --version "$WINAPPSDK_VER" --arch "$WINAPPSDK_ARCH" --accept-ms-license
           fi
 
       - name: Build & pack cross targets (${{ needs.plan.outputs.cross_targets }})
@@ -373,11 +391,16 @@ jobs:
           IN_MANIFEST: ${{ inputs.manifest }}
           IN_VARIANT: ${{ inputs.variant }}
           CROSS_TARGETS: ${{ needs.plan.outputs.cross_targets }}
+          HAS_LINUX: ${{ needs.plan.outputs.has_linux }}
           LINUX_FORMATS: ${{ needs.plan.outputs.linux_formats }}
+          IN_WINDOWS_FORMAT: ${{ inputs.windows_format }}
           IN_ANDROID_FORMAT: ${{ inputs.android_format }}
           SLUG: ${{ needs.plan.outputs.slug }}
           TAG: ${{ needs.plan.outputs.tag }}
           MX_GPG_KEY: ${{ secrets.MX_GPG_KEY }}
+          MX_WINDOWS_CERT_PATH: ${{ secrets.MX_WINDOWS_CERT_PATH }}
+          MX_WINDOWS_CERT_PASSWORD: ${{ secrets.MX_WINDOWS_CERT_PASSWORD }}
+          MX_WINDOWS_SIGN_COMMAND: ${{ secrets.MX_WINDOWS_SIGN_COMMAND }}
           MX_ANDROID_KEYSTORE: ${{ secrets.MX_ANDROID_KEYSTORE }}
           MX_ANDROID_KEYSTORE_PASS: ${{ secrets.MX_ANDROID_KEYSTORE_PASS }}
           MX_ANDROID_KEY_ALIAS: ${{ secrets.MX_ANDROID_KEY_ALIAS }}
@@ -399,6 +422,21 @@ jobs:
           }
           EOF
             moon update
+          fi
+
+          if [ -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
+            export XWIN_DIR="$HOME/.cache/mbt/sdk/xwin"
+          fi
+          if [ "$HAS_LINUX" = "true" ]; then
+            (cd "$IN_PROJECT_DIR" && moon install)
+            if [ -d "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" ]; then
+              if echo ",${CROSS_TARGETS}," | grep -q ",linux-x86_64,"; then
+                mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch x86_64
+              fi
+              if echo ",${CROSS_TARGETS}," | grep -q ",linux-arm64,"; then
+                mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch aarch64
+              fi
+            fi
           fi
 
           MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
@@ -432,6 +470,13 @@ jobs:
                   mx "${args[@]}"
                 fi
                 for f in "dist-ci/${target}"/*.deb "dist-ci/${target}"/*.rpm "dist-ci/${target}"/*.tar.gz "dist-ci/${target}"/*.AppImage "dist-ci/${target}"/*.asc; do
+                  cp -f "$f" release-staging/
+                done
+                ;;
+              windows-*)
+                if [ -n "$IN_WINDOWS_FORMAT" ]; then args+=(-f "$IN_WINDOWS_FORMAT"); fi
+                mx "${args[@]}"
+                for f in "dist-ci/${target}"/*.zip "dist-ci/${target}"/*.msix; do
                   cp -f "$f" release-staging/
                 done
                 ;;
@@ -543,6 +588,21 @@ jobs:
             moon update
           fi
 
+          if [ -d "$HOME/.cache/mbt/sdk/xwin/crt" ]; then
+            export XWIN_DIR="$HOME/.cache/mbt/sdk/xwin"
+          fi
+          if [ "$HAS_LINUX" = "true" ]; then
+            (cd "$IN_PROJECT_DIR" && moon install)
+            if [ -d "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" ]; then
+              if echo ",${CROSS_TARGETS}," | grep -q ",linux-x86_64,"; then
+                mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch x86_64
+              fi
+              if echo ",${CROSS_TARGETS}," | grep -q ",linux-arm64,"; then
+                mx sdk install linux-stubs --mbt-linux "${IN_PROJECT_DIR}/.mooncakes/opraying/linux" --arch aarch64
+              fi
+            fi
+          fi
+
           MANIFEST_PATH="${IN_MANIFEST:-${IN_PROJECT_DIR}/mx.toml}"
           mkdir -p release-staging
           shopt -s nullglob
@@ -588,113 +648,8 @@ jobs:
           path: release-staging/*
           if-no-files-found: error
 
-  pack-windows:
-    needs: plan
-    if: needs.plan.outputs.has_windows == 'true' && inputs.create_release
-    runs-on: windows-2022
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ inputs.ref || github.sha }}
-
-      - uses: actions/cache@v4
-        with:
-          path: |
-            ~/.moon/registry
-            ~/.cache/mbt
-          key: mbt-win-${{ runner.arch }}-${{ hashFiles('**/moon.mod', '**/mx.toml') }}
-          restore-keys: mbt-win-${{ runner.arch }}-
-
-      - uses: ilammy/msvc-dev-cmd@v1
-
-      - name: Install MoonBit, mx & WinAppSDK
-        shell: pwsh
-        env:
-          MX_REQ_VERSION: ${{ inputs.mx_version }}
-          WINAPPSDK_VER: ${{ needs.plan.outputs.winappsdk_version }}
-          WINAPPSDK_ARCH: ${{ needs.plan.outputs.winappsdk_arch }}
-          ACCEPT_MS: ${{ inputs.accept_ms_license }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          Set-ExecutionPolicy RemoteSigned -Scope CurrentUser
-          irm https://cli.moonbitlang.com/install/powershell.ps1 | iex
-          $MoonBin = Join-Path $env:USERPROFILE ".moon\bin"
-          "$MoonBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-          $LocalBin = Join-Path $env:USERPROFILE ".local\bin"
-          $env:MX_INSTALL_DIR = $LocalBin
-          if ($env:MX_REQ_VERSION -ne "latest" -and $env:MX_REQ_VERSION) {
-            $env:MX_VERSION = $env:MX_REQ_VERSION
-          }
-          $tmp = Join-Path $env:RUNNER_TEMP "install-mx.ps1"
-          Invoke-WebRequest -Uri "https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.ps1" -OutFile $tmp
-          & $tmp
-          "$LocalBin" | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
-
-          if ($env:ACCEPT_MS -eq "true") {
-            & (Join-Path $LocalBin "mx.exe") sdk install winappsdk --version $env:WINAPPSDK_VER --arch $env:WINAPPSDK_ARCH --accept-ms-license
-            if ($LASTEXITCODE -ne 0) { throw "mx sdk install winappsdk failed" }
-          }
-
-      - name: Build & pack Windows targets (${{ needs.plan.outputs.windows_targets }})
-        shell: pwsh
-        env:
-          MOON_WORK: off
-          MOON_REGISTRY_URL: ${{ inputs.moon_registry_url }}
-          IN_PROJECT_DIR: ${{ inputs.project_dir }}
-          IN_MANIFEST: ${{ inputs.manifest }}
-          IN_VARIANT: ${{ inputs.variant }}
-          WINDOWS_TARGETS: ${{ needs.plan.outputs.windows_targets }}
-          IN_WINDOWS_FORMAT: ${{ inputs.windows_format }}
-          MX_WINDOWS_CERT_PATH: ${{ secrets.MX_WINDOWS_CERT_PATH }}
-          MX_WINDOWS_CERT_PASSWORD: ${{ secrets.MX_WINDOWS_CERT_PASSWORD }}
-          MX_WINDOWS_SIGN_COMMAND: ${{ secrets.MX_WINDOWS_SIGN_COMMAND }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          Remove-Item Env:MOON_REGISTRY_API, Env:MOONCAKES_REGISTRY -ErrorAction SilentlyContinue
-          $regUrl = if ($env:MOON_REGISTRY_URL) { $env:MOON_REGISTRY_URL.Trim().TrimEnd('/') } else { "" }
-          if ($regUrl) {
-            $moonDir = Join-Path $env:USERPROFILE ".moon"
-            New-Item -ItemType Directory -Force -Path $moonDir | Out-Null
-            $idxDir = Join-Path $moonDir "registry\index"
-            if (Test-Path $idxDir) { Remove-Item -Recurse -Force $idxDir }
-            $cfg = @{
-              api = $regUrl
-              download = $regUrl
-              index = "$regUrl/git/index"
-              symbols = "$regUrl/symbols.zip"
-            } | ConvertTo-Json
-            [System.IO.File]::WriteAllText((Join-Path $moonDir "config.json"), $cfg, [System.Text.UTF8Encoding]::new($false))
-            moon update
-            if ($LASTEXITCODE -ne 0) { throw "moon update failed for $regUrl" }
-          }
-
-          $manifestPath = if ($env:IN_MANIFEST) { $env:IN_MANIFEST } else { "$($env:IN_PROJECT_DIR)/mx.toml" }
-          New-Item -ItemType Directory -Force -Path "release-staging" | Out-Null
-          foreach ($raw in ($env:WINDOWS_TARGETS -split ',')) {
-            $target = $raw.Trim()
-            if (-not $target) { continue }
-            $args = @("pack", "-t", $target, "--release", "-C", $env:IN_PROJECT_DIR, "-m", $manifestPath, "-o", "dist-ci")
-            if ($env:IN_VARIANT) { $args += @("--variant", $env:IN_VARIANT) }
-            if ($env:IN_WINDOWS_FORMAT) { $args += @("-f", $env:IN_WINDOWS_FORMAT) }
-            & mx @args
-            if ($LASTEXITCODE -ne 0) { throw "mx pack failed for $target" }
-
-            $outDir = Join-Path "dist-ci" $target
-            Get-ChildItem -Path $outDir -File | Where-Object { $_.Extension -in ".zip", ".msix" } | ForEach-Object {
-              Copy-Item -Force $_.FullName "release-staging/"
-            }
-          }
-          Get-ChildItem "release-staging"
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-windows
-          path: release-staging/*
-          if-no-files-found: error
-
   release:
-    needs: [plan, pack-cross, deploy-pages, pack-apple, pack-windows]
+    needs: [plan, pack-cross, deploy-pages, pack-apple]
     if: ${{ !failure() && !cancelled() && inputs.create_release }}
     runs-on: ubuntu-24.04
     outputs:
