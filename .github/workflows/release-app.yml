@@ -645,6 +645,8 @@ jobs:
                 done
                 ;;
               windows-*)
+                mkdir -p "${IN_PROJECT_DIR}/_build/xtool/${target}/native-windows"
+                ln -sfn native-windows "${IN_PROJECT_DIR}/_build/xtool/${target}/native"
                 if [ -n "${WINDOWS_FORMATS:-}" ]; then
                   IFS=',' read -ra WIN_FMT_LIST <<< "$WINDOWS_FORMATS"
                   for raw_fmt in "${WIN_FMT_LIST[@]}"; do
