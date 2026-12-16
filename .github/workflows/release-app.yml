@@ -411,7 +411,8 @@ jobs:
               "$HOME/.local/bin/xwin" --accept-license --arch "$XWIN_ARCH" --cache-dir "${RUNNER_TEMP}/xwin-cache" splat --output "$HOME/.cache/mbt/sdk/xwin"
               rm -rf "${RUNNER_TEMP}/xwin-cache"
             fi
-            sed 's/^              //' <<'PY' | python3 - "$HOME/.cache/mbt/sdk/xwin"
+            python3 -c 'import sys, textwrap
+            exec(textwrap.dedent("""
               import os
               import sys
 
@@ -480,7 +481,7 @@ jobs:
                       print(f"sdk/include/winrt sample: {sorted(os.listdir(winrt_dir))[:30]}", file=sys.stderr)
                   sys.exit(1)
               print(f"Verified xwin headers in {um_dir}: {required}")
-            PY
+            """))' "$HOME/.cache/mbt/sdk/xwin"
             "$HOME/.local/bin/mx" sdk install winappsdk --version "$WINAPPSDK_VER" --arch "$WINAPPSDK_ARCH" --accept-ms-license
           fi
 
