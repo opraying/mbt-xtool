@@ -411,8 +411,7 @@ jobs:
               "$HOME/.local/bin/xwin" --accept-license --arch "$XWIN_ARCH" --cache-dir "${RUNNER_TEMP}/xwin-cache" splat --output "$HOME/.cache/mbt/sdk/xwin"
               rm -rf "${RUNNER_TEMP}/xwin-cache"
             fi
-            python3 -c 'import sys, textwrap
-            exec(textwrap.dedent("""
+            python3 -c 'import sys, textwrap; exec(textwrap.dedent("""
               import os
               import sys
 
