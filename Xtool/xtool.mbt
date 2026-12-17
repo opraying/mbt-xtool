@@ -401,6 +401,27 @@ pub async fn XtoolContext::build(
     }
     _ => ""
   }
+  // `android.jni_stubs`: extra static archives / objects linked into the
+  // JNI `.so`. moon drops prebuild `link_configs` (e.g. wgpu-native's
+  // `-lwgpu_native`) for `foreign_library` entries, so native kits must be
+  // named here. Relative paths resolve against the project directory.
+  let stub_libs = match target {
+    AndroidArm64 | AndroidX86_64 => {
+      let all = stub_libs.copy()
+      for s in self.manifest.android.jni_stubs {
+        let t = s.trim().to_owned()
+        if t.is_empty() {
+          continue
+        }
+        let is_abs = t.has_prefix("/") ||
+          t.has_prefix("\\") ||
+          (t.length() > 1 && t[1] == ':')
+        all.push(if is_abs { t } else { join_path(self.project_dir, t) })
+      }
+      all
+    }
+    _ => stub_libs
+  }
   let plan = @Build.BuildPlan::new(
     project_dir=self.project_dir,
     entry_pkg~,

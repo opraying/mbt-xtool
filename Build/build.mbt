@@ -1149,6 +1149,25 @@ async fn find_built_artifact_with_ext(
 }
 
 ///|
+/// True when the entry package declares `pkgtype(kind: "foreign_library")`
+/// (`moon.pkg`) or a `"foreign_library"` kind (`moon.pkg.json`).
+fn entry_is_foreign_library(project_dir : String, entry_pkg : String) -> Bool {
+  let clean = entry_pkg.trim().to_owned()
+  let dir = if clean == "." || clean.is_empty() {
+    project_dir
+  } else {
+    join_path(project_dir, clean)
+  }
+  for fname in ["moon.pkg", "moon.pkg.json"] {
+    let raw = @CoreFfi.fs_read_text(join_path(dir, fname)) catch {
+      _ => continue
+    }
+    return raw.contains("foreign_library")
+  }
+  false
+}
+
+///|
 async fn find_built_artifact(
   project_dir : String,
   target_dir : String,
@@ -1167,6 +1186,25 @@ async fn find_built_artifact(
     }
   } else {
     [backend]
+  }
+  // A `foreign_library` entry only ever produces an archive; an `.exe` next
+  // to it is a leftover from an earlier executable build of the same package
+  // and must not be packaged (it lacks the JNI exports).
+  if allow_archive &&
+    backend == "native" &&
+    entry_is_foreign_library(project_dir, entry_pkg) {
+    for b in backends {
+      let build_root = join_path(target_dir, "\{b}/\{profile}/build")
+      if !(@fs.exists(build_root) catch { _ => false }) {
+        continue
+      }
+      let archive = find_built_artifact_with_ext(
+        project_dir, build_root, ".a", entry_pkg,
+      )
+      if !archive.is_empty() {
+        return archive
+      }
+    }
   }
   let ext = if backend == "js" { ".js" } else { ".exe" }
   for b in backends {
