@@ -13,6 +13,10 @@
 /dist/
 /rust/
 /docs/
+/schemas/
+/setup/
+/changeset/
+/.gemini-task/
 **/pkg.generated.mbti
 !**/*.generated.mbt
 .DS_Store
