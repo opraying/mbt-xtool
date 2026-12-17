@@ -17,7 +17,7 @@ Self-hosted **private** Apple SDK cache repository for single-Ubuntu cross-compi
    - `source`: **`runner`** (default — extracts the preinstalled Xcode from GitHub's hosted macOS runner; no Apple ID or 2FA needed)
    - `runner_os`: **`macos-26`** (includes Xcode 26+ / macOS 26 & iOS 26 Liquid Glass SDKs; choose `macos-15` if macOS 15 / Xcode 16 is preferred)
    - `xcode_version`: `latest` (or pin e.g. `26.2`)
-   - `platforms`: `MacOSX,iPhoneOS,iPhoneSimulator`
+   - `platforms`: `MacOSX,iPhoneOS,iPhoneSimulator,WatchOS,WatchSimulator,AppleTVOS,AppleTVSimulator,XROS,XRSimulator` (macOS, iOS/iPadOS, watchOS, tvOS, visionOS + Simulators)
    - `bundle_mode`: `both` (publishes both per-platform `MacOSX*.sdk.tar.gz` / `iPhoneOS*.sdk.tar.gz` and combined `apple-sdks-<tag>-slim.tar.gz` + `SHA256SUMS.txt` + `sdk-manifest.json`)
 3. **Create a read-only token (`MX_DARWIN_SDK_TOKEN`)**:
    - Create a GitHub Fine-Grained Personal Access Token scoped **only** to this private `darwin-sdk-cache` repository with **`Contents: Read-only`** permission.

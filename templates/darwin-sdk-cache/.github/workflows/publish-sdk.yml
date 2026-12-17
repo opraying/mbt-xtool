@@ -29,7 +29,7 @@ on:
         description: "Comma-separated platform SDKs (or 'all')"
         required: false
         type: string
-        default: "MacOSX,iPhoneOS,iPhoneSimulator"
+        default: "MacOSX,iPhoneOS,iPhoneSimulator,WatchOS,WatchSimulator,AppleTVOS,AppleTVSimulator,XROS,XRSimulator"
       bundle_mode:
         description: "Release asset packaging layout"
         required: true

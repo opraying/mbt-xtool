@@ -117,12 +117,12 @@ on:
         description: "Release tag inside darwin_sdk_repo"
         required: false
         type: string
-        default: "v15.4"
+        default: "xcode-26.6"
       darwin_sdk_asset:
         description: "Release tarball asset filename inside darwin_sdk_repo"
         required: false
         type: string
-        default: "MacOSX15.4.sdk.tar.gz"
+        default: "apple-sdks-xcode-26.6-slim.tar.gz"
     secrets:
       MX_DARWIN_SDK_TOKEN:
         description: "Token with read access to private darwin_sdk_repo (defaults to GITHUB_TOKEN when same repo)"
@@ -475,15 +475,38 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
-      - uses: actions/cache@v4
+      - name: Cache cross SDKs (Darwin sysroot / xwin / WinAppSDK / AppImage)
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/mbt/sdk
+          key: mbt-sdk-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.darwin_sdk_tag }}-${{ inputs.darwin_sdk_asset }}-${{ needs.plan.outputs.winappsdk_version }}-${{ needs.plan.outputs.winappsdk_arch }}-${{ inputs.accept_ms_license }}
+          restore-keys: |
+            mbt-sdk-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.darwin_sdk_tag }}-
+            mbt-sdk-v2-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache MoonBit & mx CLI toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin
+            ~/.moon/bin
+            ~/.moon/lib
+            ~/.moon/include
+          key: mbt-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.mx_version }}
+          restore-keys: |
+            mbt-tools-v2-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache registry packages & incremental build artifacts
+        uses: actions/cache@v4
         with:
           path: |
             ~/.moon/registry
-            ~/.cache/mbt
-          key: mbt-cross-${{ runner.os }}-${{ runner.arch }}-${{ inputs.darwin_sdk_tag }}-${{ inputs.darwin_sdk_asset }}-${{ hashFiles('**/moon.mod', '**/mx.jsonc', '**/mx.toml') }}
+            ${{ inputs.project_dir }}/.mooncakes
+            ${{ inputs.project_dir }}/_build
+          key: mbt-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.project_dir }}-${{ hashFiles('**/moon.mod', '**/mx.jsonc', '**/mx.toml') }}
           restore-keys: |
-            mbt-cross-${{ runner.os }}-${{ runner.arch }}-${{ inputs.darwin_sdk_tag }}-
-            mbt-cross-${{ runner.os }}-${{ runner.arch }}-
+            mbt-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.project_dir }}-
+            mbt-build-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - uses: mlugg/setup-zig@v2
         if: needs.plan.outputs.has_linux == 'true' || needs.plan.outputs.has_windows == 'true'
@@ -510,12 +533,24 @@ jobs:
           MX_WINDOWS_SIGN_COMMAND: ${{ secrets.MX_WINDOWS_SIGN_COMMAND }}
         run: |
           set -euo pipefail
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-          if [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
-            export MX_VERSION="$MX_REQ_VERSION"
+          if [ ! -x "$HOME/.moon/bin/moon" ]; then
+            curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           fi
-          curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          "$HOME/.moon/bin/moon" version
+
+          need_mx=1
+          if [ -x "$HOME/.local/bin/mx" ] && [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
+            if "$HOME/.local/bin/mx" version 2>/dev/null | grep -Fq "${MX_REQ_VERSION#v}"; then
+              need_mx=0
+            fi
+          fi
+          if [ "$need_mx" -eq 1 ]; then
+            if [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
+              export MX_VERSION="$MX_REQ_VERSION"
+            fi
+            curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          fi
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
           if [ "$HAS_WINDOWS" = "true" ] || [ "$APPLE_ON_UBUNTU" = "true" ]; then
@@ -545,8 +580,15 @@ jobs:
           fi
           if [ "$APPLE_ON_UBUNTU" = "true" ]; then
             SDK_CACHE_DIR="$HOME/.cache/mbt/sdk/darwin-sysroot"
+            SDK_STAMP="${DARWIN_SDK_REPO}@${DARWIN_SDK_TAG}:${DARWIN_SDK_ASSET}"
             mkdir -p "$SDK_CACHE_DIR"
-            if ! find "$SDK_CACHE_DIR" -maxdepth 6 -type d -name '*.sdk' 2>/dev/null | grep -q .; then
+            cur_stamp=""
+            if [ -f "$SDK_CACHE_DIR/.sdk-stamp" ]; then
+              cur_stamp="$(cat "$SDK_CACHE_DIR/.sdk-stamp" 2>/dev/null || true)"
+            fi
+            if [ "$cur_stamp" != "$SDK_STAMP" ] || ! find "$SDK_CACHE_DIR" -maxdepth 6 -type d -name '*.sdk' 2>/dev/null | grep -q .; then
+              rm -rf "$SDK_CACHE_DIR"
+              mkdir -p "$SDK_CACHE_DIR"
               SDK_DL_TMP="${RUNNER_TEMP:-/tmp}/darwin-sdk"
               rm -rf "$SDK_DL_TMP" && mkdir -p "$SDK_DL_TMP"
               IFS=',' read -ra SDK_ASSET_LIST <<< "$DARWIN_SDK_ASSET"
@@ -566,6 +608,9 @@ jobs:
                 esac
               done
               rm -rf "$SDK_DL_TMP"
+              printf '%s' "$SDK_STAMP" > "$SDK_CACHE_DIR/.sdk-stamp"
+            else
+              echo "Using cached Darwin SDK (${SDK_STAMP})"
             fi
           fi
           if [ "$HAS_LINUX" = "true" ] && [ "$HAS_APPIMAGE" = "true" ]; then
@@ -888,13 +933,30 @@ jobs:
         with:
           ref: ${{ inputs.ref || github.sha }}
 
-      - uses: actions/cache@v4
+      - name: Cache MoonBit & mx CLI toolchains
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.local/bin
+            ~/.moon/bin
+            ~/.moon/lib
+            ~/.moon/include
+          key: mbt-tools-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.mx_version }}
+          restore-keys: |
+            mbt-tools-v2-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Cache registry packages & incremental build artifacts
+        uses: actions/cache@v4
         with:
           path: |
             ~/.moon/registry
             ~/.cache/mbt
-          key: mbt-apple-${{ runner.arch }}-${{ hashFiles('**/moon.mod', '**/mx.jsonc', '**/mx.toml') }}
-          restore-keys: mbt-apple-${{ runner.arch }}-
+            ${{ inputs.project_dir }}/.mooncakes
+            ${{ inputs.project_dir }}/_build
+          key: mbt-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.project_dir }}-${{ hashFiles('**/moon.mod', '**/mx.jsonc', '**/mx.toml') }}
+          restore-keys: |
+            mbt-build-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.project_dir }}-
+            mbt-build-v2-${{ runner.os }}-${{ runner.arch }}-
 
       - name: Install MoonBit & mx
         shell: bash
@@ -902,12 +964,24 @@ jobs:
           MX_REQ_VERSION: ${{ inputs.mx_version }}
         run: |
           set -euo pipefail
-          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
-          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
-          if [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
-            export MX_VERSION="$MX_REQ_VERSION"
+          if [ ! -x "$HOME/.moon/bin/moon" ]; then
+            curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
           fi
-          curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+          "$HOME/.moon/bin/moon" version
+
+          need_mx=1
+          if [ -x "$HOME/.local/bin/mx" ] && [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
+            if "$HOME/.local/bin/mx" version 2>/dev/null | grep -Fq "${MX_REQ_VERSION#v}"; then
+              need_mx=0
+            fi
+          fi
+          if [ "$need_mx" -eq 1 ]; then
+            if [ "$MX_REQ_VERSION" != "latest" ] && [ -n "$MX_REQ_VERSION" ]; then
+              export MX_VERSION="$MX_REQ_VERSION"
+            fi
+            curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          fi
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Build & pack Apple targets (${{ needs.plan.outputs.apple_targets }})

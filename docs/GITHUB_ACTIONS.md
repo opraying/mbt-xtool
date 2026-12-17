@@ -21,10 +21,15 @@ plan (ubuntu-24.04)
 ```
 
 - **Single-Ubuntu Cross Mode (Zero macOS Runner)**:
-  - Pass a private `darwin_sdk_repo` (default `opraying/darwin-sdk-cache`, tag `v15.4`, asset `MacOSX15.4.sdk.tar.gz`) + secret `MX_DARWIN_SDK_TOKEN` (or `apple_runner: ubuntu`).
+  - Pass a private `darwin_sdk_repo` (default `opraying/darwin-sdk-cache`, tag `xcode-26.6`, asset `apple-sdks-xcode-26.6-slim.tar.gz`) + secret `MX_DARWIN_SDK_TOKEN` (or `apple_runner: ubuntu`).
   - `pack-cross` installs LLVM 19 (`clang`, `lld`/`ld64.lld`, `llvm-ar`), caches the slimmed Darwin SDK under `~/.cache/mbt/sdk/darwin-sysroot`, compiles MoonBit/ObjC/C via `mx` + pure-Rust `.dmg` (`apple-dmg`) / `.pkg` (XAR+BOM+CPIO) / `lipo` / `apple-codesign`, and optionally notarizes via pure-Rust Notary v2 (`Stapler`).
-  - **Apple SDK Version & Liquid Glass Note**: `MacOSX15.4.sdk` targets macOS 15 APIs only — it does **not** contain macOS 26 / iOS 26 **Liquid Glass** APIs (`NSGlassEffectView`, `UIGlassEffect`, etc.) or embed `LC_BUILD_VERSION sdk >= 26.0` (which triggers automatic Liquid Glass appearance at runtime). To build Liquid Glass UI components or link against 26+ APIs on Ubuntu, cache a slimmed `MacOSX26.x.sdk` / `iPhoneOS26.x.sdk` (or `27.x`) tarball in your private SDK repo and override `darwin_sdk_tag` / `darwin_sdk_asset`.
+  - **Apple SDK Version & Liquid Glass Note**: The default `xcode-26.6` archive (`apple-sdks-xcode-26.6-slim.tar.gz`) includes Xcode 26.6 SDKs for macOS, iOS/iPadOS, watchOS, tvOS, and visionOS (plus Simulators), providing `LC_BUILD_VERSION sdk >= 26.0` and full **Liquid Glass** API support (`NSGlassEffectView`, `UIGlassEffect`). Older archives such as `v15.4` (`MacOSX15.4.sdk.tar.gz`) target macOS 15 APIs only; override `darwin_sdk_tag` / `darwin_sdk_asset` whenever targeting a different Xcode SDK version.
   - Public demos without `MX_DARWIN_SDK_TOKEN` automatically fall back to `macos-15` under `apple_runner: auto`.
+- **3-Layer CI Caching (`mbt-sdk-v2`, `mbt-tools-v2`, `mbt-build-v2`)**:
+  - `pack-cross` and `pack-apple` split GitHub Actions caching into three independent layers so heavy SDKs and toolchains are not re-downloaded across builds:
+    1. `mbt-sdk-v2`: `~/.cache/mbt/sdk` (Darwin SDK sysroot stamped with `.sdk-stamp`, `xwin` MSVC CRT/WinSDK, WinAppSDK, AppImage runtime) — invalidated only when SDK versions/inputs change;
+    2. `mbt-tools-v2`: `~/.local/bin` + `~/.moon/{bin,lib,include}` (MoonBit compiler & `mx` CLI) — skipped reinstalling on cache hit when pinned;
+    3. `mbt-build-v2`: `~/.moon/registry`, `.mooncakes`, and `_build` (MoonBit packages and incremental native/JS build outputs).
 
 - **`mx.jsonc` as Single Source of Truth**:
   - `targets: auto` inspects `entry` in `mx.jsonc` and selects `web`, `macos-arm64`, `linux-x86_64`, `windows-<arch>`, `android-arm64` (or `android-universal` when `android.abis` has >= 2 entries), and `ios-arm64` / `ios-sim-arm64` (when `entry.ios` is set). Specify explicit `targets:` for `macos-x86_64`, `macos-universal`, `linux-arm64`, etc.
@@ -171,8 +176,8 @@ jobs:
 | `moon_registry_url` | `string` | `""` | Optional custom MoonBit registry URL (`~/.moon/config.json` + `moon update`) |
 | `apple_runner` | `string` | `"auto"` | Apple build host: `auto` (Ubuntu when `darwin_sdk_repo` + `MX_DARWIN_SDK_TOKEN` available, else `macos-15`), `ubuntu`, or `macos` |
 | `darwin_sdk_repo` | `string` | `"opraying/darwin-sdk-cache"` | GitHub repo hosting slimmed `MacOSX*.sdk` / `iPhoneOS*.sdk` tarballs for Ubuntu cross-builds |
-| `darwin_sdk_tag` | `string` | `"v15.4"` | Release tag inside `darwin_sdk_repo` |
-| `darwin_sdk_asset` | `string` | `"MacOSX15.4.sdk.tar.gz"` | Tarball filename (or comma-separated list, e.g. `MacOSX26.5.sdk.tar.gz,iPhoneOS27.2.sdk.tar.gz`) inside `darwin_sdk_repo` |
+| `darwin_sdk_tag` | `string` | `"xcode-26.6"` | Release tag inside `darwin_sdk_repo` |
+| `darwin_sdk_asset` | `string` | `"apple-sdks-xcode-26.6-slim.tar.gz"` | Tarball filename (or comma-separated list, e.g. `MacOSX.sdk.tar.gz,iPhoneOS.sdk.tar.gz`) inside `darwin_sdk_repo` |
 
 ---
 

@@ -3,7 +3,7 @@ set -euo pipefail
 
 XCODE_APP=""
 SDK_DIR=""
-PLATFORMS="MacOSX,iPhoneOS,iPhoneSimulator"
+PLATFORMS="MacOSX,iPhoneOS,iPhoneSimulator,WatchOS,WatchSimulator,AppleTVOS,AppleTVSimulator,XROS,XRSimulator"
 BUNDLE_MODE="both"
 OUT_DIR="dist-sdk"
 TAG=""
@@ -19,7 +19,7 @@ Options:
   --xcode <Xcode.app>                  Path to Xcode.app bundle (mutually exclusive with --sdk-dir)
   --sdk-dir <dir>                      Directory containing *.sdk folders (mutually exclusive with --xcode)
   --platforms <csv>                    Comma-separated platform prefixes or "all"
-                                       [default: MacOSX,iPhoneOS,iPhoneSimulator]
+                                       [default: MacOSX,iPhoneOS,iPhoneSimulator,WatchOS,WatchSimulator,AppleTVOS,AppleTVSimulator,XROS,XRSimulator]
   --bundle-mode <both|per-platform|combined>
                                        Output archive layout [default: both]
   --out <dir>                          Output directory [default: dist-sdk]
@@ -112,6 +112,7 @@ if [ -n "$XCODE_APP" ]; then
     for pdir in "$PLAT_BASE"/*.platform; do
       [ -d "$pdir" ] || continue
       pname="$(basename "$pdir" .platform)"
+      [ "$pname" = "DriverKit" ] && continue
       PLAT_LIST+=("$pname")
     done
   else
