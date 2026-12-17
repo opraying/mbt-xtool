@@ -4,7 +4,7 @@
 ///|
 /// Current module version (kept in sync with `moon.mod` and `CHANGELOG.md`).
 pub fn version() -> String {
-  "0.6.4"
+  "0.7.0"
 }
 
 ///|
