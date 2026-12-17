@@ -95,6 +95,7 @@ For the full **3 Hosts × 12 Native Targets** cross-compilation/packaging matrix
 - **`opraying/mbt-xtool/setup`** — Installs MoonBit, `mx` (SHA-256 verified), optional Zig, and cross-compile SDK caches.
 - **`opraying/mbt-xtool/changeset`** — Zero-Node Changesets-compatible version & `CHANGELOG.md` release PR automation for `mx.jsonc` (or legacy `mx.toml`) + `moon.mod`.
 - **`opraying/mbt-xtool/.github/workflows/release-app.yml`** — Reusable workflow respecting `mx.jsonc` (backed by [`schemas/mx.schema.json`](schemas/mx.schema.json)) as SSOT, running post-pack `mx inspect --json` gates, supporting both zero-secret public demos and Base64/PEM production signing secrets.
+- **`templates/darwin-sdk-cache/`** — Ready-to-clone template for creating your own **Private** Darwin SDK cache repository (`.github/workflows/publish-sdk.yml` + `scripts/slim-sdk.sh`): supports zero-Apple-ID extraction from `macos-26`/`macos-15` runners (`source: runner`), optional Apple ID `xcodes` download, or Ubuntu `.xip` slim extraction, enforces a private-repo compliance guard, and pairs with read-only `MX_DARWIN_SDK_TOKEN`.
 
 See [`docs/GITHUB_ACTIONS.md`](docs/GITHUB_ACTIONS.md) for quick-start workflows, full input/secret tables, and troubleshooting.
 

@@ -228,3 +228,37 @@ base64 -w 0 release-cert.p12
 - **Release PRs**: `Settings -> Actions -> General -> Workflow permissions -> Allow GitHub Actions to create and approve pull requests` (required by `peter-evans/create-pull-request`).
 - **Windows WinUI 3 (`xwin` + WinAppSDK)**: Ensure `accept_ms_license: true` is passed to `release-app.yml` when `windows` is enabled in `mx.jsonc`.
 - **Registry Dependencies**: CI runs with `MOON_WORK=off`, so dependencies declared in `moon.mod` must be resolvable from the configured MoonBit registry (default `mooncakes.io`, or set `moon_registry_url`).
+
+---
+
+## 6. Self-Hosted Private Darwin SDK Cache (`templates/darwin-sdk-cache/`)
+
+Because Apple Xcode SDKs cannot be redistributed publicly, single-Ubuntu Apple cross-builds (`apple_runner: ubuntu` or `auto`) fetch slimmed `.sdk` tarballs at CI time from a **Private** repository you own using `MX_DARWIN_SDK_TOKEN`.
+
+### 1. Set Up Your Private SDK Cache Repository
+
+Clone or copy [`templates/darwin-sdk-cache/`](../templates/darwin-sdk-cache/) (`README.md`, `scripts/slim-sdk.sh`, `.github/workflows/publish-sdk.yml`) into a **Private** repository (e.g. `your-org/darwin-sdk-cache`), then trigger **Actions -> `publish-sdk` -> Run workflow**:
+
+| Mode (`source`) | Runner | Secrets Needed | Recommended Use |
+| :--- | :--- | :--- | :--- |
+| **`runner`** *(default)* | `macos-26` or `macos-15` | None | Extracts preinstalled Xcode from GitHub's hosted macOS runner in ~2 min with zero Apple ID / 2FA setup (`macos-26` provides Xcode 26+ / Liquid Glass SDKs). |
+| **`xcodes`** | `macos-26` or `macos-15` | `APPLE_ID`, `APPLE_PASSWORD`, optional `FASTLANE_SESSION` | Downloads exact/beta Xcode releases using `xcodes`. |
+| **`xip-url`** | `ubuntu-24.04` | Optional `XIP_AUTH_HEADER` | Streams and slims an `Xcode.xip` via `mx sdk extract-xcode --slim` without a macOS runner. |
+
+`publish-sdk.yml` enforces a `verify-private` job (failing immediately if the repository is public), strips bloat (`usr/share/man`, `doc`, `Kernel.framework`, `DriverKit*`), normalizes Xcode 27+ `arm64e.x1-*` `.tbd` stubs for `ld64.lld`, and publishes both per-platform `*.sdk.tar.gz` and combined `apple-sdks-<tag>-slim.tar.gz` assets + `SHA256SUMS.txt` + `sdk-manifest.json` to a GitHub Release.
+
+### 2. Wire `MX_DARWIN_SDK_TOKEN` & Consume in App Workflows
+
+1. Create a Fine-Grained Personal Access Token scoped **only** to `your-org/darwin-sdk-cache` with **`Contents: Read-only`**, and save it as Secret **`MX_DARWIN_SDK_TOKEN`** in your app repo/org.
+2. Reference the published release tag and asset in your caller workflow:
+
+```yaml
+uses: opraying/mbt-xtool/.github/workflows/release-app.yml@main
+with:
+  apple_runner: ubuntu
+  darwin_sdk_repo: your-org/darwin-sdk-cache
+  darwin_sdk_tag: xcode-26.2
+  darwin_sdk_asset: apple-sdks-xcode-26.2-slim.tar.gz
+  accept_ms_license: true
+secrets: inherit
+```

@@ -1,0 +1,302 @@
+name: publish-sdk
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: "SDK acquisition mode (runner=preinstalled Xcode, xcodes=Apple ID download, xip-url=custom .xip URL)"
+        required: true
+        type: choice
+        default: runner
+        options:
+          - runner
+          - xcodes
+          - xip-url
+      runner_os:
+        description: "macOS runner image (runner/xcodes modes; use macos-26 for Liquid Glass / Xcode 26+)"
+        required: true
+        type: choice
+        default: macos-26
+        options:
+          - macos-26
+          - macos-15
+      xcode_version:
+        description: "Xcode version ('latest' selects newest installed in runner mode, or exact version like 26.2 for xcodes)"
+        required: false
+        type: string
+        default: latest
+      platforms:
+        description: "Comma-separated platform SDKs (or 'all')"
+        required: false
+        type: string
+        default: "MacOSX,iPhoneOS,iPhoneSimulator"
+      bundle_mode:
+        description: "Release asset packaging layout"
+        required: true
+        type: choice
+        default: both
+        options:
+          - both
+          - per-platform
+          - combined
+      release_tag:
+        description: "Release tag override (defaults to xcode-<CFBundleShortVersionString>)"
+        required: false
+        type: string
+        default: ""
+      xip_url:
+        description: "Private/signed URL to Xcode_*.xip (only used when source=xip-url)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  verify-private:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Enforce private repository compliance guard
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          is_private="$(gh api "repos/${GITHUB_REPOSITORY}" --jq '.private')"
+          if [ "$is_private" != "true" ]; then
+            echo "::error::Refusing to publish Apple SDK assets to a non-private repository (${GITHUB_REPOSITORY}, private=${is_private}). Make this repository Private before running publish-sdk."
+            exit 1
+          fi
+          echo "Compliance guard OK: ${GITHUB_REPOSITORY} is private."
+
+  publish-macos:
+    needs: verify-private
+    if: inputs.source == 'runner' || inputs.source == 'xcodes'
+    runs-on: ${{ inputs.runner_os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Xcode via xcodes (Apple ID mode)
+        if: inputs.source == 'xcodes'
+        shell: bash
+        env:
+          XCODES_USERNAME: ${{ secrets.APPLE_ID }}
+          XCODES_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          FASTLANE_SESSION: ${{ secrets.FASTLANE_SESSION }}
+          REQ_VERSION: ${{ inputs.xcode_version }}
+        run: |
+          set -euo pipefail
+          if [ -z "${XCODES_USERNAME:-}" ] || [ -z "${XCODES_PASSWORD:-}" ]; then
+            echo "::error::source=xcodes requires APPLE_ID and APPLE_PASSWORD repository secrets (plus FASTLANE_SESSION if 2FA is active)."
+            exit 1
+          fi
+          brew install xcodesorg/made/xcodes aria2
+          target_ver="$REQ_VERSION"
+          if [ -z "$target_ver" ] || [ "$target_ver" = "latest" ]; then
+            target_ver="$(xcodes list | grep -E '^[0-9]+' | tail -n 1 | awk '{print $1}')"
+          fi
+          echo "Installing Xcode ${target_ver} via xcodes..."
+          xcodes install "$target_ver" --experimental-unxip
+
+      - name: Locate Xcode.app and extract slim SDKs
+        id: pack
+        shell: bash
+        env:
+          REQ_VERSION: ${{ inputs.xcode_version }}
+          PLATFORMS: ${{ inputs.platforms }}
+          BUNDLE_MODE: ${{ inputs.bundle_mode }}
+          RELEASE_TAG_IN: ${{ inputs.release_tag }}
+          RUNNER_IMAGE: ${{ inputs.runner_os }}
+        run: |
+          set -euo pipefail
+          xcode_app="$(python3 - "$REQ_VERSION" <<'PY'
+          import glob, os, plistlib, re, sys
+
+          req = sys.argv[1].strip()
+          candidates = sorted(glob.glob("/Applications/Xcode*.app"))
+          parsed = []
+          for app in candidates:
+              plist_path = os.path.join(app, "Contents", "Info.plist")
+              if not os.path.isfile(plist_path):
+                  continue
+              try:
+                  with open(plist_path, "rb") as fh:
+                      info = plistlib.load(fh)
+                  ver = str(info.get("CFBundleShortVersionString", "")).strip()
+              except Exception:
+                  continue
+              parts = tuple(int(x) for x in re.findall(r"\d+", ver))
+              is_beta = 0 if ("beta" in app.lower() or "rc" in app.lower()) else 1
+              parsed.append((parts, is_beta, ver, app))
+
+          if not parsed:
+              sys.stderr.write("No /Applications/Xcode*.app found\n")
+              sys.exit(1)
+
+          if not req or req == "latest":
+              parsed.sort(key=lambda x: (x[0], x[1]))
+              print(parsed[-1][3])
+              sys.exit(0)
+
+          exact = [p for p in parsed if p[2] == req or os.path.basename(p[3]).startswith(f"Xcode_{req}") or os.path.basename(p[3]).startswith(f"Xcode-{req}")]
+          if exact:
+              exact.sort(key=lambda x: (x[0], x[1]))
+              print(exact[-1][3])
+              sys.exit(0)
+
+          sys.stderr.write(f"Requested Xcode '{req}' not found. Available:\n")
+          for _, _, ver, app in parsed:
+              sys.stderr.write(f"  - {app} (version={ver})\n")
+          sys.exit(1)
+          PY
+          )"
+          echo "Selected Xcode: $xcode_app"
+          xcode_ver="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$xcode_app/Contents/Info.plist")"
+          xcode_build="$(/usr/libexec/PlistBuddy -c 'Print :ProductBuildVersion' "$xcode_app/Contents/version.plist" 2>/dev/null || echo 'unknown')"
+
+          tag="$RELEASE_TAG_IN"
+          if [ -z "$tag" ]; then
+            tag="xcode-${xcode_ver}"
+          fi
+
+          chmod +x ./scripts/slim-sdk.sh
+          ./scripts/slim-sdk.sh \
+            --xcode "$xcode_app" \
+            --platforms "$PLATFORMS" \
+            --bundle-mode "$BUNDLE_MODE" \
+            --out dist-sdk \
+            --tag "$tag"
+
+          {
+            echo "tag=$tag"
+            echo "xcode_ver=$xcode_ver"
+            echo "xcode_build=$xcode_build"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pack.outputs.tag }}
+          XCODE_VER: ${{ steps.pack.outputs.xcode_ver }}
+          XCODE_BUILD: ${{ steps.pack.outputs.xcode_build }}
+          RUNNER_IMAGE: ${{ inputs.runner_os }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          primary_asset="$(python3 - <<'PY'
+          import json
+          with open("dist-sdk/sdk-manifest.json", "r", encoding="utf-8") as fh:
+              m = json.load(fh)
+          archives = [a["file"] for a in m.get("archives", [])]
+          combined = [a for a in archives if a.startswith("apple-sdks-")]
+          print(combined[0] if combined else archives[0])
+          PY
+          )"
+
+          cat > "${RUNNER_TEMP}/release-notes.md" <<EOF
+          Private Darwin SDK cache generated from **Xcode ${XCODE_VER}** (\`${XCODE_BUILD}\`, runner \`${RUNNER_IMAGE}\`).
+
+          - **Platforms**: \`${PLATFORMS}\`
+          - **Compliance**: Private cache for internal \`${GITHUB_REPOSITORY_OWNER}\` CI cross-compilation. Do not mirror publicly.
+
+          ### Usage with \`opraying/mbt-xtool/.github/workflows/release-app.yml\`
+
+          \`\`\`yaml
+          uses: opraying/mbt-xtool/.github/workflows/release-app.yml@main
+          with:
+            apple_runner: ubuntu
+            darwin_sdk_repo: ${GITHUB_REPOSITORY}
+            darwin_sdk_tag: ${TAG}
+            darwin_sdk_asset: ${primary_asset}
+          secrets: inherit # requires MX_DARWIN_SDK_TOKEN (read-only Contents PAT for ${GITHUB_REPOSITORY})
+          \`\`\`
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-sdk/* --clobber
+            gh release edit "$TAG" --title "Apple SDKs (${XCODE_VER}, slim)" --notes-file "${RUNNER_TEMP}/release-notes.md"
+          else
+            gh release create "$TAG" dist-sdk/* \
+              --target "${GITHUB_REF_NAME}" \
+              --title "Apple SDKs (${XCODE_VER}, slim)" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+          fi
+
+  publish-xip-ubuntu:
+    needs: verify-private
+    if: inputs.source == 'xip-url'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install mx
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/opraying/mbt-xtool/main/scripts/install.sh | bash
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Download Xcode.xip and extract slim SDKs
+        id: pack
+        shell: bash
+        env:
+          XIP_URL: ${{ inputs.xip_url }}
+          XIP_AUTH_HEADER: ${{ secrets.XIP_AUTH_HEADER }}
+          PLATFORMS: ${{ inputs.platforms }}
+          BUNDLE_MODE: ${{ inputs.bundle_mode }}
+          RELEASE_TAG_IN: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if [ -z "${XIP_URL:-}" ]; then
+            echo "::error::source=xip-url requires inputs.xip_url"
+            exit 1
+          fi
+          work_dir="${RUNNER_TEMP}/xip-work"
+          rm -rf "$work_dir" && mkdir -p "$work_dir/extracted"
+          xip_file="$work_dir/Xcode.xip"
+          if [ -n "${XIP_AUTH_HEADER:-}" ]; then
+            curl -fsSL -H "$XIP_AUTH_HEADER" "$XIP_URL" -o "$xip_file"
+          else
+            curl -fsSL "$XIP_URL" -o "$xip_file"
+          fi
+
+          mx sdk extract-xcode "$xip_file" --slim --out "$work_dir/extracted"
+          rm -f "$xip_file"
+
+          tag="${RELEASE_TAG_IN:-xcode-xip}"
+          chmod +x ./scripts/slim-sdk.sh
+          ./scripts/slim-sdk.sh \
+            --sdk-dir "$work_dir/extracted" \
+            --platforms "$PLATFORMS" \
+            --bundle-mode "$BUNDLE_MODE" \
+            --out dist-sdk \
+            --tag "$tag"
+
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release assets
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pack.outputs.tag }}
+          PLATFORMS: ${{ inputs.platforms }}
+        run: |
+          set -euo pipefail
+          cat > "${RUNNER_TEMP}/release-notes.md" <<EOF
+          Private Darwin SDK cache extracted on \`ubuntu-24.04\` via \`mx sdk extract-xcode --slim\`.
+
+          - **Platforms**: \`${PLATFORMS}\`
+          - **Compliance**: Private cache for internal CI cross-compilation. Do not mirror publicly.
+          EOF
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist-sdk/* --clobber
+            gh release edit "$TAG" --title "Apple SDKs (${TAG}, slim)" --notes-file "${RUNNER_TEMP}/release-notes.md"
+          else
+            gh release create "$TAG" dist-sdk/* \
+              --target "${GITHUB_REF_NAME}" \
+              --title "Apple SDKs (${TAG}, slim)" \
+              --notes-file "${RUNNER_TEMP}/release-notes.md"
+          fi

@@ -16,6 +16,7 @@
 /schemas/
 /setup/
 /changeset/
+/templates/
 /.gemini-task/
 **/pkg.generated.mbti
 !**/*.generated.mbt
