@@ -1,31 +1,31 @@
 {
-  "core_tag": "core-v0.2.0",
-  "base_url": "https://github.com/opraying/mbt-xtool/releases/download/core-v0.2.0",
+  "core_tag": "core-v0.3.0",
+  "base_url": "https://github.com/opraying/mbt-xtool/releases/download/core-v0.3.0",
   "targets": {
     "macos-arm64": {
       "archive": "xtool_core-macos-arm64.tar.gz",
       "file": "libxtool_core.a",
-      "sha256": "97e6f4acc503dfccf9dc6169145a651eafa99a2f3e92bccda1ad543a39a1c73d"
+      "sha256": "ac70da5b9a4b60c3a918f5983d76d4b546e98c4534a867852b910aba0b797117"
     },
     "macos-x86_64": {
       "archive": "xtool_core-macos-x86_64.tar.gz",
       "file": "libxtool_core.a",
-      "sha256": "9f1489d4dfbccc2a917dacdb08da8d747de7689abca9c3fd85a6b4ecc835bdbd"
+      "sha256": "3ed4061af4eec427e6c373dab3a448f790453ebf55cd02f90a3bf1f9298ce141"
     },
     "linux-x86_64": {
       "archive": "xtool_core-linux-x86_64.tar.gz",
       "file": "libxtool_core.a",
-      "sha256": "8e2599b6e228d109599a2a6ee0689a79f98f93cba5e3f7cb293e9e4b95ee1814"
+      "sha256": "7a322946a74be9aa599be0fdeeb77b4f6b1d7723d4801f2a384ec38cf08356c3"
     },
     "linux-arm64": {
       "archive": "xtool_core-linux-arm64.tar.gz",
       "file": "libxtool_core.a",
-      "sha256": "e845b39a5ce7b820a19b6f1d61ad566f0d6c607b3e0595c68d5aab5447156f48"
+      "sha256": "b98ff51e9d88f638591416dde03e48c0f4222f3e948f1ca7f68f35c33d51f195"
     },
     "windows-x86_64": {
       "archive": "xtool_core-windows-x86_64.tar.gz",
       "file": "xtool_core.lib",
-      "sha256": "6a045ffaa119a14821f6c302a179a36bc78452d65659fadb6e3491d33b180c17"
+      "sha256": "c6c99a2b8cad9d83be00402eea8b8533a1ba040cc0c6c4ce1587875dd592e918"
     }
   }
 }
