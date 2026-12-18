@@ -915,9 +915,59 @@ fn stable_short_hash(s : String) -> String {
 }
 
 ///|
+fn find_moon_mod_dir(start : String) -> String {
+  let mut cur = if start.length() == 0 { "." } else { start }
+  for _ in 0..<32 {
+    for fname in ["moon.mod", "moon.mod.json"] {
+      let exists = @CoreFfi.fs_is_file(join_path(cur, fname)) catch {
+        _ => false
+      }
+      if exists {
+        return cur
+      }
+    }
+    match parent_dir(cur) {
+      Some(parent) if parent != cur => cur = parent
+      _ => break
+    }
+  }
+  ""
+}
+
+///|
+async fn canonicalize_dir(path : String) -> String {
+  let raw = if path.length() == 0 { "." } else { path }
+  let resolved = @fs.realpath(raw) catch { _ => raw }
+  strip_trailing_slashes(slash_norm(resolved))
+}
+
+///|
+/// `(module name, package prefix)`. The prefix is every directory between
+/// `moon.mod` and `project_dir`, including nested groups (`org/team/app`),
+/// not only the last segment. Paths are canonicalized so `.`, `..`, and
+/// symlinks do not change the result.
+async fn module_identity(project_dir : String) -> (String, String) {
+  let start = canonicalize_dir(project_dir)
+  let found = find_moon_mod_dir(start)
+  if found.is_empty() {
+    return ("", "")
+  }
+  let mod_dir = canonicalize_dir(found)
+  (read_module_name(mod_dir), relative_package_prefix(start, mod_dir))
+}
+
+///|
 fn read_module_name(project_dir : String) -> String {
+  let dir = {
+    let found = find_moon_mod_dir(project_dir)
+    if found.is_empty() {
+      project_dir
+    } else {
+      found
+    }
+  }
   for fname in ["moon.mod", "moon.mod.json"] {
-    let p = join_path(project_dir, fname)
+    let p = join_path(dir, fname)
     let raw = @CoreFfi.fs_read_text(p) catch { _ => continue }
     if fname == "moon.mod" {
       for line in raw.split("\n") {
@@ -1077,6 +1127,162 @@ async fn link_android_foreign_archive(
 }
 
 ///|
+fn slash_norm(path : String) -> String {
+  path.replace_all(old="\\", new="/")
+}
+
+///|
+fn strip_trailing_slashes(path : String) -> String {
+  let mut s = path
+  while s.length() > 1 && s.has_suffix("/") {
+    s = s.clamped_view(start=0, end=s.length() - 1).to_owned()
+  }
+  s
+}
+
+///|
+fn has_suffix_ci(path : String, suffix : String) -> Bool {
+  slash_norm(path).to_lower().has_suffix(slash_norm(suffix).to_lower())
+}
+
+///|
+/// Split a path into collapsed segments. The bool is true when the path is absolute.
+fn collapse_path_segments(path : String) -> (Bool, Array[String]) {
+  let norm = strip_trailing_slashes(slash_norm(path))
+  let absolute = norm.has_prefix("/")
+  let out : Array[String] = []
+  for seg in norm.split("/") {
+    if seg.length() == 0 || seg == "." {
+      continue
+    }
+    if seg == ".." {
+      if out.length() > 0 {
+        let _ = out.pop()
+      }
+      continue
+    }
+    out.push(seg.to_owned())
+  }
+  (absolute, out)
+}
+
+///|
+/// Package path of `project_dir` relative to the directory that contains `moon.mod`.
+/// Works for one level (`app`) or several (`org/team/app`). Returns "" when
+/// `project_dir` is the module root, or when it is not inside that module.
+fn relative_package_prefix(project_dir : String, mod_dir : String) -> String {
+  let (abs_project, project) = collapse_path_segments(project_dir)
+  let (abs_mod, mod_segs) = collapse_path_segments(mod_dir)
+  if abs_project != abs_mod || project.length() < mod_segs.length() {
+    return ""
+  }
+  for i in 0..<mod_segs.length() {
+    if project[i] != mod_segs[i] {
+      return ""
+    }
+  }
+  let out = StringBuilder()
+  let mut started = false
+  for i in mod_segs.length()..<project.length() {
+    if started {
+      out.write_char('/')
+    }
+    started = true
+    out.write_string(project[i])
+  }
+  out.to_string()
+}
+
+///|
+fn unique_suffix(
+  candidates : Array[String],
+  suffix : String,
+  case_insensitive : Bool,
+) -> String {
+  let mut found = ""
+  let mut count = 0
+  for cand in candidates {
+    let norm = slash_norm(cand)
+    let matched = if case_insensitive {
+      has_suffix_ci(norm, suffix)
+    } else {
+      norm.has_suffix(suffix)
+    }
+    if matched {
+      count = count + 1
+      found = cand
+    }
+  }
+  if count == 1 {
+    found
+  } else {
+    ""
+  }
+}
+
+///|
+/// Pick this module's moon output.
+///
+/// `clean_entry` is the package path from the module root (`cmd/Bin` or
+/// `org/team/app/cmd/Bin`). A qualified path never falls through to another
+/// package that happens to end in the same filename. Case-folded build trees
+/// match only when exactly one candidate does. Two matches is ambiguous and
+/// returns "".
+fn select_built_artifact(
+  candidates : Array[String],
+  mod_name : String,
+  clean_entry : String,
+  preferred_file : String,
+) -> String {
+  if preferred_file.length() == 0 {
+    if candidates.length() == 1 {
+      return candidates[0]
+    }
+    return ""
+  }
+  let qualified = clean_entry.contains("/")
+  if !mod_name.is_empty() {
+    let mod_suffix = if clean_entry != "." && clean_entry.length() > 0 {
+      "/\{mod_name}/\{clean_entry}/\{preferred_file}"
+    } else {
+      "/\{mod_name}/\{preferred_file}"
+    }
+    let exact = unique_suffix(candidates, mod_suffix, false)
+    if !exact.is_empty() {
+      return exact
+    }
+    return unique_suffix(candidates, mod_suffix, true)
+  }
+  if clean_entry != "." && clean_entry.length() > 0 {
+    let pkg_suffix = "/\{clean_entry}/\{preferred_file}"
+    let exact = unique_suffix(candidates, pkg_suffix, false)
+    if !exact.is_empty() {
+      return exact
+    }
+    let folded = unique_suffix(candidates, pkg_suffix, true)
+    if !folded.is_empty() {
+      return folded
+    }
+  }
+  if qualified {
+    return ""
+  }
+  let bare = unique_suffix(candidates, "/" + preferred_file, false)
+  if !bare.is_empty() {
+    return bare
+  }
+  let bare_ci = unique_suffix(candidates, "/" + preferred_file, true)
+  if !bare_ci.is_empty() {
+    return bare_ci
+  }
+  if candidates.length() == 1 {
+    candidates[0]
+  } else {
+    ""
+  }
+}
+
+///|
 async fn find_built_artifact_with_ext(
   project_dir : String,
   build_root : String,
@@ -1109,42 +1315,30 @@ async fn find_built_artifact_with_ext(
   ) catch {
     _ => ()
   }
-  let mod_name = read_module_name(project_dir)
-  if preferred_stem.length() > 0 {
-    let preferred_file = preferred_stem + ext
-    if !mod_name.is_empty() {
-      let mod_suffix = if clean_entry != "." && clean_entry.length() > 0 {
-        "/\{mod_name}/\{clean_entry}/\{preferred_file}"
-      } else {
-        "/\{mod_name}/\{preferred_file}"
-      }
-      for cand in candidates {
-        let norm = cand.replace_all(old="\\", new="/")
-        if norm.has_suffix(mod_suffix) {
-          return cand
-        }
-      }
-    }
-    if clean_entry != "." && clean_entry.length() > 0 {
-      let pkg_suffix = "/\{clean_entry}/\{preferred_file}"
-      for cand in candidates {
-        let norm = cand.replace_all(old="\\", new="/")
-        if norm.has_suffix(pkg_suffix) {
-          return cand
-        }
-      }
-    }
-    for cand in candidates {
-      let norm = cand.replace_all(old="\\", new="/")
-      if norm.has_suffix("/" + preferred_file) || norm == preferred_file {
-        return cand
-      }
-    }
-  }
-  if candidates.length() == 1 {
-    candidates[0]
-  } else {
+  let preferred_file = if preferred_stem.length() == 0 {
     ""
+  } else {
+    preferred_stem + ext
+  }
+  let (mod_name, prefix) = module_identity(project_dir)
+  let entry = if prefix.is_empty() {
+    clean_entry
+  } else if clean_entry == "." || clean_entry.is_empty() {
+    prefix
+  } else {
+    prefix + "/" + clean_entry
+  }
+  let picked = select_built_artifact(
+    candidates, mod_name, entry, preferred_file,
+  )
+  if !picked.is_empty() || prefix.is_empty() {
+    // Module root: `mod_name` + entry is enough. Do not search other packages.
+    picked
+  } else {
+    // `moon build --target-dir` may omit the module-name directory and keep
+    // only the package path. Still qualified by `prefix`, so a sibling app
+    // with the same entry name is not selected.
+    select_built_artifact(candidates, "", entry, preferred_file)
   }
 }
 

@@ -150,7 +150,7 @@ async fn find_in_dir(dir : String, name : String) -> String? {
 }
 
 ///|
-async fn find_in_path(name : String) -> String? {
+pub async fn find_in_path(name : String) -> String? {
   let sep = match @async.platform {
     Windows => ";"
     _ => ":"

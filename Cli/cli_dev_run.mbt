@@ -31,6 +31,54 @@ fn find_linux_runnable_exe(dir : String) -> String? {
 }
 
 ///|
+
+///|
+/// Resolve the wrangler launcher for `mx dev -t workerd`: a `wrangler`
+/// binary on PATH, else `bunx wrangler`, else `npx --yes wrangler`.
+/// Resolution must happen before spawning: `spawn_bg` is fork+execvp,
+/// so a missing binary fails only in the child (`_exit(127)`, invisible
+/// to the parent, which would otherwise report a live pid for a dead
+/// dev server).
+async fn resolve_wrangler_program() -> (String, Array[String])? {
+  if @Doctor.find_in_path("wrangler") is Some(_) {
+    return Some(("wrangler", []))
+  }
+  if @Doctor.find_in_path("bunx") is Some(_) {
+    return Some(("bunx", ["wrangler"]))
+  }
+  if @Doctor.find_in_path("npx") is Some(_) {
+    return Some(("npx", ["--yes", "wrangler"]))
+  }
+  None
+}
+
+///|
+/// `mx dev -t workerd` packs into a staging dir (`<dist>/workerd`)
+/// whose generated `wrangler.toml` has no assets binding, so the
+/// frontend would 404. When web assets exist in the parent dir (the
+/// usual `./build.sh` output layout), append the ASSETS binding
+/// pointing at that parent so one origin serves frontend + API.
+fn ensure_dev_assets_binding(worker_dir : String, log : CliLogger) -> Unit {
+  let parent = parent_dir(worker_dir)
+  let has_index = @CoreFfi.fs_is_file(join_path(parent, "index.html")) catch {
+    _ => false
+  }
+  if !has_index {
+    return
+  }
+  let toml_path = join_path(worker_dir, "wrangler.toml")
+  let toml = @CoreFfi.fs_read_text(toml_path) catch { _ => return }
+  if toml.contains("[assets]") {
+    return
+  }
+  let updated = toml.trim().to_owned() +
+    "\n[assets]\ndirectory = \"..\"\nbinding = \"ASSETS\"\n"
+  @CoreFfi.fs_write_text(toml_path, updated, mode=420) catch {
+    err => log.warn("dev: failed to add ASSETS binding to \{toml_path}: \{err}")
+  }
+}
+
+///|
 async fn restart_dev_app(
   state : DevProcessState,
   target : @Shim.TargetTriple,
@@ -337,26 +385,40 @@ async fn restart_dev_app(
       stop_dev_app(state)
       let worker_dir = parent_dir(summary.artifact_path)
       let wport = manifest.js.workerd_port.to_string()
-      let pid = @CoreFfi.spawn_bg(
-        "wrangler",
-        ["dev", "--local", "--port", wport],
-        cwd=worker_dir,
-      ) catch {
-        err => {
-          if !state.warned_non_runnable {
-            state.warned_non_runnable = true
-            log.warn(
-              "dev workerd server skipped (wrangler not available: \{err})",
-            )
+      ensure_dev_assets_binding(worker_dir, log)
+      match resolve_wrangler_program() {
+        Some((program, prefix)) => {
+          let w_args : Array[String] = []
+          for a in prefix {
+            w_args.push(a)
           }
+          w_args.push("dev")
+          w_args.push("--local")
+          w_args.push("--port")
+          w_args.push(wport)
+          let pid = @CoreFfi.spawn_bg(program, w_args, cwd=worker_dir) catch {
+            err => {
+              log.error(
+                "dev workerd server failed to start: \{err}",
+                hint="Install wrangler (`npm i -g wrangler` or `bun i -g wrangler`), then retry `mx dev -t workerd`",
+              )
+              return
+            }
+          }
+          state.desktop_pid = pid
+          log.ok(
+            "dev",
+            "running \{program} dev pid=\{pid} (port=\{wport}, \{worker_dir})",
+          )
+        }
+        None => {
+          log.error(
+            "dev workerd server unavailable: wrangler not found in PATH (also tried bunx and npx fallbacks)",
+            hint="Install wrangler (`npm i -g wrangler` or `bun i -g wrangler`), then retry `mx dev -t workerd`",
+          )
           return
         }
       }
-      state.desktop_pid = pid
-      log.ok(
-        "dev",
-        "running wrangler dev pid=\{pid} (port=\{wport}, \{worker_dir})",
-      )
     }
     Node => {
       stop_dev_app(state)
@@ -490,6 +552,19 @@ async fn cmd_dev(
   }
   defer stop_dev_app(dev_state)
   if !no_run {
+    match target {
+      Workerd =>
+        match resolve_wrangler_program() {
+          Some(_) => ()
+          None =>
+            log.fail(
+              "dev workerd server unavailable: wrangler not found in PATH (also tried bunx and npx fallbacks)",
+              hint="Install wrangler (`npm i -g wrangler` or `bun i -g wrangler`), then retry `mx dev -t workerd`",
+              code=1,
+            )
+        }
+      _ => ()
+    }
     restart_dev_app(dev_state, target, initial, ctx.manifest, device_id, log)
   }
 
@@ -855,7 +930,7 @@ async fn cmd_run(
         err =>
           log.fail(
             "Failed to run wrangler dev: \{err}",
-            hint="Install wrangler (`npm i -g wrangler`) or run the bundled worker at \{artifact}",
+            hint="Install wrangler (`npm i -g wrangler` or `bun i -g wrangler`) or run the bundled worker at \{artifact}",
           )
       }
       if res.exit_code != 0 {

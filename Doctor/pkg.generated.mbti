@@ -10,6 +10,8 @@ pub fn compare_version_names(String, String) -> Int32
 
 pub fn compute_target_matrix(DoctorReport) -> Array[TargetCapability]
 
+pub async fn find_in_path(String) -> String?
+
 pub fn format_doctor_json(DoctorReport) -> String
 
 pub fn format_doctor_text(DoctorReport) -> String

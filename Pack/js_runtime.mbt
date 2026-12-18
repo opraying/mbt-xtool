@@ -473,9 +473,10 @@ pub fn pack_workerd(spec : JsRuntimePackSpec) -> PackOutput raise PackError {
       spec.js_opts.format
     },
   }
-  // If a Cloudflare Worker wrapper (e.g. `<entry.workerd>/entry.mjs` importing `./worker.js`)
-  // is present, stage the wrapper next to the compiled JS artifact so Rolldown bundles both
-  // into a single self-contained `worker.mjs`.
+  // If a Cloudflare Worker wrapper (`<entry.workerd>/entry.mjs`) is present,
+  // stage it next to the compiled JS. The wrapper must import `./<dir>.js`,
+  // where `<dir>` is the entry directory name (`cmd/Bin` -> `./Bin.js`).
+  // Rolldown then bundles both into one `worker.mjs`.
   let mut stage_dir : String? = None
   let mut bundle_entry = spec.entry_path
   let mut bundle_cwd = spec.project_dir
