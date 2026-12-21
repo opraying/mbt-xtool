@@ -348,7 +348,7 @@ fn read_zip_entry_bytes(
     }
     let produced = reader.last_produced()
     if produced > 0 {
-      decoded.write_bytes(Bytes::from_array(out[:produced]))
+      decoded.write_bytesview(Bytes::from_array(out[:produced]))
     }
     match step {
       NeedRead(range) => continue zip_range_slice(raw, range)

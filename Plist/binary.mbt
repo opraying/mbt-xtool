@@ -696,7 +696,7 @@ fn bp_encode_scalar(
     PData(b64) => {
       let raw = decode_base64(b64, limits~)
       bp_write_length(out, 0x40, raw.length())
-      out.write_bytes(raw[:])
+      out.write_bytesview(raw[:])
     }
     PString(text) => {
       let ascii = text.all(c => c.to_int() < 128)
@@ -764,7 +764,7 @@ pub fn encode_binary_plist(
   let rw = bp_uint_width(objects.length().to_uint64())
   let offsets : Array[Int32] = []
   let out = @buffer.Buffer()
-  out.write_bytes(b"bplist00"[:])
+  out.write_bytesview(b"bplist00"[:])
   for pair in objects {
     let (v, refs) = pair
     offsets.push(out.length())

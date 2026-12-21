@@ -86,7 +86,7 @@ fn b64_encode(data : Bytes) -> String {
 ///|
 fn b64_decode(raw : String) -> Bytes raise CoreError {
   @base64.decode(raw[:], ignore_whitespace=true) catch {
-    @base64.Malformed(msg) => raise CoreError("invalid base64: \{msg}")
+    _ => raise CoreError("invalid base64: \{raw}")
   }
 }
 
